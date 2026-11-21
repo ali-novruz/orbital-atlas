@@ -1,0 +1,249 @@
+/**
+ * Seven-day timeline: every earthquake as a tick (height = magnitude, colour = age), upcoming launches,
+ * the wall-clock "now" and the simulated-time cursor. Drag to scrub time; quakes replay on the globe.
+ */
+import { clock } from '../core/clock';
+import type { Launch, Quake } from '../data/feeds';
+import { h } from './dom';
+import { utcStamp } from './format';
+
+const DAY = 86400_000;
+const BACK = 7 * DAY;
+const AHEAD = 2 * DAY;
+
+const WARPS: [number, string][] = [
+  [0, 'Pause'],
+  [1, '1×'],
+  [60, '60×'],
+  [600, '600×'],
+  [3600, '1 h/s'],
+];
+
+export class Timeline {
+  el: HTMLElement;
+  private canvas: HTMLCanvasElement;
+  private lbl: HTMLElement;
+  /** Free space in the header (the app puts the news ticker here). */
+  slot = h('span.spacer');
+  private liveBtn: HTMLButtonElement;
+  private warpBtns: HTMLButtonElement[] = [];
+  quakes: Quake[] = [];
+  launches: Launch[] = [];
+  onScrub: () => void = () => {};
+  onHoverQuake: (q: Quake | null) => void = () => {};
+  onPickQuake: (q: Quake) => void = () => {};
+  private hoverQ: Quake | null = null;
+  private dragging = false;
+
+  constructor() {
+    this.canvas = h('canvas', { 'aria-label': 'Timeline of the last 7 days. Drag to move through time.' }) as HTMLCanvasElement;
+    this.lbl = h('span.lbl.num');
+    this.liveBtn = h('button.tl-live', { onclick: () => clock.goLive(), title: 'Return to live time (L)' }, 'Live') as HTMLButtonElement;
+    const warp = h('div.warp', { role: 'group', 'aria-label': 'Time speed' });
+    for (const [rate, label] of WARPS) {
+      const b = h('button', { onclick: () => clock.setRate(rate), 'aria-pressed': 'false', title: rate === 0 ? 'Pause time' : `Run time at ${label}` }, label) as HTMLButtonElement;
+      b.dataset.rate = String(rate);
+      this.warpBtns.push(b);
+      warp.append(b);
+    }
+    this.el = h(
+      'div.timeline.glass',
+      {},
+      h('div.tl-head', {}, this.lbl, this.slot, warp, this.liveBtn),
+      h('div.tl-canvas-wrap', {}, this.canvas),
+    );
+    this.canvas.addEventListener('pointerdown', (e) => {
+      this.dragging = true;
+      this.canvas.setPointerCapture(e.pointerId);
+      if (this.hoverQ) {
+        this.onPickQuake(this.hoverQ);
+        this.dragging = false;
+        return;
+      }
+      this.scrubTo(e.offsetX);
+    });
+    this.canvas.addEventListener('pointermove', (e) => {
+      if (this.dragging) this.scrubTo(e.offsetX);
+      else this.hover(e.offsetX, e.offsetY);
+    });
+    this.canvas.addEventListener('pointerup', () => (this.dragging = false));
+    this.canvas.addEventListener('pointerleave', () => {
+      this.hoverQ = null;
+      this.onHoverQuake(null);
+    });
+    clock.on(() => this.syncButtons());
+    this.syncButtons();
+  }
+
+  private range() {
+    const now = Date.now();
+    return { t0: now - BACK, t1: now + AHEAD };
+  }
+
+  private xOf(t: number, w: number) {
+    const { t0, t1 } = this.range();
+    return 8 + ((t - t0) / (t1 - t0)) * (w - 16);
+  }
+
+  private tOf(x: number, w: number) {
+    const { t0, t1 } = this.range();
+    return t0 + ((x - 8) / (w - 16)) * (t1 - t0);
+  }
+
+  private scrubTo(x: number) {
+    const w = this.canvas.clientWidth;
+    const { t0, t1 } = this.range();
+    const t = Math.min(Math.max(this.tOf(x, w), t0), t1);
+    clock.jumpTo(t);
+    this.onScrub();
+  }
+
+  private hover(x: number, y: number) {
+    const w = this.canvas.clientWidth;
+    const hh = this.canvas.clientHeight;
+    let best: Quake | null = null;
+    let bd = 6;
+    for (const q of this.quakes) {
+      const qx = this.xOf(q.time, w);
+      const top = hh - 14 - this.tickH(q.mag, hh);
+      if (y < top - 4) continue;
+      const d = Math.abs(qx - x);
+      if (d < bd) {
+        bd = d;
+        best = q;
+      }
+    }
+    if (best !== this.hoverQ) {
+      this.hoverQ = best;
+      this.onHoverQuake(best);
+      this.canvas.style.cursor = best ? 'pointer' : 'ew-resize';
+    }
+  }
+
+  private tickH(mag: number, hh: number) {
+    return Math.max(2, ((mag - 2.3) / 5.5) * (hh - 22));
+  }
+
+  private syncButtons() {
+    const r = clock.rate;
+    for (const b of this.warpBtns) b.setAttribute('aria-pressed', String(Number(b.dataset.rate) === r));
+    this.liveBtn.disabled = clock.live;
+  }
+
+  draw() {
+    const c = this.canvas;
+    const dpr = Math.min(devicePixelRatio, 2);
+    const w = c.clientWidth;
+    const hh = c.clientHeight;
+    if (!w || !hh) return;
+    if (c.width !== Math.round(w * dpr) || c.height !== Math.round(hh * dpr)) {
+      c.width = Math.round(w * dpr);
+      c.height = Math.round(hh * dpr);
+    }
+    const ctx = c.getContext('2d')!;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, hh);
+    ctx.font = '10.5px "Inter Tight Variable", sans-serif';
+    const now = Date.now();
+    const sim = clock.now();
+    const base = hh - 14;
+
+    // Day grid (UTC midnights)
+    const { t0, t1 } = this.range();
+    const firstDay = Math.ceil(t0 / DAY) * DAY;
+    for (let d = firstDay; d <= t1; d += DAY) {
+      const x = this.xOf(d, w);
+      ctx.strokeStyle = 'rgba(170,196,232,0.09)';
+      ctx.beginPath();
+      ctx.moveTo(x, 2);
+      ctx.lineTo(x, base);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(107,122,144,0.95)';
+      const label = new Date(d).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', timeZone: 'UTC' });
+      ctx.fillText(label, x + 4, hh - 2);
+    }
+    // Baseline
+    ctx.strokeStyle = 'rgba(170,196,232,0.18)';
+    ctx.beginPath();
+    ctx.moveTo(8, base + 0.5);
+    ctx.lineTo(w - 8, base + 0.5);
+    ctx.stroke();
+
+    // Quakes
+    for (const q of this.quakes) {
+      const x = this.xOf(q.time, w);
+      const th = this.tickH(q.mag, hh);
+      const ageH = (sim - q.time) / 3.6e6;
+      const future = ageH < 0;
+      let col = ageH < 3 ? '#fff0d0' : ageH < 72 ? '#ff8a3d' : '#d8402a';
+      if (future) col = 'rgba(163,176,194,0.25)';
+      ctx.strokeStyle = col;
+      ctx.globalAlpha = future ? 1 : q.mag >= 5 ? 1 : 0.65;
+      ctx.lineWidth = q === this.hoverQ ? 2.5 : q.mag >= 6 ? 2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(x, base);
+      ctx.lineTo(x, base - th);
+      ctx.stroke();
+      if (q.mag >= 6 && !future) {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(x, base - th, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 1;
+
+    // Launches (future NETs)
+    for (const l of this.launches) {
+      const t = Date.parse(l.net);
+      if (t < t0 || t > t1) continue;
+      const x = this.xOf(t, w);
+      ctx.fillStyle = '#f2b45a';
+      ctx.beginPath();
+      ctx.moveTo(x, base - 9);
+      ctx.lineTo(x - 4, base - 2);
+      ctx.lineTo(x + 4, base - 2);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Wall-clock now
+    const xn = this.xOf(now, w);
+    ctx.strokeStyle = 'rgba(242,180,90,0.55)';
+    ctx.setLineDash([2, 3]);
+    ctx.beginPath();
+    ctx.moveTo(xn, 0);
+    ctx.lineTo(xn, base);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Sim cursor
+    const xs = Math.min(Math.max(this.xOf(sim, w), 8), w - 8);
+    ctx.strokeStyle = clock.live ? '#f2b45a' : '#ffffff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(xs, 0);
+    ctx.lineTo(xs, base);
+    ctx.stroke();
+    ctx.fillStyle = ctx.strokeStyle;
+    ctx.beginPath();
+    ctx.arc(xs, base, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Header label
+    const q = this.hoverQ;
+    if (q) {
+      this.lbl.textContent = `M${q.mag.toFixed(1)} · ${q.place ?? 'Unknown location'} · ${utcStamp(q.time)}`;
+    } else if (clock.live) {
+      this.lbl.textContent = `Live · ${this.quakes.length} earthquakes M2.5+ in the last 7 days`;
+    } else {
+      const off = sim - now;
+      const sign = off < 0 ? '−' : '+';
+      const hrs = Math.abs(off) / 3.6e6;
+      const rel = hrs < 48 ? `${hrs.toFixed(1)} h` : `${(hrs / 24).toFixed(1)} d`;
+      this.lbl.textContent = `${utcStamp(sim)} · ${sign}${rel} from now${clock.rate !== 1 ? ` · ${clock.rate === 0 ? 'paused' : `${clock.rate}× speed`}` : ''}`;
+    }
+    this.syncButtons();
+  }
+}

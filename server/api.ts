@@ -77,12 +77,19 @@ const FEEDS: Record<string, Feed> = {
     }),
   },
   events: {
-    url: 'https://eonet.gsfc.nasa.gov/api/v3/events?status=open&days=60',
+    url: 'https://eonet.gsfc.nasa.gov/api/v3/events?status=open',
     ttl: 15 * MIN,
     kind: 'json',
-    timeout: 30_000,
+    timeout: 45_000,
+    // EONET keeps thousands of wildfires "open" long after their last report. Keep fires reported in the
+    // last 21 days; keep every open storm, volcano and ice event (their cadence is slower).
     transform: (j) => ({
-      events: j.events.map((e: any) => ({
+      events: j.events
+        .filter((e: any) => {
+          const last = Date.parse(e.geometry.at(-1)?.date ?? 0);
+          return e.categories[0]?.id !== 'wildfires' || Date.now() - last < 21 * 24 * HOUR * 1000;
+        })
+        .map((e: any) => ({
         id: e.id,
         title: e.title,
         category: e.categories[0]?.id,
@@ -292,6 +299,10 @@ for (const ch of Object.keys(SDO_CHANNELS)) {
 const memory = new Map<string, Entry>();
 const inflight = new Map<string, Promise<Entry>>();
 const lastError = new Map<string, string>();
+/** Negative cache: after an upstream failure, don't hit it again until this time (ms). */
+const retryAt = new Map<string, number>();
+const ERROR_BACKOFF = 2 * MIN * 1000;
+const TLE_BACKOFF = 20 * MIN * 1000; // CelesTrak asks clients not to retry inside its 2 h window
 
 async function readDisk(name: string): Promise<Entry | null> {
   const meta = path.join(CACHE_DIR, `${name}.meta.json`);
@@ -355,12 +366,19 @@ async function get(name: string): Promise<{ entry: Entry; stale: boolean; error?
   const fresh = entry && Date.now() - entry.fetchedAt < feed.ttl * 1000;
   if (fresh) return { entry: entry!, stale: false };
 
+  const blockedUntil = retryAt.get(name) ?? 0;
+  if (Date.now() < blockedUntil) {
+    const msg = `${lastError.get(name) ?? 'upstream unavailable'} (next retry in ${Math.ceil((blockedUntil - Date.now()) / 60000)} min)`;
+    if (entry) return { entry, stale: true, error: msg };
+    throw new Error(msg);
+  }
   let p = inflight.get(name);
   if (!p) {
     p = fetchUpstream(feed, entry ?? null)
       .then(async (e) => {
         memory.set(name, e);
         lastError.delete(name);
+        retryAt.delete(name);
         await writeDisk(name, e);
         return e;
       })
@@ -372,6 +390,7 @@ async function get(name: string): Promise<{ entry: Entry; stale: boolean; error?
   } catch (err: any) {
     const msg = err?.name === 'AbortError' ? 'upstream timeout' : String(err?.message ?? err);
     lastError.set(name, msg);
+    retryAt.set(name, Date.now() + (name === 'tle' ? TLE_BACKOFF : ERROR_BACKOFF));
     console.warn(`[api] ${name}: ${msg}`);
     if (entry) return { entry, stale: true, error: msg };
     throw new Error(msg);

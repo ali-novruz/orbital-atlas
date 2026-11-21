@@ -23,6 +23,20 @@ import {
   WebGLRenderer,
 } from 'three';
 
+
+// Live cloud map is infrared-derived: cold land at high latitude reads as "cloud" just like real cloud
+// tops, so over land poleward of ~35° the deck is drawn as a faint veil instead of an opaque sheet.
+const CLOUD_ALPHA = /* glsl */ `
+  float cloudCover(sampler2D map, sampler2D oceanMap, vec2 uv) {
+    float c = texture2D(map, uv).r;
+    float a = pow(smoothstep(0.42, 0.88, c), 1.25);
+    float land = 1.0 - texture2D(oceanMap, uv).r;
+    float lat = abs(uv.y - 0.5) * 180.0;
+    // Cold land poleward of ~35° is indistinguishable from cloud in IR: show it as a faint veil only.
+    return a * mix(1.0, 0.32, smoothstep(28.0, 48.0, lat) * land);
+  }
+`;
+
 const SURFACE_VERT = /* glsl */ `
   varying vec2 vUv;
   varying vec3 vWorldPos;
@@ -52,9 +66,9 @@ const SURFACE_FRAG = /* glsl */ `
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
 
+  ${CLOUD_ALPHA}
   float cloudAlpha(vec2 uv) {
-    float c = texture2D(cloudMap, uv).r;
-    return pow(smoothstep(0.42, 0.88, c), 1.25) * hasClouds;
+    return cloudCover(cloudMap, oceanMap, uv) * hasClouds;
   }
 
   void main() {
@@ -63,7 +77,9 @@ const SURFACE_FRAG = /* glsl */ `
     vec3 L = normalize(sunDir);
 
     // Tangent frame: east / north on the sphere.
-    vec3 T = normalize(cross(earthAxis, N));
+    // East / north. Guard the poles where cross(axis, N) vanishes.
+    vec3 axis = abs(dot(earthAxis, N)) > 0.9995 ? vec3(1.0, 0.0, 0.0) : earthAxis;
+    vec3 T = normalize(cross(axis, N));
     vec3 B = cross(N, T);
 
     float ocean = texture2D(oceanMap, vUv).r;
@@ -82,7 +98,8 @@ const SURFACE_FRAG = /* glsl */ `
     float cloud = cloudAlpha(vUv);
     vec2 sunTan = vec2(dot(L, T), dot(L, B));
     float lat = asin(clamp(dot(N, earthAxis), -1.0, 1.0));
-    vec2 shadowUv = vUv + vec2(sunTan.x / max(cos(lat), 0.15) / 6.2832, sunTan.y / 3.1416) * 0.0022;
+    // Horizontal shift = cloud height * tan(zenith) toward the sun (cloud deck ~ 0.0065 R).
+    vec2 shadowUv = vUv + vec2(sunTan.x / max(cos(lat), 0.15) / 6.2832, sunTan.y / 3.1416) * (0.0065 / max(muGeo, 0.15));
     float shadow = 1.0 - 0.55 * cloudAlpha(shadowUv) * smoothstep(0.0, 0.25, muGeo);
 
     // Day albedo (sRGB texture -> linear by the sampler), slight saturation lift for the oceans' depth.
@@ -96,7 +113,7 @@ const SURFACE_FRAG = /* glsl */ `
     vec3 H = normalize(L + V);
     float nh = max(dot(N, H), 0.0);
     float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
-    float glint = pow(nh, 260.0) * 1.1 + pow(nh, 40.0) * 0.08;
+    float glint = pow(nh, 320.0) * 0.55 + pow(nh, 48.0) * 0.05;
     float lit = smoothstep(-0.02, 0.12, muGeo);
     vec3 spec = sunTint * glint * ocean * lit * (1.0 - cloud) * (0.35 + fres);
     vec3 skyRefl = vec3(0.10, 0.22, 0.45) * fres * ocean * lit * 0.6;
@@ -122,7 +139,9 @@ const SURFACE_FRAG = /* glsl */ `
 `;
 
 const CLOUD_FRAG = /* glsl */ `
+  ${CLOUD_ALPHA}
   uniform sampler2D cloudMap;
+  uniform sampler2D oceanMap;
   uniform vec3 sunDir;
   uniform float opacity;
   varying vec2 vUv;
@@ -132,8 +151,7 @@ const CLOUD_FRAG = /* glsl */ `
     vec3 N = normalize(vWorldNormal);
     vec3 L = normalize(sunDir);
     vec3 V = normalize(cameraPosition - vWorldPos);
-    float c = texture2D(cloudMap, vUv).r;
-    float a = pow(smoothstep(0.42, 0.88, c), 1.25);
+    float a = cloudCover(cloudMap, oceanMap, vUv);
     float mu = dot(N, L);
     vec3 sunTint = mix(vec3(1.0, 0.5, 0.26), vec3(1.0, 0.98, 0.95), smoothstep(-0.02, 0.2, mu));
     float lit = smoothstep(-0.06, 0.3, mu);
@@ -200,6 +218,7 @@ export class Earth {
       side: DoubleSide,
       uniforms: {
         cloudMap: new Uniform<Texture | null>(null),
+        oceanMap: new Uniform(tex.ocean),
         sunDir: new Uniform(new Vector3(1, 0, 0)),
         opacity: new Uniform(0.95),
       },

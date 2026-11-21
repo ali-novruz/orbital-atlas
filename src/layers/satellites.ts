@@ -1,0 +1,368 @@
+/**
+ * Every active satellite (CelesTrak GP catalogue), propagated with SGP4 in a worker.
+ *
+ * The worker returns positions + velocities at time t0 as fast as it can; the vertex shader advances each
+ * point with p + v·Δt + ½·a·Δt² (two-body gravity), so motion stays smooth at 60 fps between updates and
+ * at high time-warp. Selecting a satellite draws its inertial orbit and its ground track.
+ */
+import {
+  AdditiveBlending,
+  BufferAttribute,
+  BufferGeometry,
+  Color,
+  Group,
+  Line,
+  LineBasicMaterial,
+  Points,
+  ShaderMaterial,
+  Uniform,
+  Vector3,
+} from 'three';
+import { KM, latLonToLocal } from '../astro/astro';
+import { toScreen, type FrameCtx, type Layer, type Pick } from './types';
+import type { SatCategory, SatMeta } from './sat.worker';
+import SatWorker from './sat.worker?worker';
+
+export const SAT_GROUPS: { id: string; label: string; color: string; cats: SatCategory[] }[] = [
+  { id: 'station', label: 'Crewed stations', color: '#ffd27a', cats: ['station'] },
+  { id: 'starlink', label: 'Starlink', color: '#a9d8ff', cats: ['starlink'] },
+  { id: 'broadband', label: 'OneWeb & Kuiper', color: '#7fe6d2', cats: ['oneweb', 'kuiper'] },
+  { id: 'leo', label: 'Other low orbit', color: '#eef3ff', cats: ['leo'] },
+  { id: 'gnss', label: 'Navigation (GPS, Galileo…)', color: '#c3a4ff', cats: ['gnss', 'meo'] },
+  { id: 'geo', label: 'Geostationary', color: '#ffb36b', cats: ['geo'] },
+  { id: 'heo', label: 'Highly elliptical', color: '#ff8fb8', cats: ['heo'] },
+];
+const groupOf: Record<SatCategory, number> = {} as any;
+SAT_GROUPS.forEach((g, i) => g.cats.forEach((c) => (groupOf[c] = i)));
+
+const MU_SCENE = 398600.4418 * KM * KM * KM; // scene units³ / s²
+
+const VERT = /* glsl */ `
+  attribute vec3 aVel;
+  attribute vec3 aColor;
+  attribute float aSize;
+  attribute float aOn;
+  uniform float uDt;
+  uniform float uPixelRatio;
+  uniform float uSel;
+  uniform float uHover;
+  uniform float uMu;
+  varying vec3 vColor;
+  varying float vSel;
+  varying float vOn;
+  void main() {
+    vec3 p = position;
+    float r = length(p);
+    vec3 a = -uMu * p / (r * r * r);
+    p += aVel * uDt + 0.5 * a * uDt * uDt;
+    float id = float(gl_VertexID);
+    vSel = abs(id - uSel) < 0.5 ? 1.0 : (abs(id - uHover) < 0.5 ? 0.6 : 0.0);
+    vColor = aColor;
+    vOn = aOn * step(0.5, r);
+    vec4 mv = modelViewMatrix * vec4(p, 1.0);
+    float dist = -mv.z;
+    float px = aSize * uPixelRatio * clamp(3.2 / dist, 0.55, 2.4);
+    gl_PointSize = vOn < 0.5 ? 0.0 : px * (1.0 + vSel * 2.2);
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+const FRAG = /* glsl */ `
+  varying vec3 vColor;
+  varying float vSel;
+  varying float vOn;
+  void main() {
+    if (vOn < 0.5) discard;
+    vec2 q = gl_PointCoord * 2.0 - 1.0;
+    float r2 = dot(q, q);
+    if (r2 > 1.0) discard;
+    float core = exp(-r2 * 9.0);
+    float halo = exp(-r2 * 2.5) * 0.25;
+    float ring = vSel * smoothstep(0.12, 0.0, abs(sqrt(r2) - 0.8)) * 1.5;
+    vec3 c = vColor * (core * 1.6 + halo) + vec3(1.0) * ring;
+    gl_FragColor = vec4(c, 1.0);
+  }
+`;
+
+export interface SatState {
+  meta: SatMeta;
+  index: number;
+}
+
+export class SatelliteLayer implements Layer {
+  id = 'satellites';
+  visible = true;
+  group = new Group();
+  metas: SatMeta[] = [];
+  ready = false;
+  groupVisible = SAT_GROUPS.map(() => true);
+  counts = SAT_GROUPS.map(() => 0);
+  onReady: () => void = () => {};
+
+  private worker: Worker;
+  private points: Points | null = null;
+  private geo = new BufferGeometry();
+  private mat: ShaderMaterial;
+  private pos = new Float32Array(0); // scene units at stateTime
+  private vel = new Float32Array(0); // scene units / s
+  private stateTime = 0;
+  private pending = false;
+  private nowFn: () => number = () => Date.now();
+  private selected = -1;
+  private orbitLine: Line | null = null;
+  private trackLine: Line | null = null;
+  earthGroup: Group | null = null;
+  private tmp = new Vector3();
+
+  constructor() {
+    this.worker = new SatWorker();
+    this.worker.onmessage = (e) => this.onMessage(e.data);
+    this.mat = new ShaderMaterial({
+      vertexShader: VERT,
+      fragmentShader: FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: AdditiveBlending,
+      uniforms: {
+        uDt: new Uniform(0),
+        uPixelRatio: new Uniform(Math.min(devicePixelRatio, 2)),
+        uSel: new Uniform(-1),
+        uHover: new Uniform(-1),
+        uMu: new Uniform(MU_SCENE),
+      },
+    });
+  }
+
+  load(tle: string, now: () => number) {
+    this.nowFn = now;
+    this.worker.postMessage({ type: 'init', tle });
+  }
+
+  private onMessage(m: any) {
+    if (m.type === 'meta') {
+      this.metas = m.metas;
+      this.build();
+      this.requestTick();
+    } else if (m.type === 'state') {
+      const n = this.metas.length;
+      if (this.pos.length !== n * 3) return;
+      const p = m.pos as Float32Array;
+      const v = m.vel as Float32Array;
+      for (let i = 0; i < n * 3; i++) {
+        this.pos[i] = p[i] * KM;
+        this.vel[i] = v[i] * KM;
+      }
+      this.stateTime = m.time;
+      (this.geo.getAttribute('position') as BufferAttribute).needsUpdate = true;
+      (this.geo.getAttribute('aVel') as BufferAttribute).needsUpdate = true;
+      this.pending = false;
+      if (!this.ready) {
+        this.ready = true;
+        this.onReady();
+      }
+    } else if (m.type === 'orbit') {
+      if (m.index !== this.selected) return;
+      this.drawOrbit(m.path, m.track);
+    }
+  }
+
+  private requestTick() {
+    if (this.pending) return;
+    this.pending = true;
+    this.worker.postMessage({ type: 'tick', time: this.nowFn() });
+  }
+
+  private build() {
+    const n = this.metas.length;
+    this.pos = new Float32Array(n * 3);
+    this.vel = new Float32Array(n * 3);
+    const color = new Float32Array(n * 3);
+    const size = new Float32Array(n);
+    const on = new Float32Array(n);
+    const c = new Color();
+    this.counts = SAT_GROUPS.map(() => 0);
+    this.metas.forEach((m, i) => {
+      const g = groupOf[m.cat];
+      this.counts[g]++;
+      c.set(SAT_GROUPS[g].color).convertSRGBToLinear();
+      color.set([c.r, c.g, c.b], i * 3);
+      size[i] = m.cat === 'station' ? 9 : m.cat === 'geo' || m.cat === 'gnss' ? 4.2 : 3.2;
+      on[i] = 1;
+    });
+    this.geo = new BufferGeometry();
+    this.geo.setAttribute('position', new BufferAttribute(this.pos, 3));
+    this.geo.setAttribute('aVel', new BufferAttribute(this.vel, 3));
+    this.geo.setAttribute('aColor', new BufferAttribute(color, 3));
+    this.geo.setAttribute('aSize', new BufferAttribute(size, 1));
+    this.geo.setAttribute('aOn', new BufferAttribute(on, 1));
+    if (this.points) this.group.remove(this.points);
+    this.points = new Points(this.geo, this.mat);
+    this.points.frustumCulled = false;
+    this.points.renderOrder = 20;
+    this.group.add(this.points);
+    this.applyGroupVisibility();
+  }
+
+  setGroupVisible(g: number, v: boolean) {
+    this.groupVisible[g] = v;
+    this.applyGroupVisibility();
+  }
+
+  private applyGroupVisibility() {
+    const attr = this.geo.getAttribute('aOn') as BufferAttribute | undefined;
+    if (!attr) return;
+    this.metas.forEach((m, i) => (attr.array[i] = this.groupVisible[groupOf[m.cat]] ? 1 : 0));
+    attr.needsUpdate = true;
+  }
+
+  setVisible(v: boolean) {
+    this.visible = v;
+    this.group.visible = v;
+    if (this.orbitLine) this.orbitLine.visible = v;
+    if (this.trackLine) this.trackLine.visible = v;
+  }
+
+  /** Current world position of satellite i (extrapolated like the shader). */
+  worldOf(i: number, out = new Vector3()) {
+    const dt = (this.nowFn() - this.stateTime) / 1000;
+    const k = i * 3;
+    out.set(this.pos[k], this.pos[k + 1], this.pos[k + 2]);
+    const r = out.length();
+    if (r < 0.5) return out;
+    const f = (-MU_SCENE / (r * r * r)) * 0.5 * dt * dt;
+    out.x += this.vel[k] * dt + out.x * f;
+    out.y += this.vel[k + 1] * dt + out.y * f;
+    out.z += this.vel[k + 2] * dt + out.z * f;
+    return out;
+  }
+
+  velocityOf(i: number) {
+    const k = i * 3;
+    return Math.hypot(this.vel[k], this.vel[k + 1], this.vel[k + 2]) / KM; // km/s
+  }
+
+  indexOf(id: number) {
+    return this.metas.findIndex((m) => m.id === id);
+  }
+
+  findByName(q: string, limit = 8) {
+    const s = q.trim().toUpperCase();
+    if (!s) return [];
+    const out: { meta: SatMeta; index: number }[] = [];
+    for (let i = 0; i < this.metas.length && out.length < limit; i++) {
+      const m = this.metas[i];
+      if (m.name.toUpperCase().includes(s) || String(m.id) === s) out.push({ meta: m, index: i });
+    }
+    return out;
+  }
+
+  select(index: number) {
+    this.selected = index;
+    this.mat.uniforms.uSel.value = index;
+    this.clearOrbit();
+    if (index >= 0) this.worker.postMessage({ type: 'orbit', index, time: this.nowFn() });
+  }
+
+  hover(index: number) {
+    this.mat.uniforms.uHover.value = index;
+  }
+
+  private clearOrbit() {
+    for (const l of [this.orbitLine, this.trackLine]) {
+      if (!l) continue;
+      l.parent?.remove(l);
+      l.geometry.dispose();
+    }
+    this.orbitLine = this.trackLine = null;
+  }
+
+  private drawOrbit(path: Float32Array, track: Float32Array) {
+    this.clearOrbit();
+    const meta = this.metas[this.selected];
+    const col = new Color(SAT_GROUPS[groupOf[meta.cat]].color);
+    // Inertial orbit, fading toward the end of the revolution.
+    const n = path.length / 3;
+    const p = new Float32Array(path.length);
+    const c = new Float32Array(path.length);
+    for (let i = 0; i < n; i++) {
+      p[i * 3] = path[i * 3] * KM;
+      p[i * 3 + 1] = path[i * 3 + 1] * KM;
+      p[i * 3 + 2] = path[i * 3 + 2] * KM;
+      const k = 1 - i / n;
+      c.set([col.r * (0.25 + 0.75 * k), col.g * (0.25 + 0.75 * k), col.b * (0.25 + 0.75 * k)], i * 3);
+    }
+    const g = new BufferGeometry();
+    g.setAttribute('position', new BufferAttribute(p, 3));
+    g.setAttribute('color', new BufferAttribute(c, 3));
+    this.orbitLine = new Line(
+      g,
+      new LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9, blending: AdditiveBlending, depthWrite: false }),
+    );
+    this.orbitLine.renderOrder = 19;
+    this.orbitLine.frustumCulled = false;
+    this.group.add(this.orbitLine);
+
+    // Ground track on the body-fixed Earth; break the line at the antimeridian.
+    if (!this.earthGroup) return;
+    const m = track.length / 2;
+    const tp: number[] = [];
+    const tc: number[] = [];
+    const v = new Vector3();
+    for (let i = 0; i < m; i++) {
+      const lat = track[i * 2];
+      const lon = track[i * 2 + 1];
+      latLonToLocal(lat, lon, 1.0076, v);
+      tp.push(v.x, v.y, v.z);
+      const past = i < m / 4;
+      const k = past ? 0.25 : 0.9 - 0.6 * ((i - m / 4) / (m * 0.75));
+      tc.push(col.r * k, col.g * k, col.b * k);
+    }
+    const tg = new BufferGeometry();
+    tg.setAttribute('position', new BufferAttribute(new Float32Array(tp), 3));
+    tg.setAttribute('color', new BufferAttribute(new Float32Array(tc), 3));
+    this.trackLine = new Line(
+      tg,
+      new LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.8, blending: AdditiveBlending, depthWrite: false }),
+    );
+    this.trackLine.renderOrder = 19;
+    this.trackLine.frustumCulled = false;
+    this.earthGroup.add(this.trackLine);
+  }
+
+  update(ctx: FrameCtx) {
+    if (!this.ready && this.metas.length === 0) return;
+    const dt = (ctx.now - this.stateTime) / 1000;
+    this.mat.uniforms.uDt.value = dt;
+    this.requestTick();
+    // Refresh the selected orbit occasionally (perturbations / time warp).
+    if (this.selected >= 0 && Math.abs(dt) < 5 && ctx.t % 20 < ctx.dt) {
+      this.worker.postMessage({ type: 'orbit', index: this.selected, time: ctx.now });
+    }
+  }
+
+  pick(x: number, y: number, ctx: FrameCtx, maxPx: number) {
+    if (!this.visible || !this.ready) return null;
+    let bestI = -1;
+    let bestD = maxPx;
+    const s = { x: 0, y: 0 };
+    for (let i = 0; i < this.metas.length; i++) {
+      if (!this.groupVisible[groupOf[this.metas[i].cat]]) continue;
+      const w = this.worldOf(i, this.tmp);
+      if (w.lengthSq() < 0.25) continue;
+      if (!toScreen(w, ctx, s)) continue;
+      const d = Math.hypot(s.x - x, s.y - y) - (this.metas[i].cat === 'station' ? 6 : 0);
+      if (d < bestD) {
+        bestD = d;
+        bestI = i;
+      }
+    }
+    if (bestI < 0) return null;
+    const idx = bestI;
+    const pick: Pick = {
+      kind: 'satellite',
+      id: String(this.metas[idx].id),
+      data: { meta: this.metas[idx], index: idx } satisfies SatState,
+      world: () => this.worldOf(idx),
+    };
+    return { pick, px: bestD };
+  }
+}

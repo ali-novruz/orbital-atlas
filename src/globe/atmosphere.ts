@@ -71,21 +71,22 @@ const FRAG = /* glsl */ `
     float odM = 0.0;
     for (int i = 0; i < VIEW_STEPS; i++) {
       vec3 p = ro + rd * (t0 + (float(i) + 0.5) * ds);
-      float h = length(p) - Rp;
+      float h = max(length(p) - Rp, 0.0);
       float dR = exp(-h / Hr) * ds;
       float dM = exp(-h / Hm) * ds;
       odR += dR;
       odM += dM;
       // Light ray to the sun; skip if it is blocked by the planet.
+      // Planet shadow: the point is in the cylinder behind the planet.
+      float pL = dot(p, L);
+      if (pL < 0.0 && dot(p, p) - pL * pL < Rp * Rp) continue;
       vec2 tl = raySphere(p, L, Ra);
-      vec2 tpl = raySphere(p, L, Rp);
-      if (tpl.x < tpl.y && tpl.x > 0.0) continue;
       float dsl = tl.y / float(LIGHT_STEPS);
       float odRl = 0.0;
       float odMl = 0.0;
       for (int j = 0; j < LIGHT_STEPS; j++) {
         vec3 q = p + L * ((float(j) + 0.5) * dsl);
-        float hl = length(q) - Rp;
+        float hl = max(length(q) - Rp, 0.0);
         odRl += exp(-hl / Hr) * dsl;
         odMl += exp(-hl / Hm) * dsl;
       }

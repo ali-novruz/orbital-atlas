@@ -61,7 +61,7 @@ const FRAG = /* glsl */ `
     float ring = vSel * smoothstep(0.1, 0.0, abs(length(q) - 0.9));
     if (a + ring < 0.01) discard;
     vec3 col = mix(vec3(0.55, 0.95, 0.85), vec3(0.85, 1.0, 0.95), smoothstep(3000.0, 11000.0, vAlt));
-    gl_FragColor = vec4(col * (a * 0.85 + ring * 1.4), 1.0);
+    gl_FragColor = vec4(col * (a * 0.55 + ring * 1.4), 1.0);
   }
 `;
 

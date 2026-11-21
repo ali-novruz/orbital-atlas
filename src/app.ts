@@ -73,6 +73,7 @@ export class App {
   private seenQuakes = new Set<string>();
   private lastHover = 0;
   private constellationsOn = false;
+  private cloudsUserOff = false;
   private touring = false;
   private tourTimer = 0;
   private tourBtn!: HTMLButtonElement;
@@ -148,14 +149,16 @@ export class App {
       startView.dist = Number(params.get('dist') ?? 3.2);
     }
     const intro = !reducedMotion && !params.has('nointro');
-    this.rig.set(intro ? { ...startView, dist: 22, lon: startView.lon - 50 } : { ...startView });
+    this.rig.set(intro ? { ...startView, dist: 30, lon: startView.lon - 55 } : { ...startView });
     this.loop();
 
     this.bootBar.style.width = '100%';
     await new Promise((r) => setTimeout(r, intro ? 700 : 0));
     this.bootEl.classList.add('done');
-    document.body.classList.remove('hide-ui');
-    if (intro) this.rig.flyTo(startView, 6.5);
+    if (intro) {
+      this.rig.flyTo(startView, 7);
+      setTimeout(() => document.body.classList.remove('hide-ui'), 4200);
+    } else document.body.classList.remove('hide-ui');
     setTimeout(() => this.bootEl.remove(), 1600);
     (window as any).__atlas = this;
   }
@@ -229,7 +232,12 @@ export class App {
     const loadClouds = () =>
       new TextureLoader().load(
         `/api/clouds?ts=${Date.now()}`,
-        (t) => this.earth.setClouds(t, this.R.renderer),
+        (t) => {
+          const wasOff = this.cloudsUserOff;
+          this.earth.setClouds(t, this.R.renderer);
+          if (wasOff) this.earth.setCloudsVisible(false);
+          this.refreshRail();
+        },
         undefined,
         () => console.warn('[clouds] live cloud map unavailable'),
       );
@@ -492,7 +500,10 @@ export class App {
         on: this.earth.clouds.visible,
         meta: 'live',
         key: '7',
-        toggle: () => this.earth.setCloudsVisible(!this.earth.clouds.visible),
+        toggle: () => {
+          this.cloudsUserOff = this.earth.clouds.visible;
+          this.earth.setCloudsVisible(!this.earth.clouds.visible);
+        },
       }),
     );
     rows.push(
@@ -935,7 +946,7 @@ export class App {
     this.clockD.textContent = utcDate(ctx.now);
     const live = clock.live;
     this.liveDot.className = `live-dot${live ? '' : ' off'}`;
-    this.liveDot.textContent = live ? 'Live' : clock.rate === 0 ? 'Paused' : clock.rate === 1 ? 'Replay' : `${clock.rate}×`;
+    this.liveDot.textContent = live ? 'Live' : clock.rate === 0 ? 'Paused' : clock.rate !== 1 ? `${clock.rate}×` : clock.offset() > 0 ? 'Ahead' : 'Replay';
   };
 }
 

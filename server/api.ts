@@ -37,6 +37,8 @@ interface Entry {
 }
 
 const MIN = 60;
+const decodeEntities = (t: string) =>
+  t.replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
 const HOUR = 3600;
 
 const lastHours = (rows: any[], hours: number, key = 'time_tag') => {
@@ -91,7 +93,7 @@ const FEEDS: Record<string, Feed> = {
         })
         .map((e: any) => ({
         id: e.id,
-        title: e.title,
+        title: decodeEntities(e.title),
         category: e.categories[0]?.id,
         categoryTitle: e.categories[0]?.title,
         source: e.sources[0]?.url ?? null,

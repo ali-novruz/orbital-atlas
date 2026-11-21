@@ -37,12 +37,14 @@ const SUN_FRAG = /* glsl */ `
     // Limb-darkened photosphere
     float mu = sqrt(max(0.0, 1.0 - d * d));
     vec3 disc = vec3(1.0, 0.95, 0.86) * (0.35 + 0.65 * pow(mu, 0.55)) * step(d, 1.0) * 60.0;
-    // Corona + glare falloff
+    // Tight glare, faint corona and thin six-point diffraction spikes (as a camera would see it).
+    float dd = max(d - 1.0, 0.0);
     float ang = atan(vUv.y, vUv.x);
-    float rays = 0.65 + 0.35 * sin(ang * 12.0 + time * 0.05) * sin(ang * 7.0 - time * 0.03);
-    float glow = exp(-max(d - 1.0, 0.0) * 1.1) * 2.2 + exp(-max(d - 1.0, 0.0) * 0.18) * 0.35 * rays;
-    glow *= smoothstep(1.0, 0.6, r);
-    vec3 col = disc + vec3(1.0, 0.78, 0.5) * glow * step(1.0, d);
+    float glare = exp(-dd * 2.6) * 1.4 + exp(-dd * 0.35) * 0.08;
+    float spikes = pow(abs(cos(ang * 3.0 + 0.4)), 400.0) * exp(-dd * 0.16) * 0.9;
+    float shimmer = 0.85 + 0.15 * sin(ang * 40.0 + time * 0.2);
+    float glow = (glare + spikes * shimmer) * smoothstep(1.0, 0.5, r);
+    vec3 col = disc + vec3(1.0, 0.86, 0.66) * glow * step(1.0, d);
     gl_FragColor = vec4(col, 1.0);
   }
 `;

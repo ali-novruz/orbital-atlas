@@ -252,12 +252,22 @@ export class SatelliteLayer implements Layer {
   findByName(q: string, limit = 8) {
     const s = q.trim().toUpperCase();
     if (!s) return [];
-    const out: { meta: SatMeta; index: number }[] = [];
-    for (let i = 0; i < this.metas.length && out.length < limit; i++) {
+    const scored: { meta: SatMeta; index: number; score: number }[] = [];
+    for (let i = 0; i < this.metas.length; i++) {
       const m = this.metas[i];
-      if (m.name.toUpperCase().includes(s) || String(m.id) === s) out.push({ meta: m, index: i });
+      const n = m.name.toUpperCase();
+      let score = -1;
+      if (String(m.id) === s) score = 0;
+      else if (n === s || n.startsWith(`${s} (`)) score = 1;
+      else if (n.startsWith(s)) score = 2;
+      else if (n.split(/[^A-Z0-9]+/).some((w) => w.startsWith(s))) score = 3;
+      else if (n.includes(s)) score = 4;
+      if (score >= 0) scored.push({ meta: m, index: i, score: score + (m.cat === 'station' ? -0.5 : 0) });
     }
-    return out;
+    return scored
+      .sort((a, b) => a.score - b.score || a.meta.name.length - b.meta.name.length)
+      .slice(0, limit)
+      .map(({ meta, index }) => ({ meta, index }));
   }
 
   select(index: number) {

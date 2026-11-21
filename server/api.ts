@@ -89,7 +89,12 @@ const FEEDS: Record<string, Feed> = {
       events: j.events
         .filter((e: any) => {
           const last = Date.parse(e.geometry?.at(-1)?.date ?? 0);
-          return e.categories?.[0]?.id !== 'wildfires' || Date.now() - last < 21 * 24 * HOUR * 1000;
+          const age = Date.now() - last;
+          const cat = e.categories?.[0]?.id;
+          // EONET leaves events "open" long after the last report. Keep recent ones only.
+          if (cat === 'wildfires') return age < 21 * 24 * HOUR * 1000;
+          if (cat === 'volcanoes') return age < 365 * 24 * HOUR * 1000;
+          return true;
         })
         .map((e: any) => ({
         id: e.id,
@@ -247,8 +252,9 @@ const FEEDS: Record<string, Feed> = {
     ttl: 6 * HOUR,
     kind: 'json',
     timeout: 30_000,
+    // LL2 lists non-human "astronauts" (Starman, Laika) as in space; keep people only.
     transform: (j) =>
-      j.results.map((a: any) => ({
+      j.results.filter((a: any) => a.type?.name !== 'Non-Human').map((a: any) => ({
         id: a.id,
         name: a.name,
         agency: a.agency?.abbrev ?? a.agency?.name,

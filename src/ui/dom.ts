@@ -42,6 +42,7 @@ export const ICONS = {
   tour: '<path d="M8 5v14l11-7z"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
   sources: '<path d="M4 6h16M4 12h16M4 18h10"/>',
+  layers: '<path d="m12 3 9 5-9 5-9-5 9-5z"/><path d="m3 13 9 5 9-5"/>',
   back: '<path d="m15 18-6-6 6-6"/>',
   close: '<path d="M18 6 6 18M6 6l12 12"/>',
   full: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',

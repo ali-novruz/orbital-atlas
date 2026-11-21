@@ -79,6 +79,7 @@ export class Panel {
   setTab(t: Tab) {
     this.tab = t;
     this.selection = null;
+    this.body.scrollTop = 0;
     for (const b of this.tabsEl.querySelectorAll('button')) b.setAttribute('aria-selected', String((b as HTMLElement).dataset.tab === t));
     this.render();
   }
@@ -145,7 +146,7 @@ export class Panel {
     const s1 = h('section');
     const next = ls?.find((l) => Date.parse(l.net) > clock.now() - 15 * 60_000);
     if (next) {
-      const cd = this.liveText(h('div.countdown.num'), () => countdown(Date.parse(next.net) - Date.now()));
+      const cd = this.liveText(h('div.countdown.num'), () => launchClock(next));
       s1.append(
         h('h2', { style: 'margin:0 0 6px' }, 'Next launch'),
         h('p.title.sm', {}, next.mission ?? next.name),
@@ -183,12 +184,13 @@ export class Panel {
     const storms = ev.filter((e) => e.category === 'severeStorms');
     add('Active storms', storms.length ? storms.map((s) => s.title.replace(/^Tropical Cyclone /, '')).join(', ') : 'None reported');
     add('Wildfires tracked', String(ev.filter((e) => e.category === 'wildfires').length));
-    add('Erupting volcanoes', String(ev.filter((e) => e.category === 'volcanoes').length));
+    add('Volcano reports, past year', String(ev.filter((e) => e.category === 'volcanoes').length));
     const au = this.hooks.aurora();
     if (au.observed) add('Aurora chance (max)', `N ${au.north}% · S ${au.south}%`);
     const moonEl = this.liveText(h('span'), () => {
-      const m = moonState(clock.date());
-      return `${moonPhaseName(m.phaseAngle, moonWaxing(clock.date()))}, ${Math.round(m.fraction * 100)}% lit`;
+      const now = new Date();
+      const m = moonState(now);
+      return `${moonPhaseName(m.phaseAngle, moonWaxing(now))}, ${Math.round(m.fraction * 100)}% lit`;
     });
     add('Moon', moonEl);
     s2.append(dl);
@@ -206,7 +208,7 @@ export class Panel {
     const add2 = (k: string, v: string | HTMLElement) => dl2.append(h('dt', {}, k), h('dd', {}, v));
     if (kp) add2('Kp index', h('span', {}, `${nf1.format(kp.Kp)} `, kpChip(kp.Kp)));
     if (wind) add2('Solar wind', `${nf0.format(wind.speed)} km/s · ${nf1.format(wind.density)} p/cm³`);
-    if (mag) add2('IMF Bz', `${nf1.format(mag.bz)} nT${mag.bz < -5 ? ' (southward)' : ''}`);
+    if (mag) add2('IMF Bz', `${signed1(mag.bz)} nT${mag.bz < -5 ? ' (southward)' : ''}`);
     if (xr) add2('X-ray flux', `${flareClass(xr.flux)} class`);
     if (sc) add2('NOAA scales', `R${sc.R.Scale} · S${sc.S.Scale} · G${sc.G.Scale}`);
     s3.append(dl2.childElementCount ? dl2 : this.feedError('kp') ?? h('p.muted', {}, 'Loading…'));
@@ -229,7 +231,7 @@ export class Panel {
     s5.append(h('h2', { style: 'margin:0 0 6px' }, 'Asteroid close approaches'));
     const neo = feeds.neo.data;
     if (neo) {
-      const upcoming = neo.filter((n) => Date.parse(n.date.replace(/(\d{4})-(\w{3})-(\d{2})/, '$2 $3 $1') + ' UTC') > Date.now() - 86400_000).slice(0, 5);
+      const upcoming = neo.filter((n) => Date.parse(n.date.replace(/(\d{4})-(\w{3})-(\d{2})/, '$2 $3 $1') + ' UTC') > Date.now()).slice(0, 5);
       const ul = h('ul.list');
       for (const n of upcoming) ul.append(h('li', {}, neoRow(n)));
       s5.append(ul, h('p.muted', { style: 'margin:6px 0 0;font-size:11.5px' }, 'Within 0.05 au over the next 60 days. 1 LD = average Earth–Moon distance.'));
@@ -292,7 +294,7 @@ export class Panel {
     s4.append(
       h('div.row', {}, h('h2', { style: 'margin:0' }, 'Solar wind speed'), h('span.num.dim', {}, wind?.[0] ? `${nf0.format(wind[0].speed)} km/s` : '')),
       wc,
-      h('div.row', { style: 'margin-top:8px' }, h('h2', { style: 'margin:0' }, 'Interplanetary field Bz'), h('span.num.dim', {}, mag?.[0] ? `${nf1.format(mag[0].bz)} nT` : '')),
+      h('div.row', { style: 'margin-top:8px' }, h('h2', { style: 'margin:0' }, 'Interplanetary field Bz'), h('span.num.dim', {}, mag?.[0] ? `${signed1(mag[0].bz)} nT` : '')),
       bc,
       h('p.muted', { style: 'font-size:11.5px;margin:6px 0 0' }, 'Measured at L1, ~1.5 million km sunward. A strongly negative Bz with fast wind drives aurora.'),
     );
@@ -313,7 +315,7 @@ export class Panel {
     for (const l of ls) {
       const t = Date.parse(l.net);
       if (t < Date.now() - 6 * 3600_000) continue;
-      const cd = this.liveText(h('span.num', { style: 'color:var(--sodium)' }), () => countdown(t - Date.now()));
+      const cd = this.liveText(h('span.num', { style: 'color:var(--sodium)' }), () => launchClock(l));
       ul.append(
         h(
           'li',
@@ -374,7 +376,7 @@ export class Panel {
     const add = (k: string, v: string | HTMLElement) => dl.append(h('dt', {}, k), h('dd', {}, v));
     add('Ground point', sub);
     add('Sunlight', lit);
-    add('Orbit', `${nf0.format(meta.perigeeKm)} × ${nf0.format(meta.apogeeKm)} km`);
+    add('Mean orbit (perigee × apogee)', `${nf0.format(meta.perigeeKm)} × ${nf0.format(meta.apogeeKm)} km`);
     add('Inclination', `${nf1.format(meta.incDeg)}°`);
     add('Period', meta.periodMin > 180 ? `${nf1.format(meta.periodMin / 60)} h` : `${nf1.format(meta.periodMin)} min`);
     add('Orbits per day', nf1.format(1440 / meta.periodMin));
@@ -461,7 +463,7 @@ export class Panel {
     for (const x of pad.launches) {
       const t = Date.parse(x.net);
       const sec = h('section');
-      const cd = this.liveText(h('div.countdown.num'), () => countdown(t - Date.now()));
+      const cd = this.liveText(h('div.countdown.num'), () => launchClock(x));
       sec.append(
         x.image ? h('img', { src: x.image, alt: '', style: 'width:100%;height:150px;object-fit:cover;border-radius:10px;margin-bottom:10px;background:#0b1220', loading: 'lazy' }) : "",
         h('p.title.sm', {}, x.mission ?? x.name),
@@ -523,6 +525,19 @@ export class Panel {
 }
 
 // ---- small renderers --------------------------------------------------------------
+/** One decimal without the "-0.0" artefact. */
+function signed1(v: number) {
+  const r = Math.round(v * 10) / 10;
+  return nf1.format(r === 0 ? 0 : r);
+}
+
+/** Launches without a firm date get a date, not a to-the-second countdown. */
+export function launchClock(l: Launch) {
+  const t = Date.parse(l.net);
+  if (l.status === 'TBD') return `NET ${new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })}`;
+  return countdown(t - Date.now());
+}
+
 function kpChip(kp: number) {
   const g = kp >= 9 ? 5 : kp >= 8 ? 4 : kp >= 7 ? 3 : kp >= 6 ? 2 : kp >= 5 ? 1 : 0;
   const label = g ? `G${g} storm` : kp >= 4 ? 'Active' : 'Quiet';
@@ -569,7 +584,7 @@ function newsItem(a: Article) {
   );
 }
 
-function titleCase(name: string) {
+export function titleCase(name: string) {
   // CelesTrak names are upper-case; keep acronyms and designators readable.
   return name.replace(/\b([A-Z])([A-Z]+)\b/g, (m, a, b) => (m.length <= 4 || /\d/.test(m) ? m : a + b.toLowerCase()));
 }

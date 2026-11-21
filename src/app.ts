@@ -22,7 +22,7 @@ import { Moon, Sun } from './space/bodies';
 import { Sky, type Constellation, type StarCatalog } from './space/sky';
 import { h, ICONS, svgIcon } from './ui/dom';
 import { ago, nf0, utcClock, utcDate } from './ui/format';
-import { Panel } from './ui/panel';
+import { Panel, titleCase } from './ui/panel';
 import { Timeline } from './ui/timeline';
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -339,6 +339,8 @@ export class App {
     const srcBtn = h('button.iconbtn', { 'aria-label': 'Data sources', title: 'Data sources and freshness' }, svgIcon(ICONS.sources, 16));
     srcBtn.onclick = () => this.sources.classList.toggle('open');
     const hideBtn = h('button.iconbtn', { 'aria-label': 'Hide interface', title: 'Hide interface (H)' }, svgIcon(ICONS.hide, 16));
+    const layersBtn = h('button.iconbtn.mobile-only', { 'aria-label': 'Layers and search', title: 'Layers' }, svgIcon(ICONS.layers, 16));
+    layersBtn.onclick = () => document.body.classList.toggle('show-rail');
     hideBtn.onclick = () => this.toggleChrome();
 
     const top = h(
@@ -347,6 +349,7 @@ export class App {
       h('div.mark', {}, h('h1', {}, 'Orbital ', h('b', {}, 'Atlas')), h('p', {}, 'Earth and near space, live')),
       h('div.spacer'),
       search,
+      layersBtn,
       this.tourBtn,
       soundBtn,
       srcBtn,
@@ -573,13 +576,13 @@ export class App {
     const out: { label: string; kind: string; go: () => void }[] = [];
     if ('moon'.startsWith(s)) out.push({ label: 'The Moon', kind: 'Body', go: () => this.select(this.moonPick()) });
     for (const r of this.sats.findByName(s, 6)) out.push({ label: r.meta.name, kind: `Satellite ${r.meta.id}`, go: () => this.select(this.satPick(r.index)) });
-    for (const qk of this.quakes.quakes) {
-      if (out.length > 12) break;
-      if (qk.place?.toLowerCase().includes(s)) out.push({ label: `M${qk.mag.toFixed(1)} · ${qk.place}`, kind: 'Earthquake', go: () => this.selectQuake(qk) });
-    }
+    const words = (t: string) => t.toLowerCase().split(/[^a-z0-9]+/);
+    const hit = (t: string) => words(t).some((w) => w.startsWith(s)) || (s.includes(' ') && t.toLowerCase().includes(s));
+    const quakes = this.quakes.quakes.filter((qk) => qk.place && hit(qk.place)).sort((a, b) => b.mag - a.mag);
+    for (const qk of quakes.slice(0, 5)) out.push({ label: `M${qk.mag.toFixed(1)} · ${qk.place}`, kind: 'Earthquake', go: () => this.selectQuake(qk) });
     for (const e of this.events.events) {
       if (out.length > 14) break;
-      if (e.title.toLowerCase().includes(s)) out.push({ label: e.title, kind: EVENT_STYLE[e.category]?.label ?? 'Event', go: () => this.selectEvent(e) });
+      if (hit(e.title)) out.push({ label: e.title, kind: EVENT_STYLE[e.category]?.label ?? 'Event', go: () => this.selectEvent(e) });
     }
     for (const p of this.launches.pads) {
       if (out.length > 16) break;
@@ -627,7 +630,14 @@ export class App {
     this.sats.select(p?.kind === 'satellite' ? (p.data as SatState).index : -1);
     if (this.following && (!p || p.id !== this.following.id)) this.following = null;
     this.panel.show(p);
+    this.tooltip.classList.remove('on');
     if (p) sound.select();
+    if (!p && this.rig.view.kind === 'target') {
+      // Leaving a close-up (Moon / ride-along): come home to the globe.
+      const ss = subSolarPoint(clock.date());
+      this.rig.flyTo({ kind: 'globe', lat: 16, lon: ss.lon + 58, dist: 3.4 }, 3.5);
+      return;
+    }
     if (!p || !fly) return;
     if (p.kind === 'satellite') {
       const w = p.world();
@@ -635,7 +645,7 @@ export class App {
       if (alt > 2) this.rig.flyTo({ kind: 'globe', ...this.latLonOfWorld(w), dist: Math.min(w.length() * 1.6, 40) });
       else this.rig.flyTo({ kind: 'globe', ...this.latLonOfWorld(w), dist: Math.max(1.6, 1 + alt * 6) });
     } else if (p.kind === 'moon') {
-      this.rig.flyTo({ kind: 'target', get: () => this.moonPos, az: 0.6, el: 0.25, dist: 1.2, minDist: 0.4, maxDist: 20 }, 4.5);
+      this.rig.flyTo({ kind: 'target', get: () => this.moonPos, az: 0.4, el: -1.2, dist: 1.25, minDist: 0.4, maxDist: 20 }, 4.5);
     } else {
       const ll = this.latLonOfWorld(p.world());
       this.rig.flyTo({ kind: 'globe', lat: ll.lat, lon: ll.lon, dist: p.kind === 'aircraft' ? 1.25 : p.kind === 'launch' ? 1.45 : 1.75 });
@@ -771,6 +781,7 @@ export class App {
     canvas.addEventListener('pointerleave', () => this.tooltip.classList.remove('on'));
 
     window.addEventListener('keydown', (e) => {
+      this.tooltip.classList.remove('on');
       const tag = (e.target as HTMLElement).tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       const k = e.key.toLowerCase();
@@ -778,6 +789,10 @@ export class App {
         e.preventDefault();
         (document.querySelector('.search input') as HTMLInputElement)?.focus();
       } else if (k === 'escape') {
+        if (this.sources.classList.contains('open')) {
+          this.sources.classList.remove('open');
+          return;
+        }
         this.stopTour();
         if (this.following) this.toggleFollow(this.following);
         else this.select(null, false);
@@ -887,7 +902,7 @@ export class App {
       place(`sel-${sel.id}`, '.sel', sel.world(), () => [h('span.lt', {}, title)]);
     } else if (sel?.kind === 'satellite') {
       const { meta } = sel.data as SatState;
-      if (!/ISS \(ZARYA\)|CSS \(TIANHE\)/.test(meta.name)) place(`sel-${sel.id}`, '.sel', sel.world(), () => [h('span.lt', {}, meta.name)]);
+      if (!/ISS \(ZARYA\)|CSS \(TIANHE\)/.test(meta.name)) place(`sel-${sel.id}`, '.sel', sel.world(), () => [h('span.lt', {}, titleCase(meta.name))]);
     }
     // Moon label when far away
     if (this.rig.view.kind === 'globe') place('moon', '', this.moonPos.clone().add(new Vector3(0, Moon.RADIUS * 1.6, 0)), () => [h('span.lt', {}, 'Moon')]);

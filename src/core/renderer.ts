@@ -1,0 +1,110 @@
+import {
+  ACESFilmicToneMapping,
+  HalfFloatType,
+  PerspectiveCamera,
+  Scene,
+  SRGBColorSpace,
+  Uniform,
+  Vector2,
+  WebGLRenderer,
+} from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+
+/** Final grade in display space: vignette, very light grain, slight chromatic fringe at the edges. */
+const GradeShader = {
+  uniforms: {
+    tDiffuse: new Uniform(null),
+    time: new Uniform(0),
+    resolution: new Uniform(new Vector2(1, 1)),
+    vignette: new Uniform(0.38),
+    grain: new Uniform(0.022),
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float time;
+    uniform vec2 resolution;
+    uniform float vignette;
+    uniform float grain;
+    varying vec2 vUv;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+    void main() {
+      vec2 c = vUv - 0.5;
+      float r2 = dot(c, c);
+      vec2 off = c * r2 * 0.006;
+      vec3 col;
+      col.r = texture2D(tDiffuse, vUv + off).r;
+      col.g = texture2D(tDiffuse, vUv).g;
+      col.b = texture2D(tDiffuse, vUv - off).b;
+      col *= 1.0 - vignette * smoothstep(0.08, 0.55, r2);
+      float n = hash(vUv * resolution + fract(time) * 91.7) - 0.5;
+      col += n * grain;
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+};
+
+export class Renderer {
+  renderer: WebGLRenderer;
+  scene = new Scene();
+  camera: PerspectiveCamera;
+  composer: EffectComposer;
+  bloom: UnrealBloomPass;
+  grade: ShaderPass;
+  maxTexture: number;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.renderer = new WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'high-performance',
+      alpha: false,
+      stencil: false,
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.outputColorSpace = SRGBColorSpace;
+    this.renderer.toneMapping = ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
+    this.maxTexture = this.renderer.capabilities.maxTextureSize;
+
+    this.camera = new PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.002, 6000);
+
+    this.composer = new EffectComposer(this.renderer);
+    this.composer.renderTarget1.texture.type = HalfFloatType;
+    this.composer.renderTarget2.texture.type = HalfFloatType;
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloom = new UnrealBloomPass(new Vector2(window.innerWidth, window.innerHeight), 0.7, 0.5, 1.7);
+    this.composer.addPass(this.bloom);
+    this.composer.addPass(new OutputPass());
+    this.grade = new ShaderPass(GradeShader);
+    this.composer.addPass(this.grade);
+
+    window.addEventListener('resize', () => this.resize());
+    this.resize();
+  }
+
+  resize() {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+    this.composer.setPixelRatio(this.renderer.getPixelRatio());
+    this.composer.setSize(w, h);
+    const pr = this.renderer.getPixelRatio();
+    this.grade.uniforms.resolution.value.set(w * pr, h * pr);
+  }
+
+  render(time: number) {
+    this.grade.uniforms.time.value = time;
+    this.composer.render();
+  }
+}

@@ -1,0 +1,47 @@
+# ORBITAL ATLAS — ürün ve mimari notları
+
+Tarayıcıda çalışan, canlı gerçek veriyle beslenen 3D Dünya / uzay / küresel olaylar komuta merkezi.
+
+## Brif
+- **Hedef:** Açılınca etkileyici, derin, akıcı bir 3D komuta merkezi.
+- **Sınır:** API key gerektirmeyen gerçek canlı veri; uydurma/sahte veri yok. Kaynak çökerse UI açıkça hata/bayat durumunu gösterir.
+- **Bitti sayılır:** Gerçek tarayıcıda sıfır konsol hatası, tüm katmanlar canlı veriyle dolu, ekran görüntüleriyle doğrulanmış görsel kalite.
+
+## Doğrulanmış veri kaynakları (2026-11-21 probe)
+| Feed | URL | CORS | Not |
+|---|---|---|---|
+| Uydu TLE | celestrak.org/NORAD/elements/gp.php?GROUP=<g>&FORMAT=tle | * | Grup başına 2 saatte 1 indirme; aksi 403. Disk cache şart |
+| Depremler | earthquake.usgs.gov/.../summary/2.5_week.geojson | * | 1 dk güncel |
+| Doğa olayları | eonet.gsfc.nasa.gov/api/v3/events?status=open | * | yangın, fırtına (iz), volkan, buz |
+| Aurora | services.swpc.noaa.gov/json/ovation_aurora_latest.json | * | 360x181 olasılık ızgarası |
+| Kp | services.swpc.noaa.gov/products/noaa-planetary-k-index.json | * | |
+| Güneş rüzgârı | services.swpc.noaa.gov/json/rtsw/rtsw_wind_1m.json, rtsw_mag_1m.json | * | 3MB/1.7MB → sunucuda kırp |
+| X-ışını | services.swpc.noaa.gov/json/goes/primary/xrays-1-day.json | * | flare sınıfı |
+| NOAA ölçekleri | services.swpc.noaa.gov/products/noaa-scales.json | * | R/S/G |
+| Haberler | api.spaceflightnewsapi.net/v4/articles | * | |
+| Fırlatmalar | ll.thespacedevs.com/2.3.0/launches/upcoming | * | 15 istek/saat → 30 dk cache |
+| Uzaydaki insanlar | ll.thespacedevs.com/2.3.0/astronauts/?in_space=true | * | open-notify BAYAT (2024 ekibi) → kullanma |
+| NEO yakın geçiş | ssd-api.jpl.nasa.gov/cad.api | yok | proxy |
+| Güneş görüntüsü | sdo.gsfc.nasa.gov/assets/img/latest/latest_1024_<ch>.jpg | yok | proxy |
+| Canlı bulut | clouds.matteason.co.uk/images/4096x2048/clouds.jpg | * | 3 saatte bir güncellenir |
+| Uçaklar | opensky-network.org/api/states/all | kısıtlı | anonim 400 kredi/gün, istek 4 kredi → 5 dk cache |
+
+## Doku kaynakları
+- Gündüz: NASA GIBS WMS `BlueMarble_NextGeneration` 8192x4096
+- Gece: NASA GIBS `VIIRS_Black_Marble` 8192x4096
+- Kara/su maskesi: GIBS `OSM_Land_Water_Map`
+- Normal: Solar System Scope 8k_earth_normal_map (CC BY 4.0)
+- Gökyüzü: NASA SVS Deep Star Maps 2020 (starmap_2020_8k.exr, ekvatoral koordinat)
+- Yıldızlar: HYG v4.1 (mag < 6.5)
+- Ay: NASA SVS CGI Moon Kit lroc_color_poles_4k
+- (eoimages.gsfc.nasa.gov 2026-11'de erişilemez)
+
+## Mimari
+- Vite + TypeScript + three.js (vanilla, framework yok). satellite.js (SGP4, worker'da), astronomy-engine (Güneş/Ay).
+- `server/api.ts`: tek route tablosu, TTL + disk cache (`.cache/`), upstream hata → son iyi veri `stale:true` + yaş ile; hiç veri yoksa 502 ve UI'da açık hata.
+  Dev'de Vite middleware, prod'da `server/serve.ts` (static + api).
+- Sahne çerçevesi: inertial (ECI ≈ TEME/EQD). scene = (X, Z, -Y). Dünya grubu rotation.y = GMST.
+  Yıldızlar/Güneş/Ay/uydular inertial; yer olayları Dünya grubunun çocuğu. Birim: 1 = 6371 km.
+- Uydular: worker tüm uyduları sürekli yayar → pozisyon+hız Float32Array; vertex shader p + v·dt + ½a·dt² ile ara kareleri doldurur.
+- Atmosfer: tek saçılmalı (Rayleigh+Mie) raymarch kabuk shader'ı.
+- Postfx: bloom + ACES/AgX + vinyet/grain.

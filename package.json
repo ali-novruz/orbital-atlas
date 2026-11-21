@@ -1,0 +1,29 @@
+{
+  "name": "orbital-atlas",
+  "version": "1.0.0",
+  "description": "Live 3D Earth, space and global events command center",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit -p . && vite build",
+    "start": "npm run build && tsx server/serve.ts",
+    "serve": "tsx server/serve.ts",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "type": "module",
+  "dependencies": {
+    "@fontsource-variable/inter-tight": "^5.3.0",
+    "@fontsource-variable/newsreader": "^5.3.0",
+    "astronomy-engine": "^2.1.19",
+    "satellite.js": "^7.2.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/three": "^0.187.0",
+    "sharp": "^0.35.5",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  },
+  "private": true
+}

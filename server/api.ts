@@ -1,0 +1,424 @@
+/**
+ * ORBITAL ATLAS live-data gateway.
+ *
+ * Every feed is a real, key-less upstream. The gateway exists to:
+ *  - respect upstream rate limits (CelesTrak 2h rule, LL2 15 req/h, OpenSky credits) with TTL + disk cache,
+ *  - trim very large payloads (NOAA real-time solar wind is ~3 MB) to what the UI draws,
+ *  - proxy endpoints without CORS (JPL, SDO imagery).
+ *
+ * Honesty rule: if an upstream fails we serve the last good copy with `stale: true` and its real fetch
+ * time; if we have never had data we return 502 with the upstream error. Nothing is ever synthesised.
+ */
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+
+const CACHE_DIR = path.resolve(process.cwd(), '.cache');
+const UA = 'OrbitalAtlas/1.0 (live dashboard; contact via repo)';
+
+type Kind = 'json' | 'text' | 'binary';
+
+interface Feed {
+  url: string | (() => string);
+  ttl: number; // seconds
+  kind: Kind;
+  contentType?: string;
+  transform?: (body: any) => any;
+  timeout?: number;
+  /** Upstream answered with a non-2xx body that still means "your cached copy is current". */
+  notModified?: (status: number, text: string) => boolean;
+}
+
+interface Entry {
+  fetchedAt: number;
+  body: Buffer;
+  contentType: string;
+}
+
+const MIN = 60;
+const HOUR = 3600;
+
+const lastHours = (rows: any[], hours: number, key = 'time_tag') => {
+  const cutoff = Date.now() - hours * HOUR * 1000;
+  return rows.filter((r) => Date.parse(r[key].endsWith('Z') ? r[key] : r[key] + 'Z') >= cutoff);
+};
+
+const FEEDS: Record<string, Feed> = {
+  // --- Orbits ----------------------------------------------------------
+  tle: {
+    url: 'https://celestrak.org/NORAD/elements/gp.php?GROUP=active&FORMAT=tle',
+    ttl: 2 * HOUR + 5 * MIN,
+    kind: 'text',
+    timeout: 60_000,
+    notModified: (s, t) => s === 403 && /has not updated/i.test(t),
+  },
+  // --- Earth -----------------------------------------------------------
+  quakes: {
+    url: 'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_week.geojson',
+    ttl: MIN,
+    kind: 'json',
+    transform: (j) => ({
+      generated: j.metadata.generated,
+      features: j.features.map((f: any) => ({
+        id: f.id,
+        mag: f.properties.mag,
+        place: f.properties.place,
+        time: f.properties.time,
+        tsunami: f.properties.tsunami,
+        alert: f.properties.alert,
+        sig: f.properties.sig,
+        felt: f.properties.felt,
+        url: f.properties.url,
+        lon: f.geometry.coordinates[0],
+        lat: f.geometry.coordinates[1],
+        depth: f.geometry.coordinates[2],
+      })),
+    }),
+  },
+  events: {
+    url: 'https://eonet.gsfc.nasa.gov/api/v3/events?status=open&days=60',
+    ttl: 15 * MIN,
+    kind: 'json',
+    timeout: 30_000,
+    transform: (j) => ({
+      events: j.events.map((e: any) => ({
+        id: e.id,
+        title: e.title,
+        category: e.categories[0]?.id,
+        categoryTitle: e.categories[0]?.title,
+        source: e.sources[0]?.url ?? null,
+        geometry: e.geometry
+          .filter((g: any) => g.type === 'Point')
+          .map((g: any) => ({
+            date: g.date,
+            lon: g.coordinates[0],
+            lat: g.coordinates[1],
+            magnitude: g.magnitudeValue,
+            unit: g.magnitudeUnit,
+          })),
+      })),
+    }),
+  },
+  clouds: {
+    url: 'https://clouds.matteason.co.uk/images/8192x4096/clouds.jpg',
+    ttl: HOUR,
+    kind: 'binary',
+    contentType: 'image/jpeg',
+    timeout: 60_000,
+  },
+  aircraft: {
+    url: 'https://opensky-network.org/api/states/all',
+    ttl: 15 * MIN, // anonymous quota: 400 credits/day, 4 per global call
+    kind: 'json',
+    timeout: 45_000,
+    transform: (j) => {
+      // Compact columnar payload: [icao24, callsign, country, lon, lat, baroAlt(m), velocity(m/s), track(deg), vrate]
+      const rows = (j.states ?? []).filter((s: any[]) => s[5] != null && s[6] != null && !s[8]);
+      return {
+        time: j.time,
+        states: rows.map((s: any[]) => [
+          s[0],
+          (s[1] ?? '').trim(),
+          s[2],
+          +s[5].toFixed(4),
+          +s[6].toFixed(4),
+          Math.round(s[7] ?? s[13] ?? 0),
+          Math.round(s[9] ?? 0),
+          Math.round(s[10] ?? 0),
+          +(s[11] ?? 0).toFixed(1),
+        ]),
+      };
+    },
+  },
+  // --- Space weather ---------------------------------------------------
+  aurora: {
+    url: 'https://services.swpc.noaa.gov/json/ovation_aurora_latest.json',
+    ttl: 5 * MIN,
+    kind: 'json',
+    transform: (j) => {
+      // 360 x 181 grid, lon 0..359, lat -90..90 -> Uint8 values in row-major (lat, lon)
+      const grid = new Array(360 * 181).fill(0);
+      for (const [lon, lat, v] of j.coordinates) grid[(lat + 90) * 360 + lon] = v;
+      return { observed: j['Observation Time'], forecast: j['Forecast Time'], width: 360, height: 181, grid };
+    },
+  },
+  kp: {
+    url: 'https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json',
+    ttl: 10 * MIN,
+    kind: 'json',
+  },
+  kpForecast: {
+    url: 'https://services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json',
+    ttl: 30 * MIN,
+    kind: 'json',
+  },
+  wind: {
+    url: 'https://services.swpc.noaa.gov/json/rtsw/rtsw_wind_1m.json',
+    ttl: MIN,
+    kind: 'json',
+    transform: (rows: any[]) =>
+      lastHours(rows.filter((r) => r.active), 6).map((r) => ({
+        t: r.time_tag,
+        speed: r.proton_speed,
+        density: r.proton_density,
+        temp: r.proton_temperature,
+      })),
+  },
+  mag: {
+    url: 'https://services.swpc.noaa.gov/json/rtsw/rtsw_mag_1m.json',
+    ttl: MIN,
+    kind: 'json',
+    transform: (rows: any[]) =>
+      lastHours(rows.filter((r) => r.active), 6).map((r) => ({ t: r.time_tag, bt: r.bt, bz: r.bz_gsm })),
+  },
+  xrays: {
+    url: 'https://services.swpc.noaa.gov/json/goes/primary/xrays-1-day.json',
+    ttl: MIN,
+    kind: 'json',
+    transform: (rows: any[]) =>
+      rows.filter((r) => r.energy === '0.1-0.8nm').map((r) => ({ t: r.time_tag, flux: r.flux })),
+  },
+  flares: {
+    url: 'https://services.swpc.noaa.gov/json/goes/primary/xray-flares-7-day.json',
+    ttl: 5 * MIN,
+    kind: 'json',
+  },
+  scales: {
+    url: 'https://services.swpc.noaa.gov/products/noaa-scales.json',
+    ttl: 5 * MIN,
+    kind: 'json',
+  },
+  // --- Space ------------------------------------------------------------
+  news: {
+    url: 'https://api.spaceflightnewsapi.net/v4/articles/?limit=30&ordering=-published_at',
+    ttl: 5 * MIN,
+    kind: 'json',
+    transform: (j) =>
+      j.results.map((a: any) => ({
+        id: a.id,
+        title: a.title,
+        url: a.url,
+        site: a.news_site,
+        published: a.published_at,
+        image: a.image_url,
+        summary: a.summary,
+      })),
+  },
+  launches: {
+    url: 'https://ll.thespacedevs.com/2.3.0/launches/upcoming/?limit=25&mode=detailed',
+    ttl: 30 * MIN, // LL2 anonymous limit is 15 requests / hour
+    kind: 'json',
+    timeout: 30_000,
+    transform: (j) =>
+      j.results.map((l: any) => ({
+        id: l.id,
+        name: l.name,
+        net: l.net,
+        windowStart: l.window_start,
+        status: l.status?.abbrev,
+        statusName: l.status?.name,
+        provider: l.launch_service_provider?.name,
+        rocket: l.rocket?.configuration?.full_name ?? l.rocket?.configuration?.name,
+        mission: l.mission?.name ?? null,
+        missionType: l.mission?.type ?? null,
+        orbit: l.mission?.orbit?.abbrev ?? null,
+        description: l.mission?.description ?? null,
+        pad: l.pad?.name,
+        location: l.pad?.location?.name,
+        lat: l.pad?.latitude != null ? Number(l.pad.latitude) : null,
+        lon: l.pad?.longitude != null ? Number(l.pad.longitude) : null,
+        image: l.image?.thumbnail_url ?? l.image?.image_url ?? null,
+        webcast: l.webcast_live,
+        probability: l.probability,
+      })),
+  },
+  crew: {
+    url: 'https://ll.thespacedevs.com/2.3.0/astronauts/?in_space=true&limit=40&mode=detailed',
+    ttl: 6 * HOUR,
+    kind: 'json',
+    timeout: 30_000,
+    transform: (j) =>
+      j.results.map((a: any) => ({
+        id: a.id,
+        name: a.name,
+        agency: a.agency?.abbrev ?? a.agency?.name,
+        nationality: a.nationality?.map((n: any) => n.nationality_name ?? n.name).join(', ') ?? null,
+        image: a.image?.thumbnail_url ?? null,
+        lastFlight: a.last_flight,
+        firstFlight: a.first_flight,
+        flights: a.flights_count,
+        timeInSpace: a.time_in_space,
+      })),
+  },
+  neo: {
+    url: 'https://ssd-api.jpl.nasa.gov/cad.api?dist-max=0.05&date-min=now&date-max=%2B60&sort=date&diameter=true&fullname=true',
+    ttl: 6 * HOUR,
+    kind: 'json',
+    transform: (j) => {
+      const idx = Object.fromEntries(j.fields.map((f: string, i: number) => [f, i]));
+      return (j.data ?? []).map((r: string[]) => ({
+        des: r[idx.des],
+        name: r[idx.fullname]?.trim(),
+        date: r[idx.cd],
+        distAu: Number(r[idx.dist]),
+        vRel: Number(r[idx.v_rel]),
+        h: r[idx.h] != null ? Number(r[idx.h]) : null,
+        diameter: r[idx.diameter] != null ? Number(r[idx.diameter]) : null,
+      }));
+    },
+  },
+};
+
+// Live solar imagery (NASA SDO), one feed per channel.
+const SDO_CHANNELS: Record<string, string> = {
+  '0171': 'AIA 171 Å · corona / coronal loops',
+  '0193': 'AIA 193 Å · corona & hot flare plasma',
+  '0304': 'AIA 304 Å · chromosphere / transition region',
+  '0131': 'AIA 131 Å · flaring regions',
+  HMIIC: 'HMI Intensitygram · visible surface & sunspots',
+  HMIB: 'HMI Magnetogram · magnetic field',
+};
+for (const ch of Object.keys(SDO_CHANNELS)) {
+  FEEDS[`sun-${ch}`] = {
+    url: `https://sdo.gsfc.nasa.gov/assets/img/latest/latest_1024_${ch}.jpg`,
+    ttl: 15 * MIN,
+    kind: 'binary',
+    contentType: 'image/jpeg',
+    timeout: 45_000,
+  };
+}
+
+const memory = new Map<string, Entry>();
+const inflight = new Map<string, Promise<Entry>>();
+const lastError = new Map<string, string>();
+
+async function readDisk(name: string): Promise<Entry | null> {
+  const meta = path.join(CACHE_DIR, `${name}.meta.json`);
+  if (!existsSync(meta)) return null;
+  const m = JSON.parse(await readFile(meta, 'utf8'));
+  const body = await readFile(path.join(CACHE_DIR, `${name}.bin`));
+  return { fetchedAt: m.fetchedAt, contentType: m.contentType, body };
+}
+
+async function writeDisk(name: string, e: Entry) {
+  await mkdir(CACHE_DIR, { recursive: true });
+  await writeFile(path.join(CACHE_DIR, `${name}.bin`), e.body);
+  await writeFile(
+    path.join(CACHE_DIR, `${name}.meta.json`),
+    JSON.stringify({ fetchedAt: e.fetchedAt, contentType: e.contentType }),
+  );
+}
+
+async function fetchUpstream(feed: Feed, previous: Entry | null): Promise<Entry> {
+  const url = typeof feed.url === 'function' ? feed.url() : feed.url;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), feed.timeout ?? 20_000);
+  try {
+    const res = await fetch(url, { headers: { 'User-Agent': UA, Accept: '*/*' }, signal: ctrl.signal });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      if (previous && feed.notModified?.(res.status, text)) {
+        // Upstream says our copy is still the newest one; refresh its TTL window only.
+        const e = { ...previous, fetchedAt: Date.now() };
+        return e;
+      }
+      throw new Error(`${res.status} ${res.statusText} from ${new URL(url).host}${text ? `: ${text.slice(0, 160)}` : ''}`);
+    }
+    let body: Buffer;
+    let contentType: string;
+    if (feed.kind === 'binary') {
+      body = Buffer.from(await res.arrayBuffer());
+      contentType = feed.contentType ?? res.headers.get('content-type') ?? 'application/octet-stream';
+      if (body.length < 1024) throw new Error(`suspiciously small binary (${body.length} B) from ${url}`);
+    } else if (feed.kind === 'text') {
+      const text = await res.text();
+      body = Buffer.from(text);
+      contentType = 'text/plain; charset=utf-8';
+    } else {
+      const json = await res.json();
+      const data = feed.transform ? feed.transform(json) : json;
+      body = Buffer.from(JSON.stringify(data));
+      contentType = 'application/json; charset=utf-8';
+    }
+    if (feed.kind === 'text' && feed.transform) body = Buffer.from(feed.transform(body.toString()));
+    return { fetchedAt: Date.now(), body, contentType };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function get(name: string): Promise<{ entry: Entry; stale: boolean; error?: string }> {
+  const feed = FEEDS[name];
+  let entry = memory.get(name) ?? (await readDisk(name));
+  if (entry) memory.set(name, entry);
+  const fresh = entry && Date.now() - entry.fetchedAt < feed.ttl * 1000;
+  if (fresh) return { entry: entry!, stale: false };
+
+  let p = inflight.get(name);
+  if (!p) {
+    p = fetchUpstream(feed, entry ?? null)
+      .then(async (e) => {
+        memory.set(name, e);
+        lastError.delete(name);
+        await writeDisk(name, e);
+        return e;
+      })
+      .finally(() => inflight.delete(name));
+    inflight.set(name, p);
+  }
+  try {
+    return { entry: await p, stale: false };
+  } catch (err: any) {
+    const msg = err?.name === 'AbortError' ? 'upstream timeout' : String(err?.message ?? err);
+    lastError.set(name, msg);
+    console.warn(`[api] ${name}: ${msg}`);
+    if (entry) return { entry, stale: true, error: msg };
+    throw new Error(msg);
+  }
+}
+
+export function feedNames() {
+  return Object.keys(FEEDS);
+}
+
+export function sdoChannels() {
+  return SDO_CHANNELS;
+}
+
+/** Node/Connect style handler for /api/*. Returns false when the path is not an API route. */
+export async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  const url = new URL(req.url ?? '/', 'http://local');
+  if (!url.pathname.startsWith('/api/')) return false;
+  const name = url.pathname.slice(5);
+
+  if (name === 'status') {
+    const status = Object.fromEntries(
+      Object.keys(FEEDS).map((k) => [k, { fetchedAt: memory.get(k)?.fetchedAt ?? null, error: lastError.get(k) ?? null }]),
+    );
+    send(res, 200, 'application/json', Buffer.from(JSON.stringify({ now: Date.now(), feeds: status, sdo: SDO_CHANNELS })));
+    return true;
+  }
+  if (!FEEDS[name]) {
+    send(res, 404, 'application/json', Buffer.from(JSON.stringify({ error: `unknown feed "${name}"` })));
+    return true;
+  }
+  try {
+    const { entry, stale, error } = await get(name);
+    res.setHeader('X-Fetched-At', String(entry.fetchedAt));
+    res.setHeader('X-Stale', stale ? '1' : '0');
+    if (error) res.setHeader('X-Upstream-Error', encodeURIComponent(error));
+    res.setHeader('Access-Control-Expose-Headers', 'X-Fetched-At, X-Stale, X-Upstream-Error');
+    send(res, 200, entry.contentType, entry.body);
+  } catch (err: any) {
+    send(res, 502, 'application/json', Buffer.from(JSON.stringify({ error: String(err?.message ?? err) })));
+  }
+  return true;
+}
+
+function send(res: ServerResponse, status: number, type: string, body: Buffer) {
+  res.statusCode = status;
+  res.setHeader('Content-Type', type);
+  res.setHeader('Cache-Control', 'no-store');
+  res.end(body);
+}

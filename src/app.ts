@@ -873,7 +873,7 @@ export class App {
     }
     // Selection
     const sel = this.selection;
-    if (sel && sel.kind !== 'satellite') {
+    if (sel && sel.kind !== 'satellite' && !(sel.kind === 'moon' && this.rig.view.kind === 'target')) {
       const title =
         sel.kind === 'quake'
           ? `M${(sel.data as Quake).mag.toFixed(1)}`

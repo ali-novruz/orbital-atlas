@@ -559,7 +559,8 @@ function estimateSize(H: number) {
 
 function newsItem(a: Article) {
   const img = h('img', { src: a.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) as HTMLImageElement;
-  img.onerror = () => (img.style.visibility = 'hidden');
+  // Some publishers block hot-linking; fall back to a quiet monogram tile instead of a broken image.
+  img.onerror = () => img.replaceWith(h('span.news-ph', { 'aria-hidden': 'true' }, a.site.replace(/[^A-Za-z]/g, '').slice(0, 2)));
   return h(
     'a.news-item',
     { href: a.url, target: '_blank', rel: 'noopener' },

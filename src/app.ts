@@ -954,6 +954,10 @@ export class App {
     for (const l of this.layers) l.update(ctx);
     this.rig.update(dt);
     this.sun.update(this.sunDir, ctx.t, this.R.camera.position);
+    // Close to the surface the bloom radius covers whole cities: ease it off with altitude.
+    const alt = this.R.camera.position.length() - 1;
+    this.R.bloom.strength = 0.25 + 0.45 * Math.min(1, Math.max(0, (alt - 0.1) / 1.2));
+    this.earth.material.uniforms.nightGain.value = 1.6 + 0.8 * Math.min(1, alt / 1.5);
     this.R.render(ctx.t);
 
     this.updateLabels();

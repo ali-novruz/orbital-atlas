@@ -9,7 +9,7 @@
  * Honesty rule: if an upstream fails we serve the last good copy with `stale: true` and its real fetch
  * time; if we have never had data we return 502 with the upstream error. Nothing is ever synthesised.
  */
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -62,7 +62,7 @@ const FEEDS: Record<string, Feed> = {
     kind: 'json',
     transform: (j) => ({
       generated: j.metadata.generated,
-      features: j.features.map((f: any) => ({
+      features: j.features.filter((f: any) => f.geometry?.coordinates && f.properties?.mag != null).map((f: any) => ({
         id: f.id,
         mag: f.properties.mag,
         place: f.properties.place,
@@ -88,16 +88,16 @@ const FEEDS: Record<string, Feed> = {
     transform: (j) => ({
       events: j.events
         .filter((e: any) => {
-          const last = Date.parse(e.geometry.at(-1)?.date ?? 0);
-          return e.categories[0]?.id !== 'wildfires' || Date.now() - last < 21 * 24 * HOUR * 1000;
+          const last = Date.parse(e.geometry?.at(-1)?.date ?? 0);
+          return e.categories?.[0]?.id !== 'wildfires' || Date.now() - last < 21 * 24 * HOUR * 1000;
         })
         .map((e: any) => ({
         id: e.id,
         title: decodeEntities(e.title),
-        category: e.categories[0]?.id,
-        categoryTitle: e.categories[0]?.title,
-        source: e.sources[0]?.url ?? null,
-        geometry: e.geometry
+        category: e.categories?.[0]?.id,
+        categoryTitle: e.categories?.[0]?.title,
+        source: e.sources?.[0]?.url ?? null,
+        geometry: (e.geometry ?? [])
           .filter((g: any) => g.type === 'Point')
           .map((g: any) => ({
             date: g.date,
@@ -265,7 +265,7 @@ const FEEDS: Record<string, Feed> = {
     ttl: 6 * HOUR,
     kind: 'json',
     transform: (j) => {
-      const idx = Object.fromEntries(j.fields.map((f: string, i: number) => [f, i]));
+      const idx = Object.fromEntries((j.fields ?? []).map((f: string, i: number) => [f, i]));
       return (j.data ?? []).map((r: string[]) => ({
         des: r[idx.des],
         name: r[idx.fullname]?.trim(),
@@ -309,18 +309,26 @@ const TLE_BACKOFF = 20 * MIN * 1000; // CelesTrak asks clients not to retry insi
 async function readDisk(name: string): Promise<Entry | null> {
   const meta = path.join(CACHE_DIR, `${name}.meta.json`);
   if (!existsSync(meta)) return null;
-  const m = JSON.parse(await readFile(meta, 'utf8'));
-  const body = await readFile(path.join(CACHE_DIR, `${name}.bin`));
-  return { fetchedAt: m.fetchedAt, contentType: m.contentType, body };
+  try {
+    const m = JSON.parse(await readFile(meta, 'utf8'));
+    const body = await readFile(path.join(CACHE_DIR, `${name}.bin`));
+    if (typeof m.fetchedAt !== 'number') return null;
+    return { fetchedAt: m.fetchedAt, contentType: m.contentType, body };
+  } catch (err) {
+    console.warn(`[api] ignoring unreadable cache for ${name}: ${(err as Error).message}`);
+    return null;
+  }
 }
 
 async function writeDisk(name: string, e: Entry) {
   await mkdir(CACHE_DIR, { recursive: true });
-  await writeFile(path.join(CACHE_DIR, `${name}.bin`), e.body);
-  await writeFile(
-    path.join(CACHE_DIR, `${name}.meta.json`),
-    JSON.stringify({ fetchedAt: e.fetchedAt, contentType: e.contentType }),
-  );
+  // Write-then-rename so a crash mid-write never leaves a torn cache file.
+  const bin = path.join(CACHE_DIR, `${name}.bin`);
+  const meta = path.join(CACHE_DIR, `${name}.meta.json`);
+  await writeFile(`${bin}.tmp`, e.body);
+  await rename(`${bin}.tmp`, bin);
+  await writeFile(`${meta}.tmp`, JSON.stringify({ fetchedAt: e.fetchedAt, contentType: e.contentType }));
+  await rename(`${meta}.tmp`, meta);
 }
 
 async function fetchUpstream(feed: Feed, previous: Entry | null): Promise<Entry> {
@@ -381,7 +389,7 @@ async function get(name: string): Promise<{ entry: Entry; stale: boolean; error?
         memory.set(name, e);
         lastError.delete(name);
         retryAt.delete(name);
-        await writeDisk(name, e);
+        writeDisk(name, e).catch((err) => console.warn(`[api] cache write failed for ${name}: ${err.message}`));
         return e;
       })
       .finally(() => inflight.delete(name));
@@ -420,7 +428,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
     send(res, 200, 'application/json', Buffer.from(JSON.stringify({ now: Date.now(), feeds: status, sdo: SDO_CHANNELS })));
     return true;
   }
-  if (!FEEDS[name]) {
+  if (!Object.hasOwn(FEEDS, name)) {
     send(res, 404, 'application/json', Buffer.from(JSON.stringify({ error: `unknown feed "${name}"` })));
     return true;
   }

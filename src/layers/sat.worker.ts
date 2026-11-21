@@ -87,7 +87,8 @@ function propagateAll(ms: number) {
   for (let i = 0; i < n; i++) {
     const r = stateAt(sats[i], ms) as any;
     const p = r && r.position;
-    if (!p || !isFinite(p.x)) {
+    const v0 = r && r.velocity;
+    if (!p || !v0 || !isFinite(p.x + p.y + p.z + v0.x + v0.y + v0.z)) {
       pos[i * 3] = pos[i * 3 + 1] = pos[i * 3 + 2] = 0;
       continue;
     }
@@ -137,7 +138,7 @@ self.onmessage = (e: MessageEvent) => {
     self.postMessage({ type: 'meta', metas });
   } else if (m.type === 'tick') {
     const { pos, vel } = propagateAll(m.time);
-    self.postMessage({ type: 'state', time: m.time, pos, vel }, [pos.buffer, vel.buffer]);
+    self.postMessage({ type: 'state', time: m.time, epoch: m.epoch, pos, vel }, [pos.buffer, vel.buffer]);
   } else if (m.type === 'orbit') {
     const { path, track } = orbit(m.index, m.time);
     self.postMessage({ type: 'orbit', index: m.index, time: m.time, path, track }, [path.buffer, track.buffer]);

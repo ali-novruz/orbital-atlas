@@ -54,7 +54,7 @@ const VERT = /* glsl */ `
   void main() {
     vec3 p = position;
     float r = length(p);
-    vec3 a = -uMu * p / (r * r * r);
+    vec3 a = r < 0.5 ? vec3(0.0) : -uMu * p / (r * r * r); // decayed objects sit at the origin
     p += aVel * uDt + 0.5 * a * uDt * uDt;
     float id = float(gl_VertexID);
     vSel = abs(id - uSel) < 0.5 ? 1.0 : (abs(id - uHover) < 0.5 ? 0.6 : 0.0);
@@ -110,6 +110,8 @@ export class SatelliteLayer implements Layer {
   private vel = new Float32Array(0); // scene units / s
   private stateTime = 0;
   private pending = false;
+  /** Incremented on every clock jump / rate change so stale worker results can be discarded. */
+  private epoch = 0;
   private nowFn: () => number = () => Date.now();
   private selected = -1;
   private orbitLine: Line | null = null;
@@ -137,6 +139,11 @@ export class SatelliteLayer implements Layer {
     });
   }
 
+  /** Call when simulated time jumps or changes rate. */
+  invalidate() {
+    this.epoch++;
+  }
+
   load(tle: string, now: () => number) {
     this.nowFn = now;
     this.worker.postMessage({ type: 'init', tle });
@@ -149,7 +156,9 @@ export class SatelliteLayer implements Layer {
       this.requestTick();
     } else if (m.type === 'state') {
       const n = this.metas.length;
-      if (this.pos.length !== n * 3) return;
+      this.pending = false;
+      // Drop states computed before a clock jump; ask again for the new time.
+      if (this.pos.length !== n * 3 || m.epoch !== this.epoch) return this.requestTick();
       const p = m.pos as Float32Array;
       const v = m.vel as Float32Array;
       for (let i = 0; i < n * 3; i++) {
@@ -159,7 +168,6 @@ export class SatelliteLayer implements Layer {
       this.stateTime = m.time;
       (this.geo.getAttribute('position') as BufferAttribute).needsUpdate = true;
       (this.geo.getAttribute('aVel') as BufferAttribute).needsUpdate = true;
-      this.pending = false;
       if (!this.ready) {
         this.ready = true;
         this.onReady();
@@ -173,7 +181,7 @@ export class SatelliteLayer implements Layer {
   private requestTick() {
     if (this.pending) return;
     this.pending = true;
-    this.worker.postMessage({ type: 'tick', time: this.nowFn() });
+    this.worker.postMessage({ type: 'tick', time: this.nowFn(), epoch: this.epoch });
   }
 
   private build() {
@@ -346,7 +354,9 @@ export class SatelliteLayer implements Layer {
   update(ctx: FrameCtx) {
     if (!this.ready && this.metas.length === 0) return;
     const dt = (ctx.now - this.stateTime) / 1000;
-    this.mat.uniforms.uDt.value = dt;
+    // Taylor extrapolation is excellent for minutes but meaningless across a large jump (scrubbing days):
+    // hold the last state until the worker answers for the new time (typically one frame later).
+    this.mat.uniforms.uDt.value = Math.abs(dt) > 900 ? 0 : dt;
     this.mat.uniforms.uSunDir.value.copy(ctx.sunDir);
     this.requestTick();
     // Refresh the selected orbit occasionally (perturbations / time warp).

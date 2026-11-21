@@ -198,10 +198,11 @@ export class CameraRig {
     for (let i = 0; i < 12; i++) {
       const f = Math.sin(b) - tp * (dist - Math.cos(b));
       const df = Math.cos(b) - tp * Math.sin(b);
-      b -= f / df;
+      if (Math.abs(df) < 1e-5) break;
+      b -= Math.max(-0.3, Math.min(0.3, f / df));
       if (!isFinite(b)) return 0;
     }
-    return MathUtils.clamp(b, 0, Math.acos(1 / dist) * 0.95);
+    return MathUtils.clamp(b, 0, Math.acos(Math.min(1, 1 / Math.max(dist, 1.0001))) * 0.95);
   }
 
   private desired(view: View) {
@@ -267,7 +268,9 @@ export class CameraRig {
       const r = MathUtils.lerp(rA, rB, e) * (1 + tr.lift * Math.sin(Math.PI * e));
       this.camera.position.copy(dir.multiplyScalar(r));
       this.lookNow.lerpVectors(tr.look, d.look, e);
-      this.upNow.lerpVectors(tr.up, d.up, e).normalize();
+      this.upNow.lerpVectors(tr.up, d.up, e);
+      if (this.upNow.lengthSq() < 1e-4) this.upNow.copy(e < 0.5 ? tr.up : d.up); // opposite ups: no zero vector
+      this.upNow.normalize();
       if (tr.t >= 1) this.transition = null;
     } else {
       this.camera.position.copy(d.pos);

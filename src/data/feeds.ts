@@ -50,8 +50,12 @@ export class Feed<T> {
     clearTimeout(this.timer);
   }
 
+  private inflight = false;
+
   async refresh() {
     clearTimeout(this.timer);
+    if (this.inflight) return; // one polling loop per feed
+    this.inflight = true;
     this.status.loading = true;
     statusBus.emit();
     try {
@@ -74,8 +78,12 @@ export class Feed<T> {
       console.warn(`[feed] ${this.name}: ${this.status.error}`);
     } finally {
       this.status.loading = false;
+      this.inflight = false;
       statusBus.emit();
-      if (this.enabled) this.timer = window.setTimeout(() => this.refresh(), this.intervalMs);
+      // Back off on failure (the gateway also rate-limits retries upstream).
+      const wait = this.status.error && !this.data ? Math.min(this.intervalMs, 60_000) : this.intervalMs;
+      clearTimeout(this.timer);
+      if (this.enabled) this.timer = window.setTimeout(() => this.refresh(), wait);
     }
   }
 }

@@ -22,8 +22,15 @@ const TYPES: Record<string, string> = {
 createServer(async (req, res) => {
   if (await handleApi(req, res)) return;
   const url = new URL(req.url ?? '/', 'http://local');
-  let file = path.join(ROOT, decodeURIComponent(url.pathname));
-  if (!file.startsWith(ROOT)) {
+  let file: string;
+  try {
+    file = path.join(ROOT, decodeURIComponent(url.pathname));
+  } catch {
+    res.statusCode = 400;
+    return res.end('bad request');
+  }
+  const rel = path.relative(ROOT, file);
+  if (rel.startsWith('..') || path.isAbsolute(rel)) {
     res.statusCode = 403;
     return res.end();
   }

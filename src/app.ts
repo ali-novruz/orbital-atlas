@@ -219,6 +219,7 @@ export class App {
       if (this.sats.metas.length === 0) this.sats.load(txt, () => clock.now());
     });
     this.sats.onReady = () => this.refreshRail();
+    clock.on(() => this.sats.invalidate());
     feeds.aircraft.on((d) => {
       this.aircraft.setData(d);
       this.refreshRail();

@@ -47,6 +47,7 @@ const VERT = /* glsl */ `
   uniform float uSel;
   uniform float uHover;
   uniform float uMu;
+  uniform vec3 uSunDir;
   varying vec3 vColor;
   varying float vSel;
   varying float vOn;
@@ -57,11 +58,14 @@ const VERT = /* glsl */ `
     p += aVel * uDt + 0.5 * a * uDt * uDt;
     float id = float(gl_VertexID);
     vSel = abs(id - uSel) < 0.5 ? 1.0 : (abs(id - uHover) < 0.5 ? 0.6 : 0.0);
-    vColor = aColor;
+    // In Earth's shadow (cylinder model) a satellite is unlit: draw it dim.
+    float ps = dot(p, uSunDir);
+    float eclipsed = (ps < 0.0 && length(p - ps * uSunDir) < 1.0) ? 1.0 : 0.0;
+    vColor = aColor * mix(1.0, 0.28, eclipsed);
     vOn = aOn * step(0.5, r);
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     float dist = -mv.z;
-    float px = aSize * uPixelRatio * clamp(3.2 / dist, 0.55, 2.4);
+    float px = aSize * uPixelRatio * clamp(3.2 / dist, 0.55, 1.5);
     gl_PointSize = vOn < 0.5 ? 0.0 : px * (1.0 + vSel * 2.2);
     gl_Position = projectionMatrix * mv;
   }
@@ -128,6 +132,7 @@ export class SatelliteLayer implements Layer {
         uSel: new Uniform(-1),
         uHover: new Uniform(-1),
         uMu: new Uniform(MU_SCENE),
+        uSunDir: new Uniform(new Vector3(1, 0, 0)),
       },
     });
   }
@@ -332,6 +337,7 @@ export class SatelliteLayer implements Layer {
     if (!this.ready && this.metas.length === 0) return;
     const dt = (ctx.now - this.stateTime) / 1000;
     this.mat.uniforms.uDt.value = dt;
+    this.mat.uniforms.uSunDir.value.copy(ctx.sunDir);
     this.requestTick();
     // Refresh the selected orbit occasionally (perturbations / time warp).
     if (this.selected >= 0 && Math.abs(dt) < 5 && ctx.t % 20 < ctx.dt) {

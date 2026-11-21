@@ -102,25 +102,26 @@ export class App {
     const loader = new TextureLoader();
     const res = this.R.maxTexture >= 8192 ? '8k' : '4k';
     let done = 0;
-    const total = 8;
+    const total = 9;
     const step = <T>(p: Promise<T>) =>
       p.then((v) => {
         done++;
         this.bootBar.style.width = `${(done / total) * 60}%`;
         return v;
       });
-    const [day, lights, normal, ocean, skyTex, moonTex, stars, consts] = await Promise.all([
+    const [day, lights, normal, ocean, landSoft, skyTex, moonTex, stars, consts] = await Promise.all([
       step(loadTex(loader, `/assets/earth_day_${res}.jpg`)),
       step(loadTex(loader, `/assets/earth_lights_${res}.jpg`)),
       step(loadTex(loader, `/assets/earth_normal_${res}.jpg`)),
       step(loadTex(loader, `/assets/earth_ocean_${res}.png`)),
+      step(loadTex(loader, '/assets/earth_landsoft.png')),
       step(loadTex(loader, `/assets/sky_${res}.jpg`)),
       step(loadTex(loader, '/assets/moon_4k.jpg')),
       step(loadJson<StarCatalog>('/assets/stars.json')),
       step(loadJson<Constellation[]>('/assets/constellations.json')),
     ]);
 
-    this.earth = new Earth({ day, lights, normal, ocean }, this.R.renderer);
+    this.earth = new Earth({ day, lights, normal, ocean, landSoft }, this.R.renderer);
     this.atmosphere = new Atmosphere();
     this.sky = new Sky(skyTex, stars, consts, this.R.renderer.getPixelRatio());
     this.sun = new Sun();
@@ -146,14 +147,15 @@ export class App {
       startView.lon = Number(params.get('lon'));
       startView.dist = Number(params.get('dist') ?? 3.2);
     }
-    this.rig.set({ ...startView, dist: reducedMotion || params.has('nointro') ? startView.dist : 22, lon: startView.lon - (reducedMotion ? 0 : 50) });
+    const intro = !reducedMotion && !params.has('nointro');
+    this.rig.set(intro ? { ...startView, dist: 22, lon: startView.lon - 50 } : { ...startView });
     this.loop();
 
     this.bootBar.style.width = '100%';
-    await new Promise((r) => setTimeout(r, reducedMotion || params.has('nointro') ? 0 : 700));
+    await new Promise((r) => setTimeout(r, intro ? 700 : 0));
     this.bootEl.classList.add('done');
     document.body.classList.remove('hide-ui');
-    if (!reducedMotion && !params.has('nointro')) this.rig.flyTo(startView, 6.5);
+    if (intro) this.rig.flyTo(startView, 6.5);
     setTimeout(() => this.bootEl.remove(), 1600);
     (window as any).__atlas = this;
   }

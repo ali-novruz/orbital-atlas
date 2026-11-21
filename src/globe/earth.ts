@@ -27,13 +27,13 @@ import {
 // Live cloud map is infrared-derived: cold land at high latitude reads as "cloud" just like real cloud
 // tops, so over land poleward of ~35° the deck is drawn as a faint veil instead of an opaque sheet.
 const CLOUD_ALPHA = /* glsl */ `
-  float cloudCover(sampler2D map, sampler2D oceanMap, vec2 uv) {
+  float cloudCover(sampler2D map, sampler2D landSoft, vec2 uv) {
     float c = texture2D(map, uv).r;
     float a = pow(smoothstep(0.42, 0.88, c), 1.25);
-    float land = 1.0 - texture2D(oceanMap, uv).r;
+    float land = texture2D(landSoft, uv).r; // pre-blurred: no coastline-shaped cloud edges
     float lat = abs(uv.y - 0.5) * 180.0;
     // Cold land poleward of ~35° is indistinguishable from cloud in IR: show it as a faint veil only.
-    return a * mix(1.0, 0.32, smoothstep(28.0, 48.0, lat) * land);
+    return a * mix(1.0, 0.2, smoothstep(28.0, 48.0, lat) * land);
   }
 `;
 
@@ -56,6 +56,7 @@ const SURFACE_FRAG = /* glsl */ `
   uniform sampler2D normalMap;
   uniform sampler2D oceanMap;
   uniform sampler2D cloudMap;
+  uniform sampler2D landSoft;
   uniform float hasClouds;
   uniform vec3 sunDir;
   uniform vec3 earthAxis;      // world-space north pole direction
@@ -68,7 +69,7 @@ const SURFACE_FRAG = /* glsl */ `
 
   ${CLOUD_ALPHA}
   float cloudAlpha(vec2 uv) {
-    return cloudCover(cloudMap, oceanMap, uv) * hasClouds;
+    return cloudCover(cloudMap, landSoft, uv) * hasClouds;
   }
 
   void main() {
@@ -141,7 +142,7 @@ const SURFACE_FRAG = /* glsl */ `
 const CLOUD_FRAG = /* glsl */ `
   ${CLOUD_ALPHA}
   uniform sampler2D cloudMap;
-  uniform sampler2D oceanMap;
+  uniform sampler2D landSoft;
   uniform vec3 sunDir;
   uniform float opacity;
   varying vec2 vUv;
@@ -151,7 +152,7 @@ const CLOUD_FRAG = /* glsl */ `
     vec3 N = normalize(vWorldNormal);
     vec3 L = normalize(sunDir);
     vec3 V = normalize(cameraPosition - vWorldPos);
-    float a = cloudCover(cloudMap, oceanMap, vUv);
+    float a = cloudCover(cloudMap, landSoft, vUv);
     float mu = dot(N, L);
     vec3 sunTint = mix(vec3(1.0, 0.5, 0.26), vec3(1.0, 0.98, 0.95), smoothstep(-0.02, 0.2, mu));
     float lit = smoothstep(-0.06, 0.3, mu);
@@ -171,6 +172,7 @@ export interface EarthTextures {
   lights: Texture;
   normal: Texture;
   ocean: Texture;
+  landSoft: Texture;
 }
 
 export class Earth {
@@ -198,6 +200,7 @@ export class Earth {
         normalMap: new Uniform(tex.normal),
         oceanMap: new Uniform(tex.ocean),
         cloudMap: new Uniform<Texture | null>(null),
+        landSoft: new Uniform(tex.landSoft),
         hasClouds: new Uniform(0),
         sunDir: new Uniform(new Vector3(1, 0, 0)),
         earthAxis: new Uniform(new Vector3(0, 1, 0)),
@@ -218,7 +221,7 @@ export class Earth {
       side: DoubleSide,
       uniforms: {
         cloudMap: new Uniform<Texture | null>(null),
-        oceanMap: new Uniform(tex.ocean),
+        landSoft: new Uniform(tex.landSoft),
         sunDir: new Uniform(new Vector3(1, 0, 0)),
         opacity: new Uniform(0.95),
       },

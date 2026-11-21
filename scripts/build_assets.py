@@ -61,6 +61,10 @@ mask = Image.fromarray((water * 255 + 0.5).astype(np.uint8), "L")
 mask.save(os.path.join(out, "earth_ocean_8k.png"), optimize=True)
 mask.resize((4096, 2048), Image.LANCZOS).save(os.path.join(out, "earth_ocean_4k.png"), optimize=True)
 print("wrote earth_ocean")
+# Soft land fraction (for fading the IR cloud deck over cold land without coastline-shaped edges)
+from PIL import ImageFilter
+soft = Image.eval(mask.resize((2048, 1024), Image.LANCZOS), lambda v: 255 - v).filter(ImageFilter.GaussianBlur(10))
+soft.save(os.path.join(out, "earth_landsoft.png"), optimize=True)
 
 # --- Sky (NASA SVS Deep Star Maps 2020, linear float -> sRGB 8-bit) ------
 sky = np.fromfile(os.path.join(raw, "starmap.raw"), dtype=np.float32).reshape(3, 4096, 8192)

@@ -49,7 +49,7 @@ const DISC_VERT = /* glsl */ `
     vUv = position.xy;
     vec3 e, n;
     tangentFrame(aCenter, e, n);
-    float s = qsize(aMag) * uSize * (vAge < 24.0 ? 3.0 : 1.4) * (1.0 + vSel * 0.6);
+    float s = qsize(aMag) * uSize * (vAge < 24.0 ? 2.4 : 1.4) * (1.0 + vSel * 0.6);
     vec3 p = aCenter * ${R_DISC.toFixed(5)} + (e * position.x + n * position.y) * s;
     if (vAge < 0.0) p = vec3(0.0); // future relative to sim time: collapse
     gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
@@ -66,24 +66,24 @@ const DISC_FRAG = /* glsl */ `
   void main() {
     if (vAge < 0.0) discard;
     float recent = vAge < 24.0 ? 1.0 : 0.0;
-    float r = length(vUv) * (recent > 0.5 ? 3.0 : 1.4); // r = 1 at the disc edge
+    float r = length(vUv) * (recent > 0.5 ? 2.4 : 1.4); // r = 1 at the disc edge
     vec3 col = ageColor(vAge);
     float fade = mix(1.0, 0.45, smoothstep(24.0, 168.0, vAge));
-    float core = exp(-r * r * 3.5) * 1.6 + smoothstep(1.05, 0.9, r) * 0.25;
-    float rim = smoothstep(0.14, 0.0, abs(r - 0.95)) * 0.8;
+    float core = exp(-r * r * 6.0) * 0.9 + smoothstep(1.05, 0.9, r) * 0.14;
+    float rim = smoothstep(0.1, 0.0, abs(r - 0.95)) * 0.5;
     float ripple = 0.0;
     if (recent > 0.5) {
       float speed = vAge < 1.0 ? 0.55 : 0.28;
       for (int i = 0; i < 2; i++) {
         float ph = fract(uTime * speed + vSeed + float(i) * 0.5);
         float rr = 1.0 + ph * 2.0;
-        ripple += smoothstep(0.1, 0.0, abs(r - rr)) * (1.0 - ph) * (vAge < 1.0 ? 1.4 : 0.7);
+        ripple += smoothstep(0.07, 0.0, abs(r - rr)) * (1.0 - ph) * (vAge < 1.0 ? 1.0 : 0.45);
       }
     }
     float sel = vSel * smoothstep(0.08, 0.0, abs(r - 1.7 - 0.12 * sin(uTime * 4.0)));
     float a = (core + rim) * fade + ripple + sel * 1.5;
     if (a < 0.003) discard;
-    vec3 outc = col * a * (1.0 + smoothstep(5.0, 7.5, vMag) * 1.2);
+    vec3 outc = col * a * (0.8 + smoothstep(5.0, 7.5, vMag) * 1.0);
     gl_FragColor = vec4(outc, 1.0);
   }
 `;

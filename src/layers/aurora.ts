@@ -55,17 +55,18 @@ const FRAG = /* glsl */ `
     float lat = vUv.y * 180.0 - 90.0;
     vec2 g = vec2(fract((lon + 360.0) / 360.0 + 0.5 / 360.0), (lat + 90.0 + 0.5) / 181.0);
     float p = texture2D(grid, g).r; // probability 0..1 (byte = % × 2.55)
-    float v = smoothstep(0.03, 0.45, p);
+    // Brightness follows probability; the faint tail (< 4 %) is dropped so the oval reads as a band.
+    float v = smoothstep(0.04, 0.6, p) * (0.35 + 0.65 * smoothstep(0.1, 0.5, p));
     if (v < 0.002) discard;
     vec3 N = normalize(vWorldNormal);
     vec3 V = normalize(cameraPosition - vWorldPos);
     float night = smoothstep(0.12, -0.12, dot(N, normalize(sunDir)));
-    // Curtains: fine rays along longitude drifting with time, slow large-scale folds.
-    float rays = noise(vec2(lon * 1.6 + time * 0.35, time * 0.15 + layer * 7.0));
-    rays = 0.35 + 0.65 * pow(rays, 1.5);
-    float folds = 0.6 + 0.4 * noise(vec2(lon * 0.12 - time * 0.05, lat * 0.3));
+    // Fine curtains drifting along the oval, broken by slow large-scale folds.
+    float fine = noise(vec2(lon * 3.0 + time * 0.6, lat * 0.6 + time * 0.1 + layer * 7.0));
+    float folds = noise(vec2(lon * 0.18 - time * 0.04, lat * 0.25 + layer * 3.0));
+    float rays = 0.55 + 0.45 * fine;
     float limb = 1.0 / max(abs(dot(N, V)), 0.35); // longer path through the shell near the limb
-    float a = v * rays * folds * night * min(limb, 2.6) * gain;
+    float a = v * rays * (0.45 + 0.75 * folds) * night * min(limb, 2.6) * gain;
     gl_FragColor = vec4(tint * a, 1.0);
   }
 `;

@@ -5,19 +5,21 @@
 import { clock } from '../core/clock';
 import type { Launch, Quake } from '../data/feeds';
 import { h } from './dom';
-import { utcStamp } from './format';
+import { utcStamp, utcWeekdayDay } from './format';
+import { onLangChange, tr } from './i18n';
 
 const DAY = 86400_000;
 const BACK = 7 * DAY;
 const AHEAD = 2 * DAY;
 
-const WARPS: [number, string][] = [
-  [0, 'Pause'],
-  [1, '1×'],
-  [60, '60×'],
-  [600, '600×'],
-  [3600, '1 h/s'],
-];
+const WARP_RATES = [0, 1, 60, 600, 3600] as const;
+
+function warpLabel(rate: number) {
+  const s = tr();
+  if (rate === 0) return s.warpPause;
+  if (rate === 3600) return s.warp1hPerSec;
+  return `${rate}×`;
+}
 
 export class Timeline {
   el: HTMLElement;
@@ -26,6 +28,7 @@ export class Timeline {
   /** Free space in the header (the app puts the news ticker here). */
   slot = h('span.spacer');
   private liveBtn: HTMLButtonElement;
+  private warpEl: HTMLElement;
   private warpBtns: HTMLButtonElement[] = [];
   quakes: Quake[] = [];
   launches: Launch[] = [];
@@ -36,22 +39,24 @@ export class Timeline {
   private dragging = false;
 
   constructor() {
-    this.canvas = h('canvas', { 'aria-label': 'Timeline of the last 7 days. Drag to move through time.' }) as HTMLCanvasElement;
+    this.canvas = h('canvas') as HTMLCanvasElement;
     this.lbl = h('span.lbl.num');
-    this.liveBtn = h('button.tl-live', { onclick: () => clock.goLive(), title: 'Return to live time (L)' }, 'Live') as HTMLButtonElement;
-    const warp = h('div.warp', { role: 'group', 'aria-label': 'Time speed' });
-    for (const [rate, label] of WARPS) {
-      const b = h('button', { onclick: () => clock.setRate(rate), 'aria-pressed': 'false', title: rate === 0 ? 'Pause time' : `Run time at ${label}` }, label) as HTMLButtonElement;
+    this.liveBtn = h('button.tl-live', { onclick: () => clock.goLive() }) as HTMLButtonElement;
+    this.warpEl = h('div.warp', { role: 'group' });
+    for (const rate of WARP_RATES) {
+      const b = h('button', { onclick: () => clock.setRate(rate), 'aria-pressed': 'false' }) as HTMLButtonElement;
       b.dataset.rate = String(rate);
       this.warpBtns.push(b);
-      warp.append(b);
+      this.warpEl.append(b);
     }
     this.el = h(
       'div.timeline.glass',
       {},
-      h('div.tl-head', {}, this.lbl, this.slot, warp, this.liveBtn),
+      h('div.tl-head', {}, this.lbl, this.slot, this.warpEl, this.liveBtn),
       h('div.tl-canvas-wrap', {}, this.canvas),
     );
+    this.applyLocale();
+    onLangChange(() => this.applyLocale());
     this.canvas.addEventListener('pointerdown', (e) => {
       this.dragging = true;
       this.canvas.setPointerCapture(e.pointerId);
@@ -73,6 +78,20 @@ export class Timeline {
     });
     clock.on(() => this.syncButtons());
     this.syncButtons();
+  }
+
+  private applyLocale() {
+    const s = tr();
+    this.canvas.setAttribute('aria-label', s.timelineAria);
+    this.liveBtn.textContent = s.statusLive;
+    this.liveBtn.title = s.timelineLiveTitle;
+    this.warpEl.setAttribute('aria-label', s.timeSpeedAria);
+    for (const b of this.warpBtns) {
+      const rate = Number(b.dataset.rate);
+      const label = warpLabel(rate);
+      b.textContent = label;
+      b.title = rate === 0 ? s.warpPauseTitle : s.warpRunAtTitle(label);
+    }
   }
 
   private range() {
@@ -159,7 +178,7 @@ export class Timeline {
       ctx.lineTo(x, base);
       ctx.stroke();
       ctx.fillStyle = 'rgba(107,122,144,0.95)';
-      const label = new Date(d).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', timeZone: 'UTC' });
+      const label = utcWeekdayDay(d);
       ctx.fillText(label, x + 4, hh - 2);
     }
     // Baseline
@@ -232,17 +251,18 @@ export class Timeline {
     ctx.fill();
 
     // Header label
+    const s = tr();
     const q = this.hoverQ;
     if (q) {
-      this.lbl.textContent = `M${q.mag.toFixed(1)} · ${q.place ?? 'Unknown location'} · ${utcStamp(q.time)}`;
+      this.lbl.textContent = `M${q.mag.toFixed(1)} · ${q.place ?? s.unknownLocation} · ${utcStamp(q.time)}`;
     } else if (clock.live) {
-      this.lbl.textContent = `Live · ${this.quakes.length} earthquakes M2.5+ in the last 7 days`;
+      this.lbl.textContent = s.timelineLiveSummary(this.quakes.length);
     } else {
       const off = sim - now;
       const sign = off < 0 ? '−' : '+';
       const hrs = Math.abs(off) / 3.6e6;
-      const rel = hrs < 48 ? `${hrs.toFixed(1)} h` : `${(hrs / 24).toFixed(1)} d`;
-      this.lbl.textContent = `${utcStamp(sim)} · ${sign}${rel} from now${clock.rate !== 1 ? ` · ${clock.rate === 0 ? 'paused' : `${clock.rate}× speed`}` : ''}`;
+      const rel = hrs < 48 ? s.timelineUnitH(hrs.toFixed(1)) : s.timelineUnitD((hrs / 24).toFixed(1));
+      this.lbl.textContent = s.timelineOffsetLabel(utcStamp(sim), sign, rel, clock.rate);
     }
     this.syncButtons();
   }

@@ -7,12 +7,12 @@ import { sound } from './audio/sound';
 import { clock } from './core/clock';
 import { Renderer } from './core/renderer';
 import { CameraRig, type View } from './core/rig';
-import { feeds, statusBus, type EonetEvent, type Quake } from './data/feeds';
+import { feeds, server, statusBus, type EonetEvent, type FeedName, type Quake } from './data/feeds';
 import { Atmosphere } from './globe/atmosphere';
 import { Earth } from './globe/earth';
 import { AircraftLayer } from './layers/aircraft';
 import { AuroraLayer } from './layers/aurora';
-import { EVENT_STYLE, EventLayer } from './layers/events';
+import { EventLayer } from './layers/events';
 import { LaunchLayer, type PadGroup } from './layers/launches';
 import { QuakeLayer } from './layers/quakes';
 import { SAT_GROUPS, SatelliteLayer, type SatState } from './layers/satellites';
@@ -22,6 +22,7 @@ import { Moon, Sun } from './space/bodies';
 import { Sky, type Constellation, type StarCatalog } from './space/sky';
 import { h, ICONS, svgIcon } from './ui/dom';
 import { ago, nf0, utcClock, utcDate } from './ui/format';
+import { eventCategoryLabel, feedInfo, getLang, onLangChange, satGroupLabel, setLang, tr, type Lang } from './ui/i18n';
 import { Panel, titleCase } from './ui/panel';
 import { Timeline } from './ui/timeline';
 
@@ -65,10 +66,10 @@ export class App {
   private toasts = h('div.toasts', { 'aria-live': 'polite' });
   private clockT = h('span.num');
   private clockD = h('span.num');
-  private liveDot = h('span.live-dot', {}, 'Live');
+  private liveDot = h('span.live-dot', {}, tr().statusLive);
   private ticker = h('a.ticker', { target: '_blank', rel: 'noopener' });
-  private sources = h('div.sources.glass', { role: 'dialog', 'aria-label': 'Data sources' });
-  private rail = h('nav.rail.glass', { 'aria-label': 'Layers' });
+  private sources = h('div.sources.glass', { role: 'dialog', 'aria-label': tr().sourcesAria });
+  private rail = h('nav.rail.glass', { 'aria-label': tr().layersAria });
   private labelPool = new Map<string, HTMLElement>();
   private seenQuakes = new Set<string>();
   private lastHover = 0;
@@ -77,7 +78,10 @@ export class App {
   private touring = false;
   private tourTimer = 0;
   private tourBtn!: HTMLButtonElement;
+  private soundBtn!: HTMLButtonElement;
+  private currentNewsItem: { title: string; site: string; published: string; url: string } | null = null;
   private bootEl!: HTMLElement;
+  private bootSub!: HTMLElement;
   private bootFeeds = h('div.feeds');
   private bootBar = h('i');
 
@@ -165,6 +169,7 @@ export class App {
 
   private buildBoot() {
     document.body.classList.add('hide-ui');
+    this.bootSub = h('p', {}, tr().bootSubtitle);
     this.bootEl = h(
       'div.boot',
       { role: 'status' },
@@ -172,7 +177,7 @@ export class App {
         'div.inner',
         {},
         h('h1', {}, 'Orbital Atlas'),
-        h('p', {}, 'Connecting to live Earth and space feeds'),
+        this.bootSub,
         h('div.bar', {}, this.bootBar),
         this.bootFeeds,
       ),
@@ -180,17 +185,19 @@ export class App {
     document.body.append(this.bootEl);
     const draw = () => {
       if (!this.bootEl.isConnected) return;
+      this.bootSub.textContent = tr().bootSubtitle;
       this.bootFeeds.replaceChildren(
         ...Object.values(feeds)
           .filter((f) => f.name !== 'aircraft')
           .map((f) => {
             const s = f.status;
             const cls = s.ok ? 'ok' : s.error ? 'bad' : 'wait';
-            return h(`span.${cls}`, { title: s.error ?? '' }, s.label);
+            return h(`span.${cls}`, { title: s.error ?? '' }, feedInfo(f.name as FeedName).label);
           }),
       );
     };
     statusBus.on(draw);
+    onLangChange(draw);
     draw();
   }
 
@@ -244,6 +251,8 @@ export class App {
       );
     loadClouds();
     setInterval(loadClouds, 60 * 60_000);
+    // If the data server was down, pick up clouds again as soon as it answers.
+    server.on((up) => up && !this.earth.cloudMaterial.uniforms.cloudMap.value && loadClouds());
   }
 
   private announceQuakes(list: Quake[]) {
@@ -254,7 +263,7 @@ export class App {
     for (const q of fresh.sort((a, b) => a.time - b.time)) {
       if (Date.now() - q.time > 3 * 3600_000) continue;
       sound.quake(q.mag);
-      if (q.mag >= 4.5) this.toast(`M${q.mag.toFixed(1)} earthquake`, q.place ?? '', () => this.selectQuake(q));
+      if (q.mag >= 4.5) this.toast(tr().quakeToastTitle(q.mag.toFixed(1)), q.place ?? '', () => this.selectQuake(q));
     }
   }
 
@@ -263,6 +272,7 @@ export class App {
     const show = () => {
       const a = items[i % items.length];
       if (!a) return;
+      this.currentNewsItem = a;
       this.ticker.replaceChildren(h('b', {}, a.site), ` · ${a.title}`);
       this.ticker.title = `${a.title} — ${ago(Date.parse(a.published))}`;
       (this.ticker as HTMLAnchorElement).href = a.url;
@@ -277,8 +287,6 @@ export class App {
   private buildUI() {
     const input = h('input', {
       type: 'search',
-      placeholder: 'Search satellites, quakes, places…',
-      'aria-label': 'Search',
       autocomplete: 'off',
       spellcheck: 'false',
     }) as HTMLInputElement;
@@ -304,7 +312,7 @@ export class App {
                 h('span.k', {}, it.kind),
               ),
             )
-          : [h('div.empty', {}, input.value ? 'Nothing matches that.' : '')]),
+          : [h('div.empty', {}, input.value ? tr().searchEmpty : '')]),
       );
       results.classList.toggle('open', input.value.length > 0);
     };
@@ -328,31 +336,76 @@ export class App {
     input.addEventListener('blur', () => setTimeout(() => results.classList.remove('open'), 150));
     const search = h('div.search', {}, svgIcon(ICONS.search), input, h('kbd', {}, '/'), results);
 
-    const soundBtn = h('button.iconbtn', { 'aria-pressed': 'false', 'aria-label': 'Sound', title: 'Sound (M)' }, svgIcon(ICONS.mute, 16)) as HTMLButtonElement;
-    soundBtn.onclick = async () => {
+    this.soundBtn = h('button.iconbtn', { 'aria-pressed': 'false' }, svgIcon(ICONS.mute, 16)) as HTMLButtonElement;
+    this.soundBtn.onclick = async () => {
       const on = await sound.toggle();
-      soundBtn.setAttribute('aria-pressed', String(on));
-      soundBtn.replaceChildren(svgIcon(on ? ICONS.sound : ICONS.mute, 16));
+      this.soundBtn.setAttribute('aria-pressed', String(on));
+      this.soundBtn.replaceChildren(svgIcon(on ? ICONS.sound : ICONS.mute, 16));
     };
-    this.tourBtn = h('button.iconbtn', { 'aria-pressed': 'false', 'aria-label': 'Guided tour of live events', title: 'Tour live events (T)' }, svgIcon(ICONS.tour, 16)) as HTMLButtonElement;
+    this.tourBtn = h('button.iconbtn', { 'aria-pressed': 'false' }, svgIcon(ICONS.tour, 16)) as HTMLButtonElement;
     this.tourBtn.onclick = () => (this.touring ? this.stopTour() : this.startTour());
-    const srcBtn = h('button.iconbtn', { 'aria-label': 'Data sources', title: 'Data sources and freshness' }, svgIcon(ICONS.sources, 16));
+    const srcBtn = h('button.iconbtn', {}, svgIcon(ICONS.sources, 16)) as HTMLButtonElement;
     srcBtn.onclick = () => this.sources.classList.toggle('open');
-    const hideBtn = h('button.iconbtn', { 'aria-label': 'Hide interface', title: 'Hide interface (H)' }, svgIcon(ICONS.hide, 16));
-    const layersBtn = h('button.iconbtn.mobile-only', { 'aria-label': 'Layers and search', title: 'Layers' }, svgIcon(ICONS.layers, 16));
+    const hideBtn = h('button.iconbtn.hide-btn', {}, svgIcon(ICONS.hide, 16)) as HTMLButtonElement;
+    const layersBtn = h('button.iconbtn.mobile-only', {}, svgIcon(ICONS.layers, 16)) as HTMLButtonElement;
     layersBtn.onclick = () => document.body.classList.toggle('show-rail');
     hideBtn.onclick = () => this.toggleChrome();
+
+    const langBtns: [Lang, HTMLButtonElement][] = (['az', 'en'] as const).map((code) => {
+      const b = h('button', {
+        type: 'button',
+        'aria-pressed': String(getLang() === code),
+        onclick: () => {
+          setLang(code);
+          sound.tick();
+        },
+      }, code.toUpperCase()) as HTMLButtonElement;
+      return [code, b];
+    });
+    const langSwitch = h('div.lang-switch', { role: 'group' }, ...langBtns.map(([, b]) => b));
+
+    const brandSub = h('p');
+    const applyLocale = () => {
+      const s = tr();
+      brandSub.textContent = s.brandSubtitle;
+      input.placeholder = s.searchPlaceholder;
+      input.setAttribute('aria-label', s.searchAria);
+      this.soundBtn.setAttribute('aria-label', s.btnSoundAria);
+      this.soundBtn.title = s.btnSoundTitle;
+      this.tourBtn.setAttribute('aria-label', s.btnTourAria);
+      this.tourBtn.title = s.btnTourTitle;
+      srcBtn.setAttribute('aria-label', s.btnSourcesAria);
+      srcBtn.title = s.btnSourcesTitle;
+      hideBtn.setAttribute('aria-label', s.btnHideAria);
+      hideBtn.title = s.btnHideTitle;
+      layersBtn.setAttribute('aria-label', s.btnLayersAria);
+      layersBtn.title = s.btnLayersTitle;
+      langSwitch.setAttribute('aria-label', s.langSwitchAria);
+      for (const [code, b] of langBtns) b.setAttribute('aria-pressed', String(getLang() === code));
+      this.rail.setAttribute('aria-label', s.layersAria);
+      this.sources.setAttribute('aria-label', s.sourcesAria);
+      if (this.currentNewsItem) this.ticker.title = `${this.currentNewsItem.title} — ${ago(Date.parse(this.currentNewsItem.published))}`;
+      if (input.value) {
+        items = this.search(input.value);
+        renderResults();
+      }
+      for (const el of this.labelPool.values()) el.remove();
+      this.labelPool.clear();
+      this.refreshRail();
+      this.refreshSources();
+    };
 
     const top = h(
       'header.topbar',
       {},
-      h('div.mark', {}, h('h1', {}, 'Orbital ', h('b', {}, 'Atlas')), h('p', {}, 'Earth and near space, live')),
+      h('div.mark', {}, h('h1', {}, 'Orbital ', h('b', {}, 'Atlas')), brandSub),
       h('div.spacer'),
       search,
       layersBtn,
       this.tourBtn,
-      soundBtn,
+      this.soundBtn,
       srcBtn,
+      langSwitch,
       hideBtn,
       h('div.clock', {}, h('div.t.num', {}, this.clockT, h('small', {}, 'UTC')), h('div.d', {}, this.clockD, this.liveDot)),
     );
@@ -383,10 +436,17 @@ export class App {
     this.timeline.onScrub = () => this.stopTour();
 
     this.timeline.slot.replaceWith(this.ticker);
-    this.ui.append(top, this.rail, this.panel.el, this.timeline.el, this.toasts, this.sources);
+    const offline = h('div.offline-banner.glass', { role: 'alert', hidden: true });
+    const syncOffline = (up: boolean) => {
+      offline.hidden = up;
+      offline.textContent = tr().serverOffline;
+    };
+    server.on(syncOffline);
+    syncOffline(server.reachable);
+    this.ui.append(top, this.rail, this.panel.el, this.timeline.el, this.toasts, this.sources, offline);
     document.body.append(this.labelsEl, this.tooltip);
-    this.refreshRail();
-    this.refreshSources();
+    applyLocale();
+    onLangChange(applyLocale);
     setInterval(() => this.panel.tick(), 1000);
   }
 
@@ -396,7 +456,8 @@ export class App {
 
   refreshRail() {
     if (!this.panel) return;
-    const rows: HTMLElement[] = [h('h2', {}, 'Layers')];
+    const s = tr();
+    const rows: HTMLElement[] = [h('h2', {}, s.layersHeading)];
     const layerRow = (opts: {
       label: string;
       color: string;
@@ -409,10 +470,10 @@ export class App {
     }) => {
       const b = h(
         'button.layer',
-        { 'aria-pressed': String(opts.on), style: `--c:${opts.color}`, title: opts.err ?? (opts.key ? `Toggle (${opts.key})` : '') },
+        { 'aria-pressed': String(opts.on), style: `--c:${opts.color}`, title: opts.err ?? (opts.key ? s.toggleLayerKey(opts.key) : '') },
         h('span.sw'),
         h('span.name', {}, opts.label),
-        h(`span.meta.num${opts.err ? '.err' : ''}`, {}, opts.err ? 'unavailable' : opts.meta),
+        h(`span.meta.num${opts.err ? '.err' : ''}`, {}, opts.err ? s.metaUnavailable : opts.meta),
       );
       b.onclick = (e) => {
         if (opts.expand && (e as MouseEvent).altKey) return opts.expand();
@@ -427,7 +488,7 @@ export class App {
     const satCount = this.sats.metas.length;
     rows.push(
       layerRow({
-        label: 'Satellites',
+        label: s.layerSatellites,
         color: '#a9d8ff',
         on: this.sats.visible,
         meta: satCount ? nf0.format(satCount) : '…',
@@ -444,7 +505,7 @@ export class App {
           'button.layer',
           { 'aria-pressed': String(this.sats.groupVisible[i]), style: `--c:${g.color}` },
           h('span.sw'),
-          h('span.name', {}, g.label),
+          h('span.name', {}, satGroupLabel(g.id, g.label)),
           h('span.meta.num', {}, nf0.format(this.sats.counts[i])),
         );
         b.onclick = () => {
@@ -453,7 +514,7 @@ export class App {
         };
         sub.append(b);
       });
-      const more = h('button', { style: 'margin:0 0 4px 36px;color:var(--ink-3);font-size:12px', 'aria-expanded': String(this.railState.satsOpen) }, this.railState.satsOpen ? 'Hide groups' : 'Show groups');
+      const more = h('button', { style: 'margin:0 0 4px 36px;color:var(--ink-3);font-size:12px', 'aria-expanded': String(this.railState.satsOpen) }, this.railState.satsOpen ? s.hideGroups : s.showGroups);
       more.onclick = () => {
         this.railState.satsOpen = !this.railState.satsOpen;
         this.refreshRail();
@@ -462,32 +523,32 @@ export class App {
     }
     const qn = this.quakes.quakes.length;
     rows.push(
-      layerRow({ label: 'Earthquakes, 7 days', color: '#ff6a3d', on: this.quakes.visible, meta: qn ? nf0.format(qn) : '…', err: st('quakes'), key: '2', toggle: () => this.quakes.setVisible(!this.quakes.visible) }),
+      layerRow({ label: s.layerQuakes, color: '#ff6a3d', on: this.quakes.visible, meta: qn ? nf0.format(qn) : '…', err: st('quakes'), key: '2', toggle: () => this.quakes.setVisible(!this.quakes.visible) }),
     );
     const en = this.events.events.length;
     rows.push(
-      layerRow({ label: 'Fires, storms, volcanoes', color: '#ff8a3d', on: this.events.visible, meta: en ? nf0.format(en) : '…', err: st('events'), key: '3', toggle: () => this.events.setVisible(!this.events.visible) }),
+      layerRow({ label: s.layerEvents, color: '#ff8a3d', on: this.events.visible, meta: en ? nf0.format(en) : '…', err: st('events'), key: '3', toggle: () => this.events.setVisible(!this.events.visible) }),
     );
     rows.push(
       layerRow({
-        label: 'Aurora forecast',
+        label: s.layerAurora,
         color: '#6ff0a8',
         on: this.aurora.visible,
-        meta: this.aurora.data ? `${Math.max(this.aurora.maxNorth, this.aurora.maxSouth)}% max` : '…',
+        meta: this.aurora.data ? s.metaMaxPct(Math.max(this.aurora.maxNorth, this.aurora.maxSouth)) : '…',
         err: st('aurora'),
         key: '4',
         toggle: () => this.aurora.setVisible(!this.aurora.visible),
       }),
     );
     rows.push(
-      layerRow({ label: 'Launch sites', color: '#f2b45a', on: this.launches.visible, meta: this.launches.pads.length ? String(this.launches.pads.length) : '…', err: st('launches'), key: '5', toggle: () => this.launches.setVisible(!this.launches.visible) }),
+      layerRow({ label: s.layerLaunches, color: '#f2b45a', on: this.launches.visible, meta: this.launches.pads.length ? String(this.launches.pads.length) : '…', err: st('launches'), key: '5', toggle: () => this.launches.setVisible(!this.launches.visible) }),
     );
     rows.push(
       layerRow({
-        label: 'Aircraft',
+        label: s.layerAircraft,
         color: '#8ff0d8',
         on: this.aircraft.visible,
-        meta: this.aircraft.rows.length ? nf0.format(this.aircraft.rows.length) : feeds.aircraft.status.loading ? 'loading' : 'off',
+        meta: this.aircraft.rows.length ? nf0.format(this.aircraft.rows.length) : feeds.aircraft.status.loading ? s.metaLoading : s.metaOff,
         err: this.aircraft.visible ? st('aircraft') : null,
         key: '6',
         toggle: () => {
@@ -499,10 +560,10 @@ export class App {
     );
     rows.push(
       layerRow({
-        label: 'Clouds',
+        label: s.layerClouds,
         color: '#e6eef8',
         on: this.earth.clouds.visible,
-        meta: 'live',
+        meta: s.metaLive,
         key: '7',
         toggle: () => {
           this.cloudsUserOff = this.earth.clouds.visible;
@@ -512,7 +573,7 @@ export class App {
     );
     rows.push(
       layerRow({
-        label: 'Constellations',
+        label: s.layerConstellations,
         color: '#7f9ccc',
         on: this.constellationsOn,
         meta: '88',
@@ -527,25 +588,23 @@ export class App {
   }
 
   private refreshSources() {
+    const t = tr();
     const rows = Object.values(feeds).map((f) => {
       const s = f.status;
+      const fi = feedInfo(f.name as FeedName);
       const color = s.ok ? (s.stale || s.error ? '#f2b45a' : '#6ff0a8') : s.error ? '#ff6a5a' : '#6b7a90';
-      const age = s.fetchedAt ? ago(s.fetchedAt) : s.loading ? 'loading' : f.name === 'aircraft' && !f.data ? 'off until enabled' : '—';
+      const age = s.fetchedAt ? ago(s.fetchedAt) : s.loading ? t.metaLoading : f.name === 'aircraft' && !f.data ? t.sourceOffUntilEnabled : '—';
       return h(
         'tr',
         {},
-        h('td', {}, h('span.dot', { style: `background:${color}` }), h('span', {}, s.label), h('div.muted', { style: 'font-size:11px;margin-left:15px' }, s.source)),
-        h('td.num', { title: s.error ?? '' }, s.error && !s.ok ? 'error' : s.stale ? `stale · ${age}` : age),
+        h('td', {}, h('span.dot', { style: `background:${color}` }), h('span', {}, fi.label), h('div.muted', { style: 'font-size:11px;margin-left:15px' }, fi.source)),
+        h('td.num', { title: s.error ?? '' }, s.error && !s.ok ? t.sourceError : s.stale ? t.sourceStale(age) : age),
       );
     });
     this.sources.replaceChildren(
-      h('div.row', {}, h('p.title.sm', { style: 'margin:0 0 8px' }, 'Live data sources'), h('button.iconbtn', { 'aria-label': 'Close', style: 'width:28px;height:28px', onclick: () => this.sources.classList.remove('open') }, svgIcon(ICONS.close))),
+      h('div.row', {}, h('p.title.sm', { style: 'margin:0 0 8px' }, t.sourcesTitle), h('button.iconbtn', { 'aria-label': t.btnCloseAria, style: 'width:28px;height:28px', onclick: () => this.sources.classList.remove('open') }, svgIcon(ICONS.close))),
       h('table', {}, h('tbody', {}, ...rows)),
-      h(
-        'p.muted',
-        { style: 'font-size:11.5px;margin:10px 0 0' },
-        'Imagery: NASA Blue Marble NG and Black Marble (GIBS), NASA SVS Deep Star Maps 2020, NASA LRO Moon, Solar System Scope relief (CC BY 4.0). Stars: HYG database. Live clouds: clouds.matteason.co.uk, an infrared composite of geostationary satellites refreshed every 3 h; because cold land looks like cloud in infrared, clouds over land poleward of ~35° are drawn faint.',
-      ),
+      h('p.muted', { style: 'font-size:11.5px;margin:10px 0 0' }, t.sourcesAttribution),
     );
   }
 
@@ -571,24 +630,25 @@ export class App {
 
   // ------------------------------------------------------------- search ----
   private search(q: string) {
+    const t = tr();
     const s = q.trim().toLowerCase();
     if (!s) return [];
     const out: { label: string; kind: string; go: () => void }[] = [];
-    if ('moon'.startsWith(s)) out.push({ label: 'The Moon', kind: 'Body', go: () => this.select(this.moonPick()) });
-    for (const r of this.sats.findByName(s, 6)) out.push({ label: r.meta.name, kind: `Satellite ${r.meta.id}`, go: () => this.select(this.satPick(r.index)) });
-    const words = (t: string) => t.toLowerCase().split(/[^a-z0-9]+/);
-    const hit = (t: string) => words(t).some((w) => w.startsWith(s)) || (s.includes(' ') && t.toLowerCase().includes(s));
+    if ('moon'.startsWith(s) || 'ay'.startsWith(s)) out.push({ label: t.theMoon, kind: t.searchKindBody, go: () => this.select(this.moonPick()) });
+    for (const r of this.sats.findByName(s, 6)) out.push({ label: r.meta.name, kind: t.searchKindSatellite(r.meta.id), go: () => this.select(this.satPick(r.index)) });
+    const words = (txt: string) => txt.toLowerCase().split(/[^a-z0-9]+/);
+    const hit = (txt: string) => words(txt).some((w) => w.startsWith(s)) || (s.includes(' ') && txt.toLowerCase().includes(s));
     const quakes = this.quakes.quakes.filter((qk) => qk.place && hit(qk.place)).sort((a, b) => b.mag - a.mag);
-    for (const qk of quakes.slice(0, 5)) out.push({ label: `M${qk.mag.toFixed(1)} · ${qk.place}`, kind: 'Earthquake', go: () => this.selectQuake(qk) });
+    for (const qk of quakes.slice(0, 5)) out.push({ label: `M${qk.mag.toFixed(1)} · ${qk.place}`, kind: t.searchKindEarthquake, go: () => this.selectQuake(qk) });
     for (const e of this.events.events) {
       if (out.length > 14) break;
-      if (hit(e.title)) out.push({ label: e.title, kind: EVENT_STYLE[e.category]?.label ?? 'Event', go: () => this.selectEvent(e) });
+      if (hit(e.title)) out.push({ label: e.title, kind: eventCategoryLabel(e.category), go: () => this.selectEvent(e) });
     }
     for (const p of this.launches.pads) {
       if (out.length > 16) break;
       const l = p.launches[0];
       if ([l.name, l.location, l.mission ?? ''].some((x) => x.toLowerCase().includes(s)))
-        out.push({ label: l.mission ?? l.name, kind: 'Launch', go: () => this.select(this.padPick(p)) });
+        out.push({ label: l.mission ?? l.name, kind: t.searchKindLaunch, go: () => this.select(this.padPick(p)) });
     }
     return out;
   }
@@ -679,12 +739,12 @@ export class App {
 
   // ---------------------------------------------------------------- tour ----
   private startTour() {
-    const stops: { title: string; body: string; go: () => void; hold: number }[] = [];
+    const stops: { title: () => string; body: () => string; go: () => void; hold: number }[] = [];
     const iss = this.sats.metas.findIndex((m) => m.id === 25544);
     if (iss >= 0) {
       stops.push({
-        title: 'International Space Station',
-        body: `${nf0.format((this.sats.worldOf(iss).length() - 1) * 6371)} km up, ${this.sats.velocityOf(iss).toFixed(2)} km/s`,
+        title: () => tr().tourIssTitle,
+        body: () => tr().tourIssBody(nf0.format((this.sats.worldOf(iss).length() - 1) * 6371), this.sats.velocityOf(iss).toFixed(2)),
         go: () => {
           const p = this.satPick(iss);
           this.select(p, false);
@@ -694,17 +754,17 @@ export class App {
       });
     }
     const day = this.quakes.quakes.filter((q) => Date.now() - q.time < 86400_000).sort((a, b) => b.mag - a.mag)[0];
-    if (day) stops.push({ title: `M${day.mag.toFixed(1)} earthquake`, body: `${day.place} · ${ago(day.time)}`, go: () => this.selectQuake(day), hold: 11 });
+    if (day) stops.push({ title: () => tr().quakeToastTitle(day.mag.toFixed(1)), body: () => `${day.place} · ${ago(day.time)}`, go: () => this.selectQuake(day), hold: 11 });
     for (const st of this.events.events.filter((e) => e.category === 'severeStorms').slice(0, 2)) {
       const g = st.geometry[st.geometry.length - 1];
-      stops.push({ title: st.title, body: `${g.magnitude ?? ''} ${g.unit ?? ''} · last fix ${ago(Date.parse(g.date))}`, go: () => this.selectEvent(st), hold: 11 });
+      stops.push({ title: () => st.title, body: () => tr().tourStormBody(String(g.magnitude ?? ''), g.unit ?? '', ago(Date.parse(g.date))), go: () => this.selectEvent(st), hold: 11 });
     }
     if (this.aurora.data) {
       const north = this.aurora.maxNorth >= this.aurora.maxSouth;
       const ss = subSolarPoint(clock.date());
       stops.push({
-        title: `Aurora oval, ${north ? 'north' : 'south'}`,
-        body: `NOAA OVATION nowcast · up to ${Math.max(this.aurora.maxNorth, this.aurora.maxSouth)}% chance`,
+        title: () => tr().tourAuroraTitle(north),
+        body: () => tr().tourAuroraBody(Math.max(this.aurora.maxNorth, this.aurora.maxSouth)),
         go: () => {
           this.select(null, false);
           this.rig.flyTo({ kind: 'globe', lat: north ? 58 : -60, lon: ss.lon + 180, dist: 1.9 }, 4);
@@ -713,10 +773,10 @@ export class App {
       });
     }
     const pad = this.launches.pads.slice().sort((a, b) => Date.parse(a.launches[0].net) - Date.parse(b.launches[0].net))[0];
-    if (pad) stops.push({ title: pad.launches[0].mission ?? pad.launches[0].name, body: `${pad.launches[0].location}`, go: () => this.select(this.padPick(pad)), hold: 10 });
+    if (pad) stops.push({ title: () => pad.launches[0].mission ?? pad.launches[0].name, body: () => `${pad.launches[0].location}`, go: () => this.select(this.padPick(pad)), hold: 10 });
     stops.push({
-      title: 'Starlink and the low-orbit swarm',
-      body: `${nf0.format(this.sats.metas.length)} active satellites, propagated live`,
+      title: () => tr().tourSwarmTitle,
+      body: () => tr().tourSwarmBody(nf0.format(this.sats.metas.length)),
       go: () => {
         this.select(null, false);
         this.rig.flyTo({ kind: 'globe', lat: 30, lon: subSolarPoint(clock.date()).lon + 75, dist: 4.6 }, 4);
@@ -733,7 +793,7 @@ export class App {
       const s = stops[i % stops.length];
       this.following = null;
       s.go();
-      this.toast(s.title, s.body);
+      this.toast(s.title(), s.body());
       i++;
       this.tourTimer = window.setTimeout(next, s.hold * 1000);
     };
@@ -798,7 +858,7 @@ export class App {
         else this.select(null, false);
       } else if (k === 'l') clock.goLive();
       else if (k === 't') this.tourBtn.click();
-      else if (k === 'm') (document.querySelector('[aria-label="Sound"]') as HTMLButtonElement)?.click();
+      else if (k === 'm') this.soundBtn.click();
       else if (k === 'h') this.toggleChrome();
       else if (k === ' ') {
         e.preventDefault();
@@ -828,18 +888,20 @@ export class App {
   }
 
   private tooltipFor(p: Pick): (HTMLElement | string)[] {
+    const s = tr();
     if (p.kind === 'satellite') {
       const { meta, index } = p.data as SatState;
       const alt = (this.sats.worldOf(index).length() - 1) * 6371;
-      return [h('div.tt', {}, meta.name), h('div.dim.num', {}, `${SAT_GROUPS.find((g) => g.cats.includes(meta.cat))!.label} · ${nf0.format(alt)} km`)];
+      const grp = SAT_GROUPS.find((g) => g.cats.includes(meta.cat))!;
+      return [h('div.tt', {}, meta.name), h('div.dim.num', {}, `${satGroupLabel(grp.id, grp.label)} · ${nf0.format(alt)} km`)];
     }
     if (p.kind === 'quake') {
       const q = p.data as Quake;
-      return [h('div.tt', {}, `M${q.mag.toFixed(1)} · ${q.place ?? ''}`), h('div.dim', {}, `${ago(q.time)} · ${nf0.format(q.depth)} km deep`)];
+      return [h('div.tt', {}, `M${q.mag.toFixed(1)} · ${q.place ?? ''}`), h('div.dim', {}, `${ago(q.time)} · ${s.kmDeep(nf0.format(q.depth))}`)];
     }
     if (p.kind === 'event') {
       const e = p.data as EonetEvent;
-      return [h('div.tt', {}, e.title), h('div.dim', {}, `${e.categoryTitle} · ${ago(Date.parse(e.geometry[e.geometry.length - 1].date))}`)];
+      return [h('div.tt', {}, e.title), h('div.dim', {}, `${eventCategoryLabel(e.category, e.categoryTitle)} · ${ago(Date.parse(e.geometry[e.geometry.length - 1].date))}`)];
     }
     if (p.kind === 'launch') {
       const pad = p.data as PadGroup;
@@ -848,11 +910,11 @@ export class App {
     }
     if (p.kind === 'aircraft') {
       const { row } = p.data as { row: any[] };
-      return [h('div.tt', {}, row[1] || row[0]), h('div.dim.num', {}, `${row[2]} · ${nf0.format(row[5])} m · ${nf0.format(row[6] * 3.6)} km/h`)];
+      return [h('div.tt', {}, row[1] || row[0]), h('div.dim.num', {}, `${row[2]} · ${nf0.format(row[5])} m · ${s.unitKmh(nf0.format(row[6] * 3.6))}`)];
     }
     if (p.kind === 'moon') {
       const m = moonState(clock.date());
-      return [h('div.tt', {}, 'The Moon'), h('div.dim.num', {}, `${nf0.format(m.distanceKm)} km away`)];
+      return [h('div.tt', {}, s.theMoon), h('div.dim.num', {}, s.moonAway(nf0.format(m.distanceKm)))];
     }
     return [];
   }
@@ -896,16 +958,16 @@ export class App {
             ? (sel.data as EonetEvent).title
             : sel.kind === 'launch'
               ? (sel.data as PadGroup).launches[0].location
-              : sel.kind === 'moon'
-                ? 'The Moon'
-                : String((sel.data as any)?.row?.[1] || sel.id);
+                : sel.kind === 'moon'
+                  ? tr().theMoon
+                  : String((sel.data as any)?.row?.[1] || sel.id);
       place(`sel-${sel.id}`, '.sel', sel.world(), () => [h('span.lt', {}, title)]);
     } else if (sel?.kind === 'satellite') {
       const { meta } = sel.data as SatState;
       if (!/ISS \(ZARYA\)|CSS \(TIANHE\)/.test(meta.name)) place(`sel-${sel.id}`, '.sel', sel.world(), () => [h('span.lt', {}, titleCase(meta.name))]);
     }
     // Moon label when far away
-    if (this.rig.view.kind === 'globe') place('moon', '', this.moonPos.clone().add(new Vector3(0, Moon.RADIUS * 1.6, 0)), () => [h('span.lt', {}, 'Moon')]);
+    if (this.rig.view.kind === 'globe') place('moon', '', this.moonPos.clone().add(new Vector3(0, Moon.RADIUS * 1.6, 0)), () => [h('span.lt', {}, tr().moonShort)]);
     // Constellation names
     if (this.constellationsOn) {
       const m = this.sky.group.matrixWorld;
@@ -965,8 +1027,9 @@ export class App {
     this.clockT.textContent = utcClock(ctx.now);
     this.clockD.textContent = utcDate(ctx.now);
     const live = clock.live;
+    const t = tr();
     this.liveDot.className = `live-dot${live ? '' : ' off'}`;
-    this.liveDot.textContent = live ? 'Live' : clock.rate === 0 ? 'Paused' : clock.rate !== 1 ? `${clock.rate}×` : clock.offset() > 0 ? 'Ahead' : 'Replay';
+    this.liveDot.textContent = live ? t.statusLive : clock.rate === 0 ? t.statusPaused : clock.rate !== 1 ? `${clock.rate}×` : clock.offset() > 0 ? t.statusAhead : t.statusReplay;
   };
 }
 

@@ -58,8 +58,17 @@ export class Feed<T> {
     this.inflight = true;
     this.status.loading = true;
     statusBus.emit();
+    let offline = false;
     try {
-      const r = await fetch(`/api/${this.name}`);
+      let r: Response;
+      try {
+        r = await fetch(`/api/${this.name}`);
+      } catch {
+        // The request never got an HTTP answer: the local data server is not running.
+        offline = true;
+        throw new Error(SERVER_OFFLINE);
+      }
+      server.setReachable(true);
       if (!r.ok) {
         const body = await r.json().catch(() => ({}));
         throw new Error(body.error ?? `${r.status} ${r.statusText}`);
@@ -75,13 +84,15 @@ export class Feed<T> {
     } catch (e: any) {
       this.status.ok = this.data !== null;
       this.status.error = String(e?.message ?? e);
-      console.warn(`[feed] ${this.name}: ${this.status.error}`);
+      if (offline) server.setReachable(false);
+      else console.warn(`[feed] ${this.name}: ${this.status.error}`);
     } finally {
       this.status.loading = false;
       this.inflight = false;
       statusBus.emit();
       // Back off on failure (the gateway also rate-limits retries upstream).
-      const wait = this.status.error && !this.data ? Math.min(this.intervalMs, 60_000) : this.intervalMs;
+      // While the server is down, retry every 10 s so everything recovers as soon as it is back.
+      const wait = offline ? 10_000 : this.status.error && !this.data ? Math.min(this.intervalMs, 60_000) : this.intervalMs;
       clearTimeout(this.timer);
       if (this.enabled) this.timer = window.setTimeout(() => this.refresh(), wait);
     }
@@ -99,6 +110,27 @@ class Bus {
   }
 }
 export const statusBus = new Bus();
+
+export const SERVER_OFFLINE = 'server offline';
+
+/** Whether the local data server (npm start) answers at all. */
+class ServerState {
+  reachable = true;
+  private l = new Set<(up: boolean) => void>();
+  on(fn: (up: boolean) => void) {
+    this.l.add(fn);
+    return () => this.l.delete(fn);
+  }
+  setReachable(up: boolean) {
+    if (up === this.reachable) return;
+    this.reachable = up;
+    if (!up) console.warn('[feed] data server unreachable; retrying every 10 s');
+    for (const f of this.l) f(up);
+    // Server is back: refresh every feed that failed while it was gone.
+    if (up) for (const f of Object.values(feeds)) if (f.status.error === SERVER_OFFLINE) void f.refresh();
+  }
+}
+export const server = new ServerState();
 
 // ---- Typed payloads -----------------------------------------------------
 export interface Quake {

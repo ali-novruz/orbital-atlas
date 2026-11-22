@@ -1,4 +1,6 @@
 /** Small canvas charts for the space-weather panel. Crisp at any DPR, drawn from real series only. */
+import { tr } from './i18n';
+
 function setup(canvas: HTMLCanvasElement) {
   const dpr = Math.min(devicePixelRatio, 2);
   const w = canvas.clientWidth || 320;
@@ -48,10 +50,11 @@ export function drawXray(canvas: HTMLCanvasElement, rows: { t: string; flux: num
     else ctx.lineTo(x, yy);
   });
   ctx.stroke();
+  const s = tr();
   ctx.fillStyle = 'rgba(107,122,144,0.9)';
-  ctx.fillText('24 h ago', 16, h - 1);
+  ctx.fillText(s.chart24hAgo, 16, h - 1);
   ctx.textAlign = 'right';
-  ctx.fillText('now', w - 2, h - 1);
+  ctx.fillText(s.chartNow, w - 2, h - 1);
 }
 
 /** Kp bars (3-hourly), coloured by NOAA G-scale thresholds. */
@@ -77,11 +80,12 @@ export function drawKp(canvas: HTMLCanvasElement, rows: { time_tag: string; Kp: 
     ctx.globalAlpha = i === n - 1 ? 1 : 0.75;
     ctx.fillRect(16 + i * bw + 0.5, h - 12 - bh, Math.max(1, bw - 1.5), bh);
   });
+  const s = tr();
   ctx.globalAlpha = 1;
   ctx.fillStyle = 'rgba(107,122,144,0.9)';
-  ctx.fillText('7 days', 16, h - 1);
+  ctx.fillText(s.chart7Days, 16, h - 1);
   ctx.textAlign = 'right';
-  ctx.fillText('now', w - 2, h - 1);
+  ctx.fillText(s.chartNow, w - 2, h - 1);
 }
 
 /** Generic sparkline with an optional zero line (for Bz). */
@@ -121,8 +125,9 @@ export function drawSpark(
   ctx.beginPath();
   pts.forEach((p, i) => (i ? ctx.lineTo(X(parseT(p.t)), Y(p.v)) : ctx.moveTo(X(parseT(p.t)), Y(p.v))));
   ctx.stroke();
+  const s = tr();
   ctx.fillStyle = 'rgba(107,122,144,0.9)';
-  ctx.fillText('6 h ago', 2, h - 1);
+  ctx.fillText(s.chart6hAgo, 2, h - 1);
   ctx.textAlign = 'right';
-  ctx.fillText('now', w - 2, h - 1);
+  ctx.fillText(s.chartNow, w - 2, h - 1);
 }

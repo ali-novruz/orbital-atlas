@@ -9,6 +9,7 @@
  */
 import * as A from 'astronomy-engine';
 import { Matrix4, Vector3 } from 'three';
+import { tr, type MoonPhaseKey } from '../ui/i18n';
 
 export const EARTH_RADIUS_KM = 6371.0;
 export const KM = 1 / EARTH_RADIUS_KM; // scene units per km
@@ -108,13 +109,17 @@ export function subSolarPoint(date: Date) {
   return localToLatLon(new Vector3(lx, s.y, lz));
 }
 
-export function moonPhaseName(phaseAngleDeg: number, waxing: boolean) {
+export function moonPhaseKey(phaseAngleDeg: number, waxing: boolean): MoonPhaseKey {
   const f = (1 + Math.cos(phaseAngleDeg * DEG)) / 2;
-  if (f < 0.03) return 'New moon';
-  if (f > 0.97) return 'Full moon';
-  if (Math.abs(f - 0.5) < 0.06) return waxing ? 'First quarter' : 'Last quarter';
-  if (f < 0.5) return waxing ? 'Waxing crescent' : 'Waning crescent';
-  return waxing ? 'Waxing gibbous' : 'Waning gibbous';
+  if (f < 0.03) return 'new';
+  if (f > 0.97) return 'full';
+  if (Math.abs(f - 0.5) < 0.06) return waxing ? 'firstQuarter' : 'lastQuarter';
+  if (f < 0.5) return waxing ? 'waxingCrescent' : 'waningCrescent';
+  return waxing ? 'waxingGibbous' : 'waningGibbous';
+}
+
+export function moonPhaseName(phaseAngleDeg: number, waxing: boolean) {
+  return tr().moonPhases[moonPhaseKey(phaseAngleDeg, waxing)];
 }
 
 export function moonWaxing(date: Date) {

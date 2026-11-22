@@ -11,6 +11,10 @@ npm install
 npm start          # builds, then serves on http://localhost:5173
 ```
 
+On Windows you can also double-click **`start.cmd`**: it installs, builds, opens the browser and keeps the
+server running in its window. The live data comes through this local server, so keep it running; if it
+stops, the page shows a banner and reloads every feed by itself once the server is back.
+
 Development with hot reload: `npm run dev` (same port; the live-data gateway runs inside Vite).
 
 Node 20+ is required. The first start downloads the satellite catalogue from CelesTrak and caches it in

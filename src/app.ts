@@ -1064,7 +1064,7 @@ export class App {
       if (!/ISS \(ZARYA\)|CSS \(TIANHE\)/.test(meta.name)) place(`sel-${sel.id}`, '.sel', sel.world(), () => [h('span.lt', {}, titleCase(meta.name))]);
     }
     // Sky-watch pin
-    if (this.watch.place) place('obs', '.obs', this.placePick().world(), () => [h('span.lt', {}, this.watch.label())]);
+    if (this.watch.place) place(`obs-${this.watch.label()}`, '.obs', this.placePick().world(), () => [h('span.lt', {}, this.watch.label())]);
     // Moon label when far away
     if (this.rig.view.kind === 'globe') place('moon', '', this.moonPos.clone().add(new Vector3(0, Moon.RADIUS * 1.6, 0)), () => [h('span.lt', {}, tr().moonShort)]);
     // Constellation names
@@ -1224,6 +1224,7 @@ export class App {
     const az = azDeg ?? (next ? next.max.az : w.place.lat >= 0 ? 180 : 0);
     const el = elDeg ?? (next ? Math.min(Math.max(next.max.el * 0.7, 22), 55) : 35);
     this.rig.flyTo({ kind: 'ground', pos, east: sc.basis.east, north: sc.basis.north, up: sc.basis.up, az: az * DEG, el: el * DEG, fov: 78, dist: pos.length() }, duration);
+    if (this.selection?.kind !== 'place') this.select(this.placePick(), false);
     this.setSkyMode(true);
   }
 
@@ -1356,7 +1357,7 @@ export class App {
     // Pass arcs: where each appears, peaks and vanishes
     for (const a of sc.arcs) {
       const name = s.satShort[a.pass.satId] ?? a.pass.name;
-      const tm = (ms: number) => this.watch.localTime(ms);
+      const tm = (ms: number) => this.watch.localTime(ms, 'hm');
       const col = PASS_COLORS[a.pass.satId] ?? '#fff';
       const key = `${a.pass.satId}-${a.pass.start.t}`;
       place(`pa-${key}`, '.passlbl', sc.domePointWorld(a.start, em), () => [h('span.lt', { style: `color:${col}` }, `${name} ${tm(a.pass.start.t)}`)]);
@@ -1377,7 +1378,7 @@ export class App {
     const alt = w.sunAlt(now);
     const view = this.rig.view;
     const title = s.skyOver(w.label());
-    const line = `${w.localTime(now, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })} · ${trs().placeSun} ${alt.toFixed(0)}° · ${s.dark[darkness(alt)]}${view.kind === 'ground' ? ` · ${compassPoint(view.az / DEG, true)} · ${s.skyFov(this.R.camera.fov.toFixed(0))}` : ''}`;
+    const line = `${w.localTime(now, 'hms')} · ${trs().placeSun} ${alt.toFixed(0)}° · ${s.dark[darkness(alt)]}${view.kind === 'ground' ? ` · ${compassPoint(view.az / DEG, true)} · ${s.skyFov(this.R.camera.fov.toFixed(0))}` : ''}`;
     if (!this.skyHud.firstChild) {
       const back = h('button.btn', { onclick: () => this.exitSky() }, svgIcon(ICONS.back), h('span.bt'));
       this.skyHud.append(h('div.ht', {}, h('b'), h('span.hl.num'), h('span.hh')), back);
@@ -1392,7 +1393,7 @@ export class App {
       return;
     }
     const nm = s.satShort[p.satId] ?? p.name;
-    const when = p.start.t <= now ? s.passNow : s.passIn(dur(p.start.t - now));
+    const when = p.start.t <= now ? s.passNow : p.start.t - now < 60_000 ? s.passIn(s.seconds(Math.ceil((p.start.t - now) / 1000))) : s.passIn(dur(p.start.t - now));
     this.skyNext.replaceChildren(
       h('i', { style: `background:${PASS_COLORS[p.satId]}` }),
       h('span', {}, h('b', {}, `${s.nextVisible}: ${nm}`), h('span.num', {}, ` ${when} · ${compassPoint(p.start.az)} → ${compassPoint(p.end.az)} · ↑${Math.round(p.max.el)}°`)),

@@ -203,11 +203,13 @@ function buildPass(
   }
   const maxT = (a + b) / 2;
   const sMax = at(maxT)!;
+  // Which condition fails just outside the visible window decides why it starts/ends there.
   const reason = (ms: number): Pass['startReason'] => {
-    const s = at(ms)!;
-    if (s.el < MIN_EL_DEG + 0.5) return 'horizon';
-    if (s.sunAlt > SUN_MAX_ALT_DEG - 0.5) return 'twilight';
-    return 'shadow';
+    const s = at(ms);
+    if (!s || s.el < MIN_EL_DEG) return 'horizon';
+    if (!s.sunlit) return 'shadow';
+    if (s.sunAlt > SUN_MAX_ALT_DEG) return 'twilight';
+    return 'horizon';
   };
   return {
     satId: sat.id,
@@ -217,8 +219,8 @@ function buildPass(
     start: point(startT, sStart),
     max: point(maxT, sMax),
     end: point(endT, sEnd),
-    startReason: reason(startT),
-    endReason: reason(endT),
+    startReason: reason(startT - 2000),
+    endReason: reason(endT + 2000),
     track,
   };
 }

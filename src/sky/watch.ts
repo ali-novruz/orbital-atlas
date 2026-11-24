@@ -161,19 +161,58 @@ export class SkyWatch {
     return { alt: hz.altitude, az: hz.azimuth };
   }
 
-  /** Local wall-clock formatter for this place (IANA zone when known, else the forecast's UTC offset). */
-  localTime(ms: number, opts: Intl.DateTimeFormatOptions = { hour: '2-digit', minute: '2-digit', hour12: false }) {
-    const loc = getLang() === 'az' ? 'az' : 'en-GB';
+  /** Wall-clock fields at this place: IANA zone when known, else the forecast's UTC offset, else UTC. */
+  private wall(ms: number) {
     const tz = this.place?.timezone;
-    if (tz) {
-      try {
-        return new Intl.DateTimeFormat(loc, { ...opts, timeZone: tz }).format(ms);
-      } catch {
-        /* unknown zone name: fall through to the numeric offset */
-      }
+    let zone = 'UTC';
+    let shift = 0;
+    let utc = false;
+    if (tz) zone = tz;
+    else if (this.wx) shift = this.wx.utcOffsetSec * 1000;
+    else utc = true;
+    let parts: Intl.DateTimeFormatPart[];
+    try {
+      parts = new Intl.DateTimeFormat('en-US', {
+        timeZone: zone,
+        hourCycle: 'h23',
+        weekday: 'short',
+        year: 'numeric',
+        month: 'numeric',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+      }).formatToParts(ms + shift);
+    } catch {
+      parts = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', hourCycle: 'h23', weekday: 'short', year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(ms);
+      utc = true;
     }
-    if (this.wx) return `${new Intl.DateTimeFormat(loc, { ...opts, timeZone: 'UTC' }).format(ms + this.wx.utcOffsetSec * 1000)}`;
-    return `${new Intl.DateTimeFormat(loc, { ...opts, timeZone: 'UTC' }).format(ms)} UTC`;
+    const get = (t: string) => parts.find((p) => p.type === t)?.value ?? '';
+    return {
+      wd: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(get('weekday')),
+      d: Number(get('day')),
+      m: Number(get('month')) - 1,
+      hh: get('hour').padStart(2, '0'),
+      mm: get('minute').padStart(2, '0'),
+      ss: get('second').padStart(2, '0'),
+      utc,
+    };
+  }
+
+  /** Local time at this place in the active language. `style`: 'hm' | 'hms' | 'day' | 'dayhms'. */
+  localTime(ms: number, style: 'hm' | 'hms' | 'day' | 'dayhms' = 'hm') {
+    const w = this.wall(ms);
+    const az = getLang() === 'az';
+    const WD = az ? ['B.', 'B.e.', 'Ç.a.', 'Ç.', 'C.a.', 'C.', 'Ş.'] : ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const MO = az
+      ? ['yan', 'fev', 'mar', 'apr', 'may', 'iyn', 'iyl', 'avq', 'sen', 'okt', 'noy', 'dek']
+      : ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const hm = `${w.hh}:${w.mm}`;
+    const sfx = w.utc ? ' UTC' : '';
+    if (style === 'hm') return hm + sfx;
+    if (style === 'hms') return `${hm}:${w.ss}${sfx}`;
+    if (style === 'day') return `${WD[w.wd]} ${w.d} ${MO[w.m]}`;
+    return `${WD[w.wd]} ${hm}:${w.ss}${sfx}`;
   }
 
   /** Short label for the place. */

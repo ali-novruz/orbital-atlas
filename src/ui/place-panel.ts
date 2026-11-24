@@ -43,7 +43,7 @@ export function placeDossier(w: SkyWatch, hooks: PlaceHooks, live: (fn: () => vo
   add(s.placeCoords, latLon(place.lat, place.lon));
   live(() => {
     const now = hooks.now();
-    t.textContent = w.localTime(now, { weekday: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+    t.textContent = w.localTime(now, 'dayhms');
     const alt = w.sunAlt(now);
     sun.textContent = s.sunAlt(alt.toFixed(1), s.dark[darkness(alt)]);
     const m = w.moonAltAz(now);
@@ -79,12 +79,12 @@ function passRow(w: SkyWatch, p: Pass, hooks: PlaceHooks, live: (fn: () => void)
   const when = h('span.num.pass-when');
   live(() => {
     const now = hooks.now();
-    when.textContent = p.start.t <= now ? s.passNow : s.passIn(dur(p.start.t - now));
+    when.textContent = p.start.t <= now ? s.passNow : p.start.t - now < 60_000 ? s.passIn(s.seconds(Math.ceil((p.start.t - now) / 1000))) : s.passIn(dur(p.start.t - now));
   });
   const mins = ((p.end.t - p.start.t) / 60000).toFixed(1);
   const clouds = w.cloudAt(p.max.t);
-  const day = w.localTime(p.start.t, { weekday: 'short', day: 'numeric', month: 'short' });
-  const tm = (ms: number) => w.localTime(ms, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  const day = w.localTime(p.start.t, 'day');
+  const tm = (ms: number) => w.localTime(ms, 'hms');
   const focused = w.focus === p;
   const row = h(
     `div.pass${focused ? '.focused' : ''}`,

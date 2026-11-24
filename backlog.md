@@ -9,7 +9,10 @@
 - Gateway: TTL + atomic disk cache, negative cache/back-off, CelesTrak 403 handling, payload trimming.
 - Reviews by Antigravity applied: shader (pole NaN, tangent frame, planet shadow), gateway (path traversal, cache corruption, null payloads), satellites/rig (stale worker epochs, NaN guards, Newton step clamp).
 
+- Sky watch: observer points (search / double-click / geolocation), visible ISS·Tiangong·Hubble passes (SGP4, shadow cone, twilight; verified vs Skyfield), 3D pass arcs, ground sky view with horizon ring, planets, daylight scattering, cloud forecast, EN/AZ.
+
 ## Remaining / ideas
+- Sky watch: brightness (magnitude) estimates for passes are not shown — no reliable key-less source for standard magnitudes.
 - Infrared cloud map cannot tell cold land from cloud; over land poleward of ~35° clouds are drawn faint. A visible-band daily mosaic (GIBS VIIRS) could replace it on the day side.
 - Aircraft: OpenSky anonymous quota is 400 credits/day (~100 global calls). The 15-min TTL keeps a day's session inside it.
 - Bundle is a single 720 kB chunk; three.js could be split.

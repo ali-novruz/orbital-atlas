@@ -42,6 +42,28 @@ Node 20+ is required. The first start downloads the satellite catalogue from Cel
 
 The **Data sources** button (top bar) shows every feed with its last fetch time and any error.
 
+## Look up from the ground (sky watch)
+
+Pick a place: search a city (Open-Meteo geocoding), **double-click anywhere on the globe**, or use
+*Use my location* in the Now tab. The place gets:
+
+- **Visible passes of the ISS, Tiangong and Hubble for the next 72 h** — only real naked-eye passes:
+  satellite ≥ 10° up, in sunlight (Earth's shadow cone), and the observer's Sun ≤ −6° (dark sky).
+  Computed in the browser's worker with SGP4 on the current CelesTrak elements; each pass lists where it
+  appears, peaks and disappears (and why: horizon, Earth's shadow or dawn), local times, and the hourly
+  cloud-cover forecast (Open-Meteo) for that moment.
+- Each pass drawn in 3D along the satellite's real path, plus the ring inside which the ISS is ≥ 10° up.
+- **Look up from here**: the camera lands on the spot and raises its head. You see the real sky above that
+  place right now — stars, constellation figures, the Moon, the planets (astronomy-engine), daylight/twilight
+  scattering, the live satellites crossing — with a compass horizon ring, 30°/60° altitude circles and each
+  pass arc labelled with local times. Drag to look around, scroll to zoom, **Esc** to fly back.
+- **Watch this pass** jumps time to just before the pass and runs it at 10× in the sky view.
+
+Deep link: `?obs=40.38,49.89&sky` (optionally `&az=…&el=…`, `&t=<ISO time>`).
+
+Accuracy check: `scripts/passes_cli.ts` vs `scripts/verify_passes.py` (Skyfield + JPL DE421) on the same TLEs
+agree to 1–3 s and ≤ 0.5° (Baku, Istanbul, Reykjavik, Quito, 72 h).
+
 ## Controls
 
 | Key / action | Does |
@@ -55,7 +77,8 @@ The **Data sources** button (top bar) shows every feed with its last fetch time 
 | `L` | Back to live time |
 | `M` | Generative sound on/off |
 | `H` | Hide the interface |
-| `Esc` | Clear selection / leave ride-along |
+| `Esc` | Leave the ground sky view / clear selection / leave ride-along |
+| Double-click globe | Make that spot your sky-watch point |
 | Timeline | Drag to replay the last 7 days; quakes reappear in order |
 
 Satellite dossier → **Ride along** follows the satellite in space.

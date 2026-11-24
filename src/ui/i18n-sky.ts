@@ -60,6 +60,7 @@ export interface SkyStrings {
   nextVisible: string;
   noneSoon: string;
   zenith: string;
+  seconds: (n: number) => string;
 }
 
 const EN: SkyStrings = {
@@ -126,6 +127,7 @@ const EN: SkyStrings = {
   nextVisible: 'Next visible pass',
   noneSoon: 'No visible passes in the next 72 h',
   zenith: 'zenith',
+  seconds: (n) => `${n} s`,
 };
 
 const AZ: SkyStrings = {
@@ -192,6 +194,7 @@ const AZ: SkyStrings = {
   nextVisible: 'Növbəti görünən keçid',
   noneSoon: 'Növbəti 72 saatda görünən keçid yoxdur',
   zenith: 'zenit',
+  seconds: (n) => `${n} san`,
 };
 
 export function trs(): SkyStrings {

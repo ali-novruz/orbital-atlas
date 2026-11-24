@@ -17,6 +17,7 @@ import {
   ShaderMaterial,
   Uniform,
   Vector3,
+  Vector4,
 } from 'three';
 import { KM, latLonToLocal } from '../astro/astro';
 import { toScreen, type FrameCtx, type Layer, type Pick } from './types';
@@ -50,9 +51,12 @@ const VERT = /* glsl */ `
   uniform float uHover;
   uniform float uMu;
   uniform vec3 uSunDir;
+  uniform vec4 uHideIdx;
+  uniform vec4 uHideFade;
   varying vec3 vColor;
   varying float vSel;
   varying float vOn;
+  varying float vFade;
   void main() {
     vec3 p = position;
     float r = length(p);
@@ -60,15 +64,22 @@ const VERT = /* glsl */ `
     p += aVel * uDt + 0.5 * a * uDt * uDt;
     float id = float(gl_VertexID);
     vSel = abs(id - uSel) < 0.5 ? 1.0 : (abs(id - uHover) < 0.5 ? 0.6 : 0.0);
+    // Smoothly fade out point sprite when replaced by a close-up 3D NASA spacecraft model.
+    float hide = 0.0;
+    if (abs(id - uHideIdx.x) < 0.5) hide = uHideFade.x;
+    else if (abs(id - uHideIdx.y) < 0.5) hide = uHideFade.y;
+    else if (abs(id - uHideIdx.z) < 0.5) hide = uHideFade.z;
+    else if (abs(id - uHideIdx.w) < 0.5) hide = uHideFade.w;
+    vFade = 1.0 - hide;
     // In Earth's shadow (cylinder model) a satellite is unlit: draw it dim.
     float ps = dot(p, uSunDir);
     float eclipsed = (ps < 0.0 && length(p - ps * uSunDir) < 1.0) ? 1.0 : 0.0;
     vColor = aColor * mix(1.0, 0.28, eclipsed);
-    vOn = aOn * step(0.5, r);
+    vOn = aOn * step(0.5, r) * step(0.01, vFade);
     vec4 mv = modelViewMatrix * vec4(p, 1.0);
     float dist = -mv.z;
     float px = aSize * uPixelRatio * clamp(3.2 / dist, 0.55, 1.5);
-    gl_PointSize = vOn < 0.5 ? 0.0 : px * (1.0 + vSel * 2.2);
+    gl_PointSize = vOn < 0.5 ? 0.0 : px * (1.0 + vSel * 2.2) * mix(0.35, 1.0, vFade);
     gl_Position = projectionMatrix * mv;
   }
 `;
@@ -77,6 +88,7 @@ const FRAG = /* glsl */ `
   varying vec3 vColor;
   varying float vSel;
   varying float vOn;
+  varying float vFade;
   void main() {
     if (vOn < 0.5) discard;
     vec2 q = gl_PointCoord * 2.0 - 1.0;
@@ -85,7 +97,7 @@ const FRAG = /* glsl */ `
     float core = exp(-r2 * 9.0);
     float halo = exp(-r2 * 2.5) * 0.25;
     float ring = vSel * smoothstep(0.12, 0.0, abs(sqrt(r2) - 0.8)) * 1.5;
-    vec3 c = (vColor * (core * 1.6 + halo)) * uGain + vec3(1.0) * ring;
+    vec3 c = ((vColor * (core * 1.6 + halo)) * uGain + vec3(1.0) * ring) * vFade;
     gl_FragColor = vec4(c, 1.0);
   }
 `;
@@ -139,6 +151,8 @@ export class SatelliteLayer implements Layer {
         uMu: new Uniform(MU_SCENE),
         uSunDir: new Uniform(new Vector3(1, 0, 0)),
         uGain: new Uniform(1),
+        uHideIdx: new Uniform(new Vector4(-1, -1, -1, -1)),
+        uHideFade: new Uniform(new Vector4(0, 0, 0, 0)),
       },
     });
   }
@@ -271,6 +285,51 @@ export class SatelliteLayer implements Layer {
     return Math.hypot(this.vel[k], this.vel[k + 1], this.vel[k + 2]) / KM; // km/s
   }
 
+  /** Extrapolated world velocity vector of satellite i (scene units / s). */
+  velWorldOf(i: number, out = new Vector3()) {
+    const dt = (this.nowFn() - this.stateTime) / 1000;
+    const k = i * 3;
+    const px = this.pos[k];
+    const py = this.pos[k + 1];
+    const pz = this.pos[k + 2];
+    const r = Math.hypot(px, py, pz);
+    if (r < 0.5) return out.set(this.vel[k], this.vel[k + 1], this.vel[k + 2]);
+    const f = (-MU_SCENE / (r * r * r)) * dt;
+    return out.set(this.vel[k] + px * f, this.vel[k + 1] + py * f, this.vel[k + 2] + pz * f);
+  }
+
+  isGroupVisible(i: number) {
+    const m = this.metas[i];
+    return !!m && !!this.groupVisible[groupOf[m.cat]];
+  }
+
+  /** Smoothly hide up to 4 point sprites currently rendered as 3D spacecraft models. */
+  setModelHides(indices: number[], fades: number[]) {
+    const idx = this.mat.uniforms.uHideIdx.value as Vector4;
+    const fd = this.mat.uniforms.uHideFade.value as Vector4;
+    idx.set(indices[0] ?? -1, indices[1] ?? -1, indices[2] ?? -1, indices[3] ?? -1);
+    fd.set(fades[0] ?? 0, fades[1] ?? 0, fades[2] ?? 0, fades[3] ?? 0);
+  }
+
+  /** Find the single closest visible satellite within maxDist (Earth radii) of camPos. */
+  nearestWithin(camPos: Vector3, maxDist: number) {
+    if (!this.visible || !this.ready) return -1;
+    let bestI = -1;
+    let bestD2 = maxDist * maxDist;
+    const w = this.tmp;
+    for (let i = 0; i < this.metas.length; i++) {
+      if (!this.groupVisible[groupOf[this.metas[i].cat]]) continue;
+      this.worldOf(i, w);
+      if (w.lengthSq() < 0.25) continue;
+      const d2 = w.distanceToSquared(camPos);
+      if (d2 < bestD2) {
+        bestD2 = d2;
+        bestI = i;
+      }
+    }
+    return bestI;
+  }
+
   indexOf(id: number) {
     return this.metas.findIndex((m) => m.id === id);
   }
@@ -279,11 +338,13 @@ export class SatelliteLayer implements Layer {
     const s = q.trim().toUpperCase();
     if (!s) return [];
     const scored: { meta: SatMeta; index: number; score: number }[] = [];
+    const wantsHubble = 'HUBBLE SPACE TELESCOPE'.includes(s) && s.length >= 3;
     for (let i = 0; i < this.metas.length; i++) {
       const m = this.metas[i];
       const n = m.name.toUpperCase();
       let score = -1;
       if (String(m.id) === s) score = 0;
+      else if (m.id === 20580 && wantsHubble) score = 0.2;
       else if (n === s || n.startsWith(`${s} (`)) score = 1;
       else if (n.startsWith(s)) score = 2;
       else if (n.split(/[^A-Z0-9]+/).some((w) => w.startsWith(s))) score = 3;

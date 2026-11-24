@@ -3,7 +3,7 @@
  * its dossier with live-updating values. Every number here comes from a feed or from physics.
  */
 import { Vector3 } from 'three';
-import { localToLatLon, moonPhaseName, moonWaxing, moonState, siderealAngle } from '../astro/astro';
+import { EARTH_RADIUS_KM, localToLatLon, moonPhaseName, moonWaxing, moonState, siderealAngle } from '../astro/astro';
 import { clock } from '../core/clock';
 import { SERVER_OFFLINE, feeds, type Article, type Astronaut, type EonetEvent, type FeedName, type Launch, type Neo, type Quake } from '../data/feeds';
 import { EVENT_STYLE } from '../layers/events';
@@ -28,6 +28,7 @@ export interface PanelHooks {
   selectSatelliteById(id: number): boolean;
   aurora(): { north: number; south: number; observed: string | null };
   sunDir(): Vector3;
+  jwstPos(): Vector3;
   /** Sky-watch point dossier (built by the app, which owns the observer state). */
   placeDossier(live: (fn: () => void) => void): HTMLElement;
   /** Small "watch the sky" block at the top of the Now tab. */
@@ -378,6 +379,7 @@ export class Panel {
     else if (p.kind === 'launch') root.append(this.padDossier(p.data as PadGroup));
     else if (p.kind === 'aircraft') root.append(this.aircraftDossier(p));
     else if (p.kind === 'moon') root.append(this.moonDossier(p));
+    else if (p.kind === 'jwst') root.append(this.jwstDossier(p));
     else if (p.kind === 'place') root.append(this.hooks.placeDossier((fn) => this.live.push(fn)));
     return root;
   }
@@ -486,7 +488,11 @@ export class Panel {
     const s = tr();
     const wrap = h('div');
     const l = pad.launches[0];
-    wrap.append(h('p.title', {}, l.location), h('p.kicker', {}, l.pad));
+    wrap.append(
+      h('p.title', {}, l.location),
+      h('p.kicker', {}, l.pad),
+      h('div.actions', { style: 'margin:8px 0 12px' }, h('button.btn.primary', { onclick: () => this.hooks.flyToLatLon(pad.lat, pad.lon, 1.036) }, s.padCloseUp)),
+    );
     for (const x of pad.launches) {
       const t = Date.parse(x.net);
       const sec = h('section');
@@ -549,6 +555,27 @@ export class Panel {
       lit.textContent = `${nf1.format(m.fraction * 100)}%`;
     });
     wrap.append(dl);
+    return wrap;
+  }
+
+  private jwstDossier(_p: Pick) {
+    const s = tr();
+    const wrap = h('div');
+    wrap.append(h('p.title', {}, s.jwstTitle), h('p.kicker', {}, s.jwstKicker));
+    const dist = h('span');
+    const dl = h('dl.dl.num');
+    dl.append(
+      h('dt', {}, s.jwstDistance),
+      h('dd', {}, dist),
+      h('dt', {}, s.jwstOrbit),
+      h('dd', {}, s.jwstOrbitVal),
+      h('dt', {}, s.jwstSunshield),
+      h('dd', {}, s.jwstSunshieldVal),
+    );
+    this.live.push(() => {
+      dist.textContent = `${nf0.format(this.hooks.jwstPos().length() * EARTH_RADIUS_KM)} km`;
+    });
+    wrap.append(dl, h('p.muted', { style: 'font-size:11.5px;margin-top:12px' }, s.jwstFootnote));
     return wrap;
   }
 }

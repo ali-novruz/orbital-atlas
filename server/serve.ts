@@ -17,6 +17,11 @@ const TYPES: Record<string, string> = {
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
   '.ico': 'image/x-icon',
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
+  '.wasm': 'application/wasm',
+  '.webp': 'image/webp',
+  '.ktx2': 'image/ktx2',
 };
 
 createServer(async (req, res) => {

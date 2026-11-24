@@ -1,8 +1,8 @@
 /**
  * ORBITAL ATLAS application: wires renderer, sky, Earth, live layers, camera, UI and sound.
  */
-import { LineBasicMaterial, Matrix4, Texture, TextureLoader, Timer, Vector3 } from 'three';
-import { DEG, localToLatLon, moonState, precessionMatrix, siderealAngle, subSolarPoint, sunVector } from './astro/astro';
+import { LineBasicMaterial, Matrix4, Quaternion, Texture, TextureLoader, Timer, Vector3 } from 'three';
+import { DEG, EARTH_RADIUS_KM, localToLatLon, moonState, precessionMatrix, siderealAngle, subSolarPoint, sunVector } from './astro/astro';
 import { sound } from './audio/sound';
 import { clock } from './core/clock';
 import { Renderer } from './core/renderer';
@@ -21,6 +21,7 @@ import type { FrameCtx, Layer, Pick } from './layers/types';
 import { toScreen } from './layers/types';
 import { Moon, Sun } from './space/bodies';
 import { Sky, type Constellation, type StarCatalog } from './space/sky';
+import { jwstPosition, MODEL_SPECS, modelForSatellite, NORAD_HUBBLE, SpacecraftManager } from './space/spacecraft';
 import { h, ICONS, svgIcon } from './ui/dom';
 import { ago, dur, nf0, utcClock, utcDate } from './ui/format';
 import { eventCategoryLabel, feedInfo, getLang, onLangChange, satGroupLabel, setLang, tr, type Lang } from './ui/i18n';
@@ -52,6 +53,7 @@ export class App {
   sky!: Sky;
   sun!: Sun;
   moon!: Moon;
+  spacecraft!: SpacecraftManager;
   quakes = new QuakeLayer();
   events = new EventLayer();
   aurora = new AuroraLayer();
@@ -152,9 +154,10 @@ export class App {
     this.sky = new Sky(skyTex, stars, consts, this.R.renderer.getPixelRatio());
     this.sun = new Sun();
     this.moon = new Moon(moonTex);
+    this.spacecraft = new SpacecraftManager(this.R.renderer);
     this.earth.group.add(this.quakes.group, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group);
     this.sats.earthGroup = this.earth.group;
-    this.R.scene.add(this.sky.group, this.sun.mesh, this.earth.group, this.atmosphere.mesh, this.moon.group, this.sats.group);
+    this.R.scene.add(this.sky.group, this.sun.mesh, this.earth.group, this.atmosphere.mesh, this.moon.group, this.sats.group, this.spacecraft.group);
     this.layers = [this.quakes, this.events, this.aurora, this.launches, this.aircraft, this.sats];
     this.watch = new SkyWatch(this.sats, () => clock.now());
     this.watch.onChange = () => this.onWatchChange();
@@ -192,6 +195,11 @@ export class App {
     } else document.body.classList.remove('hide-ui');
     setTimeout(() => this.bootEl.remove(), 1600);
     (window as any).__atlas = this;
+    // Deep link: ?jwst opens the James Webb Space Telescope at Sun-Earth L2.
+    if (params.has('jwst')) {
+      jwstPosition(clock.now(), sunVector(clock.date(), this.sunDir).dir, this.spacecraft.jwstPos);
+      this.select(this.jwstPick());
+    }
     // Deep link: ?obs=lat,lon[&sky] opens a sky-watch point (and optionally the ground view).
     const obs = params.get('obs');
     if (obs) {
@@ -264,6 +272,15 @@ export class App {
     this.sats.onReady = () => {
       this.refreshRail();
       this.watch.tick();
+      const satParam = new URLSearchParams(location.search).get('sat');
+      if (satParam) {
+        const idx = this.sats.indexOf(Number(satParam));
+        if (idx >= 0) {
+          const p = this.satPick(idx);
+          this.select(p, false);
+          if (new URLSearchParams(location.search).has('ride')) this.toggleFollow(p);
+        }
+      }
     };
     clock.on(() => this.sats.invalidate());
     feeds.aircraft.on((d) => {
@@ -480,6 +497,7 @@ export class App {
       },
       aurora: () => ({ north: this.aurora.maxNorth, south: this.aurora.maxSouth, observed: this.aurora.data?.observed ?? null }),
       sunDir: () => this.sunDir,
+      jwstPos: () => this.spacecraft.jwstPos,
       placeDossier: (live) =>
         placeDossier(
           this.watch,
@@ -736,7 +754,20 @@ export class App {
     if (!s) return [];
     const out: { label: string; kind: string; go: () => void }[] = [];
     if ('moon'.startsWith(s) || 'ay'.startsWith(s)) out.push({ label: t.theMoon, kind: t.searchKindBody, go: () => this.select(this.moonPick()) });
-    for (const r of this.sats.findByName(s, 6)) out.push({ label: r.meta.name, kind: t.searchKindSatellite(r.meta.id), go: () => this.select(this.satPick(r.index)) });
+    if (
+      'jwst'.startsWith(s) ||
+      'james webb'.includes(s) ||
+      'webb'.startsWith(s) ||
+      'ceyms uebb'.includes(s) ||
+      'uebb'.startsWith(s) ||
+      s === 'l2'
+    ) {
+      out.push({ label: t.jwstTitle, kind: t.searchKindObservatory, go: () => this.select(this.jwstPick()) });
+    }
+    for (const r of this.sats.findByName(s, 6)) {
+      const lbl = r.meta.id === NORAD_HUBBLE ? 'Hubble Space Telescope (HST)' : r.meta.name;
+      out.push({ label: lbl, kind: t.searchKindSatellite(r.meta.id), go: () => this.select(this.satPick(r.index)) });
+    }
     const words = (txt: string) => txt.toLowerCase().split(/[^a-z0-9]+/);
     const hit = (txt: string) => words(txt).some((w) => w.startsWith(s)) || (s.includes(' ') && txt.toLowerCase().includes(s));
     const quakes = this.quakes.quakes.filter((qk) => qk.place && hit(qk.place)).sort((a, b) => b.mag - a.mag);
@@ -773,6 +804,10 @@ export class App {
     return { kind: 'moon', id: 'moon', data: null, world: () => this.moonPos.clone() };
   }
 
+  private jwstPick(): Pick {
+    return { kind: 'jwst', id: 'jwst', data: null, world: () => this.spacecraft.jwstPos.clone() };
+  }
+
   selectQuake(q: Quake) {
     this.select({ kind: 'quake', id: q.id, data: q, world: () => latLonWorld(q.lat, q.lon, relief.markerR(q.lat, q.lon, 1.0072), this.ctx.earthMatrix) });
   }
@@ -807,10 +842,28 @@ export class App {
       else this.rig.flyTo({ kind: 'globe', ...this.latLonOfWorld(w), dist: Math.max(1.6, 1 + alt * 6) });
     } else if (p.kind === 'moon') {
       this.rig.flyTo({ kind: 'target', get: () => this.moonPos, az: 0.4, el: -1.2, dist: 1.25, minDist: 0.4, maxDist: 20 }, 4.5);
+    } else if (p.kind === 'jwst') {
+      // Frame JWST from a dramatic 3/4 angle showing both the sunlit Kapton sunshield and the golden hexagonal mirror.
+      const spec = MODEL_SPECS.jwst;
+      const az = this.sunlitAzimuth(this.spacecraft.jwstPos) + 1.22;
+      this.rig.flyTo(
+        { kind: 'target', get: () => this.spacecraft.jwstPos, az, el: 0.16, dist: spec.rideDist, minDist: spec.minDist, maxDist: 4, label: 'jwst' },
+        3.6,
+      );
     } else {
       const ll = this.latLonOfWorld(p.world());
-      this.rig.flyTo({ kind: 'globe', lat: ll.lat, lon: ll.lon, dist: p.kind === 'aircraft' ? 1.25 : p.kind === 'launch' ? 1.45 : 1.75 });
+      this.rig.flyTo({ kind: 'globe', lat: ll.lat, lon: ll.lon, dist: p.kind === 'aircraft' ? 1.25 : p.kind === 'launch' ? 1.24 : 1.75 });
     }
+  }
+
+  /** Compute a camera azimuth in the target's radial frame that lands on the sunlit 3/4 side. */
+  private sunlitAzimuth(targetPos: Vector3) {
+    const radial = targetPos.clone().normalize();
+    if (radial.lengthSq() < 1e-6) return 0.78;
+    const invQ = new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), radial).invert();
+    const sunLocal = this.sunDir.clone().applyQuaternion(invQ);
+    const sunAz = Math.atan2(-sunLocal.z, sunLocal.x);
+    return sunAz + 0.62; // ~35 deg off-Sun for crisp 3/4 key-light modeling and shadowed relief
   }
 
   toggleFollow(p: Pick) {
@@ -822,10 +875,12 @@ export class App {
     }
     this.following = p;
     const w = p.world();
-    const alt = w.length() - 1;
+    const alt = Math.max(0.05, w.length() - 1);
+    const spec = p.kind === 'satellite' ? MODEL_SPECS[modelForSatellite((p.data as SatState).meta)] : MODEL_SPECS.jwst;
+    const az = this.sunlitAzimuth(w);
     this.rig.flyTo(
-      { kind: 'target', get: () => p.world(), az: Math.PI * 0.85, el: 0.42, dist: Math.max(0.045, alt * 0.55), minDist: 0.01, maxDist: 6, label: p.id },
-      3.2,
+      { kind: 'target', get: () => p.world(), az, el: 0.26, dist: spec.rideDist, minDist: spec.minDist, maxDist: Math.max(6, alt * 1.5), label: p.id },
+      3.0,
     );
   }
 
@@ -1006,6 +1061,14 @@ export class App {
       const rPx = (Moon.RADIUS / this.moonPos.distanceTo(this.R.camera.position)) * (innerHeight / 2) / Math.tan((this.R.camera.fov * DEG) / 2);
       if (d < Math.max(rPx, 8) && (!best || d - rPx < best.px)) best = { pick: this.moonPick(), px: d - rPx };
     }
+    // JWST at Sun-Earth L2
+    if (!this.skyMode && this.spacecraft) {
+      const js = toScreen(this.spacecraft.jwstPos, this.ctx);
+      if (js) {
+        const d = Math.hypot(js.x - x, js.y - y) - 6;
+        if (d < maxPx && (!best || d < best.px)) best = { pick: this.jwstPick(), px: d };
+      }
+    }
     // Sky-watch pin
     if (this.watch.place && !this.skyMode) {
       const ps = toScreen(this.placePick().world(), this.ctx);
@@ -1047,6 +1110,9 @@ export class App {
       const m = moonState(clock.date());
       return [h('div.tt', {}, s.theMoon), h('div.dim.num', {}, s.moonAway(nf0.format(m.distanceKm)))];
     }
+    if (p.kind === 'jwst') {
+      return [h('div.tt', {}, s.jwstTitle), h('div.dim.num', {}, `${s.jwstOrbitVal} · ${nf0.format(this.spacecraft.jwstPos.length() * EARTH_RADIUS_KM)} km`)];
+    }
     return [];
   }
 
@@ -1072,17 +1138,26 @@ export class App {
       used.add(key);
     };
     if (this.skyMode) return this.updateSkyLabels(used, place);
-    // Crewed stations
+    // Crewed stations (hide label when riding right alongside the 3D station)
+    const camPos = this.R.camera.position;
     if (this.sats.visible && this.sats.ready && this.sats.groupVisible[0]) {
       this.sats.metas.forEach((m, i) => {
         if (m.cat !== 'station' || !/ISS \(ZARYA\)|CSS \(TIANHE\)/.test(m.name)) return;
+        const w = this.sats.worldOf(i);
+        if (this.rig.view.kind === 'target' && camPos.distanceTo(w) < 0.14) return;
         const short = m.name.startsWith('ISS') ? 'ISS' : 'Tiangong';
-        place(`st-${m.id}`, '', this.sats.worldOf(i), () => [h('span.lt', {}, short)]);
+        place(`st-${m.id}`, '', w, () => [h('span.lt', {}, short)]);
       });
     }
     // Selection
     const sel = this.selection;
-    if (sel && sel.kind !== 'satellite' && sel.kind !== 'place' && !(sel.kind === 'moon' && this.rig.view.kind === 'target')) {
+    if (
+      sel &&
+      sel.kind !== 'satellite' &&
+      sel.kind !== 'place' &&
+      !(sel.kind === 'moon' && this.rig.view.kind === 'target') &&
+      !(sel.kind === 'jwst' && this.rig.view.kind === 'target')
+    ) {
       const title =
         sel.kind === 'quake'
           ? `M${(sel.data as Quake).mag.toFixed(1)}`
@@ -1090,18 +1165,28 @@ export class App {
             ? (sel.data as EonetEvent).title
             : sel.kind === 'launch'
               ? (sel.data as PadGroup).launches[0].location
-                : sel.kind === 'moon'
-                  ? tr().theMoon
+              : sel.kind === 'moon'
+                ? tr().theMoon
+                : sel.kind === 'jwst'
+                  ? tr().jwstShort
                   : String((sel.data as any)?.row?.[1] || sel.id);
-      place(`sel-${sel.id}`, '.sel', sel.world(), () => [h('span.lt', {}, title)]);
+      if (!(sel.kind === 'launch' && camPos.distanceTo(sel.world()) < 0.14)) {
+        place(`sel-${sel.id}`, '.sel', sel.world(), () => [h('span.lt', {}, title)]);
+      }
     } else if (sel?.kind === 'satellite') {
       const { meta } = sel.data as SatState;
-      if (!/ISS \(ZARYA\)|CSS \(TIANHE\)/.test(meta.name)) place(`sel-${sel.id}`, '.sel', sel.world(), () => [h('span.lt', {}, titleCase(meta.name))]);
+      const w = sel.world();
+      if (!/ISS \(ZARYA\)|CSS \(TIANHE\)/.test(meta.name) && !(this.rig.view.kind === 'target' && camPos.distanceTo(w) < 0.12)) {
+        place(`sel-${sel.id}`, '.sel', w, () => [h('span.lt', {}, titleCase(meta.name))]);
+      }
     }
     // Sky-watch pin
     if (this.watch.place) place(`obs-${this.watch.label()}`, '.obs', this.placePick().world(), () => [h('span.lt', {}, this.watch.label())]);
-    // Moon label when far away
-    if (this.rig.view.kind === 'globe') place('moon', '', this.moonPos.clone().add(new Vector3(0, Moon.RADIUS * 1.6, 0)), () => [h('span.lt', {}, tr().moonShort)]);
+    // Moon & JWST labels when far away
+    if (this.rig.view.kind === 'globe') {
+      place('moon', '', this.moonPos.clone().add(new Vector3(0, Moon.RADIUS * 1.6, 0)), () => [h('span.lt', {}, tr().moonShort)]);
+      if (this.spacecraft) place('jwst', '', this.spacecraft.jwstPos, () => [h('span.lt', {}, tr().jwstShort)]);
+    }
     // Constellation names
     if (this.constellationsOn) {
       const m = this.sky.group.matrixWorld;
@@ -1444,10 +1529,11 @@ export class App {
     const alt = cam.position.length() - 1;
     relief.setCameraAltitude(alt);
     this.earth.update(this.sunDir, this.ctx.t, cam.position);
-    // Near plane follows the height above the ground so low passes over the mountains keep depth precision.
+    // Near plane follows the height above ground AND any close-up 3D spacecraft so nothing clips while keeping depth precision.
     const nadir = this.tmpNadir.copy(cam.position).applyAxisAngle(new Vector3(0, 1, 0), -this.rig.earthAngle).normalize();
     const above = Math.max(alt - relief.groundAtLocal(nadir), 0);
-    const near = Math.min(0.002, Math.max(2e-5, above * 0.3));
+    const craftNear = this.spacecraft && this.spacecraft.closestCraftDist < Infinity ? Math.max(4e-4, this.spacecraft.closestCraftDist * 0.12) : 0.002;
+    const near = Math.min(0.002, craftNear, Math.max(2e-5, above * 0.3));
     if (Math.abs(near - cam.near) > cam.near * 0.02) {
       cam.near = near;
       cam.updateProjectionMatrix();
@@ -1496,6 +1582,7 @@ export class App {
     this.rig.earthAngle = theta;
     sunVector(ctx.date, this.sunDir);
     moonState(ctx.date, this.moonPos);
+    jwstPosition(ctx.now, this.sunDir, this.spacecraft.jwstPos);
     precessionMatrix(ctx.date, this.sky.group.matrix);
     this.sky.group.position.copy(this.R.camera.position);
     this.sky.group.matrix.setPosition(this.R.camera.position);
@@ -1506,6 +1593,17 @@ export class App {
     this.sky.update(ctx.t);
     for (const l of this.layers) l.update(ctx);
     this.rig.update(dt);
+    this.spacecraft.update({
+      ctx,
+      sats: this.sats,
+      selectedSatIndex: this.selection?.kind === 'satellite' ? (this.selection.data as SatState).index : -1,
+      followedSatIndex: this.following?.kind === 'satellite' ? (this.following.data as SatState).index : -1,
+      pads: this.launches.pads,
+      launchesVisible: this.launches.visible,
+      selectedPadKey: this.selection?.kind === 'launch' ? this.selection.id : null,
+      jwstSelected: this.selection?.kind === 'jwst',
+      skyMode: this.skyMode,
+    });
     this.updateSkyScene(ctx.t);
     this.updateRelief(dt);
     this.updateLowSky();

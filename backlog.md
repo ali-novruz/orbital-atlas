@@ -13,6 +13,8 @@
 
 - Terrain: real 3D relief from NOAA ETOPO 2022 (vertex displacement on a camera-centred grid, 1' patches over the big ranges), DEM normals, sun self-shadowing, alpenglow, peaks silhouetted against the atmosphere, 1×–12× exaggeration slider (EN/AZ), markers / tracks / clouds lifted over the mountains, low-altitude sky.
 
+- 3D spacecraft & rockets: official public-domain NASA 3D Resources GLBs (ISS IGOAL, Hubble, JWST at Sun–Earth L2, Landsat 8, TDRS-D, Saturn V on launch pads), optimized (Draco/Meshopt/WebP/KTX2) and lazy-loaded on demand with distance LOD, point-to-model crossfade, physical sun lighting, Earthshine bounce, true Earth eclipse shadows (umbra + sunset penumbra), orbital attitude, and EN/AZ UI.
+
 ## Remaining / ideas
 - Terrain: 1' detail only over Himalaya-Tibet, Caucasus, Alps, Andes; elsewhere 3' (~5.5 km). Rockies, East Africa, etc. could get patches too (each adds a few MB).
 - Terrain: MSAA isn't used (a multisampled composer target rendered black); distant ridge silhouettes can shimmer slightly in motion.

@@ -42,6 +42,7 @@ const VERT = /* glsl */ `
 const FRAG = /* glsl */ `
   uniform float uTime;
   uniform float uElapsedH;
+  uniform float uGlow;
   varying vec2 vUv;
   varying float vHours;
   varying float vSel;
@@ -61,7 +62,7 @@ const FRAG = /* glsl */ `
     vec3 col = vec3(1.0, 0.78, 0.35);
     float a = glyph * (0.7 + 0.6 * soon) + pulse + sel;
     if (a < 0.003) discard;
-    gl_FragColor = vec4(col * a, 1.0);
+    gl_FragColor = vec4(col * a * uGlow, 1.0);
   }
 `;
 
@@ -89,7 +90,7 @@ export class LaunchLayer implements Layer {
       transparent: true,
       depthWrite: false,
       blending: AdditiveBlending,
-      uniforms: { ...relief.uniforms, uTime: new Uniform(0), uScale: new Uniform(1), uSel: new Uniform(-1), uElapsedH: new Uniform(0) },
+      uniforms: { ...relief.uniforms, uTime: new Uniform(0), uScale: new Uniform(1), uSel: new Uniform(-1), uElapsedH: new Uniform(0), uGlow: new Uniform(1) },
     });
   }
 
@@ -141,7 +142,10 @@ export class LaunchLayer implements Layer {
     this.mat.uniforms.uTime.value = ctx.t;
     this.mat.uniforms.uElapsedH.value = (ctx.now - this.loadedAt) / 3600_000;
     const dist = ctx.camera.position.length();
-    this.mat.uniforms.uScale.value = Math.min(Math.max(dist / 3.2, 0.5), 2.2);
+    this.mat.uniforms.uScale.value = Math.min(Math.max(dist / 3.2, 0.25), 2.2);
+    // Soften the additive pad beacon when zoomed right into the 3D rocket on the pad.
+    const alt = dist - 1;
+    this.mat.uniforms.uGlow.value = Math.min(1, Math.max(0.28, (alt - 0.03) / 0.18));
   }
 
   pick(x: number, y: number, ctx: FrameCtx, maxPx: number) {

@@ -15,6 +15,7 @@ import {
   AlwaysStencilFunc,
   BufferAttribute,
   BufferGeometry,
+  ClampToEdgeWrapping,
   DataTexture,
   type IUniform,
   DoubleSide,
@@ -22,6 +23,7 @@ import {
   LinearFilter,
   LinearMipmapLinearFilter,
   Mesh,
+  RepeatWrapping,
   ReplaceStencilOp,
   ShaderMaterial,
   SphereGeometry,
@@ -38,20 +40,37 @@ import { LIFT_MAX_M, RELIEF_GLSL, relief, type HeightPatches } from './relief';
 /** Cloud deck radius (the IR cloud map has no heights; ~41 km keeps it clear of everything at 1×). */
 export const CLOUD_R = 1.0065;
 
-// Live cloud map is infrared-derived: cold land reads as "cloud" just like real cloud tops. Over land poleward
-// of ~35° and over high plateaus (Tibet, Altiplano: cold because they are 4-5 km up) the deck is drawn as a
-// faint veil instead of an opaque sheet. elevM: ground elevation in metres (ETOPO, pre-blurred by mip level).
+// Day side: real NASA GIBS VIIRS Cloud Optical Thickness (R = physical cloud opacity, G = polar sunlit validity).
+// Night side (and winter polar night): 3-hourly geostationary IR composite, attenuated over cold high-latitude land
+// (>30°), high plateaus (Tibet, Altiplano), and the unobservable geostationary polar mirror zone (>58°).
+// Both sources blend smoothly across the solar terminator via mu = dot(N, L).
 const CLOUD_ALPHA = /* glsl */ `
   #ifndef CLOUD_SAMPLE
   #define CLOUD_SAMPLE(t, uv) texture2D(t, uv)
   #endif
-  float cloudCover(sampler2D map, sampler2D landSoft, vec2 uv, float elevM) {
-    float c = CLOUD_SAMPLE(map, uv).r;
-    float a = pow(smoothstep(0.42, 0.88, c), 1.25);
+  float cloudCover(
+    sampler2D irMap,
+    sampler2D dayCloudMap,
+    sampler2D landSoft,
+    vec2 uv,
+    float elevM,
+    float mu,
+    float hasDay
+  ) {
+    float c = CLOUD_SAMPLE(irMap, uv).r;
+    float aIr = pow(smoothstep(0.42, 0.88, c), 1.25);
     float land = CLOUD_SAMPLE(landSoft, uv).r; // pre-blurred: no coastline-shaped cloud edges
     float lat = abs(uv.y - 0.5) * 180.0;
     float cold = max(smoothstep(28.0, 48.0, lat) * land, smoothstep(2500.0, 4200.0, elevM));
-    return a * mix(1.0, 0.2, cold);
+    // Geostationary IR stops near ~60°; the upstream composite mirrors polar bands as bright white.
+    float polarMirror = smoothstep(50.0, 60.0, lat);
+    float ir = aIr * mix(1.0, 0.20, cold) * mix(1.0, 0.08, polarMirror);
+    if (hasDay < 0.001) return ir;
+    vec2 dv = CLOUD_SAMPLE(dayCloudMap, uv).rg;
+    float vis = pow(smoothstep(0.03, 0.96, dv.r), 0.90);
+    // Smooth transition across twilight so night-side IR meets crisp VIIRS day clouds without a seam.
+    float dayW = smoothstep(-0.10, 0.08, mu) * dv.g * hasDay;
+    return mix(ir, vis, dayW);
   }
 `;
 
@@ -168,10 +187,12 @@ const SURFACE_FRAG = /* glsl */ `
   uniform sampler2D lightsMap;
   uniform sampler2D oceanMap;
   uniform sampler2D cloudMap;
+  uniform sampler2D cloudDayMap;
   uniform sampler2D landSoft;
   uniform sampler2D heightMap;
   uniform vec2 heightSize;
   uniform float hasClouds;     // 0..1 (fades out when the camera drops below the cloud deck)
+  uniform float hasDayClouds;  // 0..1 (1 once NASA GIBS VIIRS daily cloud mosaic is loaded)
   uniform vec3 sunDir;
   uniform vec3 earthAxis;      // world-space north pole direction
   uniform vec3 sunBody;        // Sun direction in the Earth body frame
@@ -187,9 +208,9 @@ const SURFACE_FRAG = /* glsl */ `
   vec2 gy;
   #define CLOUD_SAMPLE(t, uv) textureGrad(t, uv, gx, gy)
   ${CLOUD_ALPHA}
-  float cloudAlpha(vec2 uv) {
+  float cloudAlpha(vec2 uv, float mu) {
     // Coarse mip: plateau-scale elevation, no ridge-shaped holes in the deck.
-    return cloudCover(cloudMap, landSoft, uv, textureLod(heightMap, uv, 4.0).r) * hasClouds;
+    return cloudCover(cloudMap, cloudDayMap, landSoft, uv, textureLod(heightMap, uv, 4.0).r, mu, hasDayClouds) * hasClouds;
   }
 
 
@@ -343,11 +364,11 @@ const SURFACE_FRAG = /* glsl */ `
     vec3 sunTint = mix(vec3(1.0, 0.36, 0.12), vec3(1.0, 0.97, 0.92), smoothstep(0.0, 0.22, sunElev));
 
     // Clouds and their shadows
-    float cloud = cloudAlpha(vUv);
+    float cloud = cloudAlpha(vUv, muGeo);
     vec2 sunTan = vec2(dot(L, T), dot(L, B));
     // Horizontal shift = cloud height * tan(zenith) toward the sun (cloud deck ~ 0.0065 R).
     vec2 shadowUv = vUv + vec2(sunTan.x / cosLat / 6.2832, sunTan.y / 3.1416) * (0.0065 / max(muGeo, 0.15));
-    float shadow = 1.0 - 0.55 * cloudAlpha(shadowUv) * smoothstep(0.0, 0.25, muGeo);
+    float shadow = 1.0 - 0.55 * cloudAlpha(shadowUv, muGeo) * smoothstep(0.0, 0.25, muGeo);
 
     // Day albedo (sRGB texture -> linear by the sampler), slight saturation lift for the oceans' depth.
     vec3 albedo = textureGrad(dayMap, vUv, gx, gy).rgb;
@@ -422,8 +443,10 @@ const CLOUD_VERT = /* glsl */ `
 const CLOUD_FRAG = /* glsl */ `
   ${CLOUD_ALPHA}
   uniform sampler2D cloudMap;
+  uniform sampler2D cloudDayMap;
   uniform sampler2D landSoft;
   uniform sampler2D heightMap;
+  uniform float hasDayClouds;
   uniform vec3 sunDir;
   uniform float opacity;
   varying vec2 vUv;
@@ -433,13 +456,13 @@ const CLOUD_FRAG = /* glsl */ `
     vec3 N = normalize(vWorldNormal);
     vec3 L = normalize(sunDir);
     vec3 V = normalize(cameraPosition - vWorldPos);
-    float a = cloudCover(cloudMap, landSoft, vUv, textureLod(heightMap, vUv, 4.0).r);
     float mu = dot(N, L);
+    float a = cloudCover(cloudMap, cloudDayMap, landSoft, vUv, textureLod(heightMap, vUv, 4.0).r, mu, hasDayClouds);
     vec3 sunTint = mix(vec3(1.0, 0.5, 0.26), vec3(1.0, 0.98, 0.95), smoothstep(-0.02, 0.2, mu));
     float lit = smoothstep(-0.06, 0.3, mu);
     // Thick clouds are brighter on top; silver lining at grazing view toward the sun.
     float forward = pow(max(dot(-V, L), 0.0), 8.0) * (1.0 - a) * 0.8;
-    vec3 col = sunTint * lit * (0.92 + forward) * mix(0.72, 1.0, a);
+    vec3 col = sunTint * lit * (0.94 + forward) * mix(0.76, 1.02, a);
     col += vec3(0.006, 0.008, 0.014); // moonlight / airglow
     float edge = pow(1.0 - max(dot(N, V), 0.0), 3.0);
     gl_FragColor = vec4(col, a * opacity * (1.0 - edge * 0.6));
@@ -524,6 +547,7 @@ export class Earth {
         lightsMap: new Uniform(tex.lights),
         oceanMap: new Uniform(tex.ocean),
         cloudMap: new Uniform<Texture | null>(null),
+        cloudDayMap: new Uniform<Texture | null>(null),
         landSoft: new Uniform(tex.landSoft),
         heightMap: new Uniform(tex.height),
         heightSize: new Uniform(new Vector2(tex.height.image.width, tex.height.image.height)),
@@ -532,6 +556,7 @@ export class Earth {
         pRect: new Uniform(tex.patches.rects),
         pGeo: new Uniform(tex.patches.geos),
         hasClouds: new Uniform(0),
+        hasDayClouds: new Uniform(0),
         sunDir: new Uniform(new Vector3(1, 0, 0)),
         sunBody: new Uniform(new Vector3(1, 0, 0)),
         earthAxis: new Uniform(new Vector3(0, 1, 0)),
@@ -561,7 +586,9 @@ export class Earth {
         cloudBase: new Uniform(CLOUD_R),
         heightMap: new Uniform(tex.height),
         cloudMap: new Uniform<Texture | null>(null),
+        cloudDayMap: new Uniform<Texture | null>(null),
         landSoft: new Uniform(tex.landSoft),
+        hasDayClouds: new Uniform(0),
         sunDir: new Uniform(new Vector3(1, 0, 0)),
         opacity: new Uniform(0.95),
       },
@@ -578,13 +605,36 @@ export class Earth {
   setClouds(tex: Texture, renderer: WebGLRenderer) {
     tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
     tex.minFilter = LinearMipmapLinearFilter;
+    tex.wrapS = RepeatWrapping;
+    tex.wrapT = ClampToEdgeWrapping;
+    const prev = this.material.uniforms.cloudMap.value as Texture | null;
     this.material.uniforms.cloudMap.value = tex;
     this.cloudMaterial.uniforms.cloudMap.value = tex;
+    if (prev && prev !== tex) prev.dispose();
     this.setCloudsVisible(true);
   }
 
+  setDayClouds(tex: Texture, renderer: WebGLRenderer) {
+    tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    tex.minFilter = LinearMipmapLinearFilter;
+    tex.wrapS = RepeatWrapping;
+    tex.wrapT = ClampToEdgeWrapping;
+    const prev = this.material.uniforms.cloudDayMap.value as Texture | null;
+    this.material.uniforms.cloudDayMap.value = tex;
+    this.cloudMaterial.uniforms.cloudDayMap.value = tex;
+    this.material.uniforms.hasDayClouds.value = 1;
+    this.cloudMaterial.uniforms.hasDayClouds.value = 1;
+    if (prev && prev !== tex) prev.dispose();
+    if (this.cloudsOn || this.cloudMaterial.uniforms.cloudMap.value === null) {
+      this.setCloudsVisible(true);
+    }
+  }
+
   setCloudsVisible(on: boolean) {
-    this.cloudsOn = on && this.cloudMaterial.uniforms.cloudMap.value !== null;
+    const hasAny =
+      this.cloudMaterial.uniforms.cloudMap.value !== null ||
+      this.cloudMaterial.uniforms.cloudDayMap.value !== null;
+    this.cloudsOn = on && hasAny;
     this.applyClouds();
   }
 

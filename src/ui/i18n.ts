@@ -114,6 +114,8 @@ export interface Translations {
   showGroups: string;
   hideGroups: string;
   layerQuakes: string;
+  layerTectonics: string;
+  tectonicTypes: Record<string, string>;
   layerEvents: string;
   layerAurora: string;
   layerLaunches: string;
@@ -360,6 +362,12 @@ const EN: Translations = {
   showGroups: 'Show groups',
   hideGroups: 'Hide groups',
   layerQuakes: 'Earthquakes, 7 days',
+  layerTectonics: 'Tectonic plates',
+  tectonicTypes: {
+    convergent: 'Subduction / convergent',
+    divergent: 'Spreading ridge / rift',
+    transform: 'Transform fault',
+  },
   layerEvents: 'Fires, storms, volcanoes',
   layerAurora: 'Aurora forecast',
   layerLaunches: 'Launch sites',
@@ -420,7 +428,7 @@ const EN: Translations = {
   sourceError: 'error',
   sourceStale: (age) => `stale · ${age}`,
   sourcesAttribution:
-    'Imagery: NASA Blue Marble NG and Black Marble (GIBS), NASA SVS Deep Star Maps 2020, NASA LRO Moon. 3D spacecraft models: NASA 3D Resources. Terrain and sea-floor relief: NOAA NCEI ETOPO 2022 (1 arc-min, shown with adjustable vertical exaggeration). Stars: HYG database. Live clouds: clouds.matteason.co.uk, an infrared composite of geostationary satellites refreshed every 3 h; because cold land looks like cloud in infrared, clouds over land poleward of ~35° are drawn faint, as are clouds over high plateaus such as Tibet.',
+    'Imagery: NASA Blue Marble NG and Black Marble (GIBS), NASA SVS Deep Star Maps 2020, NASA LRO Moon. 3D spacecraft models: NASA 3D Resources. Terrain and sea-floor relief: NOAA NCEI ETOPO 2022 (1 arc-min, shown with adjustable vertical exaggeration). Tectonic plate boundaries: PB2002 (Peter Bird, 2003). Stars: HYG database. Live clouds: NASA GIBS VIIRS (NOAA-20) daily visible-band Cloud Optical Thickness on the day side, blended smoothly across the terminator with clouds.matteason.co.uk (3 h geostationary infrared composite) on the night side.',
 
   panelAria: 'Briefing and details',
   briefingAria: 'Briefing',
@@ -663,6 +671,12 @@ const AZ: Translations = {
   showGroups: 'Qrupları göstər',
   hideGroups: 'Qrupları gizlət',
   layerQuakes: 'Zəlzələlər, 7 gün',
+  layerTectonics: 'Tektonik lövhələr',
+  tectonicTypes: {
+    convergent: 'Subduksiya / toqquşma',
+    divergent: 'Ayrılma / rift',
+    transform: 'Transform qırılma',
+  },
   layerEvents: 'Yanğınlar, qasırğalar, vulkanlar',
   layerAurora: 'Qütb parıltısı proqnozu',
   layerLaunches: 'Buraxılış meydançaları',
@@ -723,7 +737,7 @@ const AZ: Translations = {
   sourceError: 'xəta',
   sourceStale: (age) => `köhnəlmiş · ${age}`,
   sourcesAttribution:
-    'Təsvirlər: NASA Blue Marble NG və Black Marble (GIBS), NASA SVS Deep Star Maps 2020, NASA LRO Ay. 3D kosmik aparat modelləri: NASA 3D Resources. Quru və okean dibi relyefi: NOAA NCEI ETOPO 2022 (1 qövs dəqiqəsi, tənzimlənən şaquli şişirtmə ilə). Ulduzlar: HYG bazası. Canlı buludlar: clouds.matteason.co.uk — geostasionar peyklərin hər 3 saatdan bir yenilənən infraqırmızı kompoziti; soyuq quru səthi infraqırmızıda bulud kimi göründüyündən ~35° enliyindən qütblərə doğru quru üzərindəki və Tibet kimi yüksək yaylalar üzərindəki buludlar solğun göstərilir.',
+    'Təsvirlər: NASA Blue Marble NG və Black Marble (GIBS), NASA SVS Deep Star Maps 2020, NASA LRO Ay. 3D kosmik aparat modelləri: NASA 3D Resources. Quru və okean dibi relyefi: NOAA NCEI ETOPO 2022 (1 qövs dəqiqəsi, tənzimlənən şaquli şişirtmə ilə). Tektonik lövhə sərhədləri: PB2002 (Peter Bird, 2003). Ulduzlar: HYG bazası. Canlı buludlar: gündüz tərəfində NASA GIBS VIIRS (NOAA-20) günlük görünən diapazonlu bulud optik qalınlığı, gecə tərəfində isə terminator boyunca hamar qarışdırılan clouds.matteason.co.uk (3 saatlıq geostasionar infraqırmızı kompozit).',
 
   panelAria: 'İcmal və təfərrüatlar',
   briefingAria: 'İcmal',

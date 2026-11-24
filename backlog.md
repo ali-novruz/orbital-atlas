@@ -16,11 +16,14 @@
 
 - 3D spacecraft & rockets: 26 real-world spacecraft & launcher models — 18 optimized GLBs (NASA 3D Resources ISS IGOAL, Hubble, JWST at L2, GOES, Chandra, Fermi, SDO, Aqua, Aura, Landsat 8, Sentinel-6, Suomi NPP, GPM, ICESat-2, TDRS-D, CubeSat, Saturn V + MIT T-shaped Tiangong) plus 8 engineering-accurate PBR models matched to live orbits & launches (SpaceX Starlink flat-panel shark-fin, OneWeb/Kuiper broadband, GPS/Galileo/GLONASS/BeiDou GNSS, Falcon 9 Block 5, Soyuz 2.1b, Long March, Ariane 6/Vega-C, Electron) — lazy-loaded on demand with distance LOD, sun/earthshine/eclipse lighting, realistic attitude, and EN/AZ UI.
 
+- Clouds (day/night hybrid): NASA GIBS VIIRS (NOAA-20) daily visible-band Cloud Optical Thickness (`/api/clouds-day`, decoded from NASA's official 252-entry ice/liquid COT palette via Beer–Lambert opacity with smooth polar sunlit validity) blended seamlessly across the terminator with the 3-hourly geostationary IR composite on the night side; northern hemisphere landmasses (>35°) and high plateaus (Tibet) stay crisp and un-muddied while real cyclones and fronts stand out clearly.
+
+- Tectonic plates: real PB2002 plate boundaries (Peter Bird, 2003; 52 plates, 1,579 classified polylines — subduction/convergent, spreading ridge/rift, transform fault) rendered in a single draw call as luminous tangent-plane ribbons conforming to the 3D ETOPO 2022 relief (1×–12×), harmonizing visually with live USGS earthquakes, with sub-type toggles, `?plates` deep link, sky-mode handling, and EN/AZ UI.
+
 ## Remaining / ideas
 - Terrain: 1' detail only over Himalaya-Tibet, Caucasus, Alps, Andes; elsewhere 3' (~5.5 km). Rockies, East Africa, etc. could get patches too (each adds a few MB).
 - Terrain: MSAA isn't used (a multisampled composer target rendered black); distant ridge silhouettes can shimmer slightly in motion.
 - Sky watch: brightness (magnitude) estimates for passes are not shown — no reliable key-less source for standard magnitudes.
-- Infrared cloud map cannot tell cold land from cloud; over land poleward of ~35° clouds are drawn faint. A visible-band daily mosaic (GIBS VIIRS) could replace it on the day side.
 - Aircraft: OpenSky anonymous quota is 400 credits/day (~100 global calls). The 15-min TTL keeps a day's session inside it.
 - Bundle is a single 720 kB chunk; three.js could be split.
 

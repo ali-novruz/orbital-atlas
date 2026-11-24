@@ -16,6 +16,7 @@ import { AuroraLayer } from './layers/aurora';
 import { EventLayer } from './layers/events';
 import { LaunchLayer, type PadGroup } from './layers/launches';
 import { QuakeLayer } from './layers/quakes';
+import { TECTONIC_TYPES, TectonicLayer, type TectonicData } from './layers/tectonics';
 import { SAT_GROUPS, SatelliteLayer, type SatState } from './layers/satellites';
 import type { FrameCtx, Layer, Pick } from './layers/types';
 import { toScreen } from './layers/types';
@@ -55,6 +56,7 @@ export class App {
   moon!: Moon;
   spacecraft!: SpacecraftManager;
   quakes = new QuakeLayer();
+  tectonics = new TectonicLayer();
   events = new EventLayer();
   aurora = new AuroraLayer();
   launches = new LaunchLayer();
@@ -124,14 +126,14 @@ export class App {
     const loader = new TextureLoader();
     const res = this.R.maxTexture >= 8192 ? '8k' : '4k';
     let done = 0;
-    const total = 10;
+    const total = 11;
     const step = <T>(p: Promise<T>) =>
       p.then((v) => {
         done++;
         this.bootBar.style.width = `${(done / total) * 60}%`;
         return v;
       });
-    const [day, lights, height, lift, ocean, landSoft, skyTex, moonTex, stars, consts] = await Promise.all([
+    const [day, lights, height, lift, ocean, landSoft, skyTex, moonTex, stars, consts, tectonicsData] = await Promise.all([
       step(loadTex(loader, `/assets/earth_day_${res}.jpg`)),
       step(loadTex(loader, `/assets/earth_lights_${res}.jpg`)),
       // NOAA ETOPO 2022 elevation + bathymetry (7200×3600, or 3600×1800 when 8k textures aren't available)
@@ -143,6 +145,7 @@ export class App {
       step(loadTex(loader, '/assets/moon_4k.jpg')),
       step(loadJson<StarCatalog>('/assets/stars.json')),
       step(loadJson<Constellation[]>('/assets/constellations.json')),
+      step(loadJson<TectonicData>('/assets/tectonics.json')),
     ]);
 
     relief.setLift(lift);
@@ -151,14 +154,16 @@ export class App {
     this.rig.groundAt = (n) => relief.groundAtLocal(n);
     this.atmosphere = new Atmosphere();
     this.earth = new Earth({ day, lights, ocean, landSoft, height, patches }, this.R.renderer, this.atmosphere.scatterUniforms);
+    this.tectonics.setHeightMap(height);
+    this.tectonics.setData(tectonicsData);
     this.sky = new Sky(skyTex, stars, consts, this.R.renderer.getPixelRatio());
     this.sun = new Sun();
     this.moon = new Moon(moonTex);
     this.spacecraft = new SpacecraftManager(this.R.renderer);
-    this.earth.group.add(this.quakes.group, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group);
+    this.earth.group.add(this.quakes.group, this.tectonics.group, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group);
     this.sats.earthGroup = this.earth.group;
     this.R.scene.add(this.sky.group, this.sun.mesh, this.earth.group, this.atmosphere.mesh, this.moon.group, this.sats.group, this.spacecraft.group);
-    this.layers = [this.quakes, this.events, this.aurora, this.launches, this.aircraft, this.sats];
+    this.layers = [this.quakes, this.tectonics, this.events, this.aurora, this.launches, this.aircraft, this.sats];
     this.watch = new SkyWatch(this.sats, () => clock.now());
     this.watch.onChange = () => this.onWatchChange();
     this.earth.group.add(this.watch.scene.globe, this.watch.scene.local);
@@ -172,6 +177,10 @@ export class App {
     this.R.renderer.compile(this.R.scene, this.R.camera);
 
     const params = new URLSearchParams(location.search);
+    if (params.has('plates') || params.has('tectonics')) {
+      this.tectonics.setVisible(true);
+      this.refreshRail();
+    }
     if (params.has('t')) clock.jumpTo(Date.parse(params.get('t')!));
     const ss = subSolarPoint(clock.date());
     // Opening shot: start far out over the day/night line, then descend.
@@ -292,7 +301,7 @@ export class App {
     statusBus.on(() => this.refreshSources());
 
     for (const f of Object.values(feeds)) if (f.name !== 'aircraft') f.start();
-    // Clouds: a live texture, refreshed hourly.
+    // Clouds: live 3-hourly IR composite (night/fallback) + NASA GIBS VIIRS daily visible COT (day side).
     const loadClouds = () =>
       new TextureLoader().load(
         `/api/clouds?ts=${Date.now()}`,
@@ -303,12 +312,30 @@ export class App {
           this.refreshRail();
         },
         undefined,
-        () => console.warn('[clouds] live cloud map unavailable'),
+        () => console.warn('[clouds] live IR cloud map unavailable'),
+      );
+    const loadDayClouds = () =>
+      new TextureLoader().load(
+        `/api/clouds-day?ts=${Date.now()}`,
+        (t) => {
+          const wasOff = this.cloudsUserOff;
+          this.earth.setDayClouds(t, this.R.renderer);
+          if (wasOff || this.skyMode) this.earth.setCloudsVisible(false);
+          this.refreshRail();
+        },
+        undefined,
+        () => console.warn('[clouds] NASA GIBS VIIRS day cloud map unavailable; using IR fallback'),
       );
     loadClouds();
+    loadDayClouds();
     setInterval(loadClouds, 60 * 60_000);
+    setInterval(loadDayClouds, 6 * 60 * 60_000);
     // If the data server was down, pick up clouds again as soon as it answers.
-    server.on((up) => up && !this.earth.cloudMaterial.uniforms.cloudMap.value && loadClouds());
+    server.on((up) => {
+      if (!up) return;
+      if (!this.earth.cloudMaterial.uniforms.cloudMap.value) loadClouds();
+      if (!this.earth.cloudMaterial.uniforms.cloudDayMap.value) loadDayClouds();
+    });
   }
 
   private announceQuakes(list: Quake[]) {
@@ -619,9 +646,38 @@ export class App {
     rows.push(
       layerRow({ label: s.layerQuakes, color: '#ff6a3d', on: this.quakes.visible, meta: qn ? nf0.format(qn) : '…', err: st('quakes'), key: '2', toggle: () => this.quakes.setVisible(!this.quakes.visible) }),
     );
+    rows.push(
+      layerRow({
+        label: s.layerTectonics,
+        color: '#ff7a4d',
+        on: this.tectonics.visible,
+        meta: this.tectonics.plateCount ? String(this.tectonics.plateCount) : 'PB2002',
+        key: '3',
+        toggle: () => this.tectonics.setVisible(!this.tectonics.visible),
+      }),
+    );
+    if (this.tectonics.visible) {
+      const sub = h('div.sub.open');
+      TECTONIC_TYPES.forEach((tt, i) => {
+        const b = h(
+          'button.layer',
+          { 'aria-pressed': String(this.tectonics.typeVisible[i]), style: `--c:${tt.color}` },
+          h('span.sw'),
+          h('span.name', {}, s.tectonicTypes[tt.id] ?? tt.id),
+          h('span.meta'),
+        );
+        b.onclick = () => {
+          this.tectonics.setTypeVisible(i, !this.tectonics.typeVisible[i]);
+          sound.tick();
+          this.refreshRail();
+        };
+        sub.append(b);
+      });
+      rows.push(sub);
+    }
     const en = this.events.events.length;
     rows.push(
-      layerRow({ label: s.layerEvents, color: '#ff8a3d', on: this.events.visible, meta: en ? nf0.format(en) : '…', err: st('events'), key: '3', toggle: () => this.events.setVisible(!this.events.visible) }),
+      layerRow({ label: s.layerEvents, color: '#ff8a3d', on: this.events.visible, meta: en ? nf0.format(en) : '…', err: st('events'), key: '4', toggle: () => this.events.setVisible(!this.events.visible) }),
     );
     rows.push(
       layerRow({
@@ -630,12 +686,12 @@ export class App {
         on: this.aurora.visible,
         meta: this.aurora.data ? s.metaMaxPct(Math.max(this.aurora.maxNorth, this.aurora.maxSouth)) : '…',
         err: st('aurora'),
-        key: '4',
+        key: '5',
         toggle: () => this.aurora.setVisible(!this.aurora.visible),
       }),
     );
     rows.push(
-      layerRow({ label: s.layerLaunches, color: '#f2b45a', on: this.launches.visible, meta: this.launches.pads.length ? String(this.launches.pads.length) : '…', err: st('launches'), key: '5', toggle: () => this.launches.setVisible(!this.launches.visible) }),
+      layerRow({ label: s.layerLaunches, color: '#f2b45a', on: this.launches.visible, meta: this.launches.pads.length ? String(this.launches.pads.length) : '…', err: st('launches'), key: '6', toggle: () => this.launches.setVisible(!this.launches.visible) }),
     );
     rows.push(
       layerRow({
@@ -644,7 +700,7 @@ export class App {
         on: this.aircraft.visible,
         meta: this.aircraft.rows.length ? nf0.format(this.aircraft.rows.length) : feeds.aircraft.status.loading ? s.metaLoading : s.metaOff,
         err: this.aircraft.visible ? st('aircraft') : null,
-        key: '6',
+        key: '7',
         toggle: () => {
           const v = !this.aircraft.visible;
           this.aircraft.setVisible(v);
@@ -658,7 +714,7 @@ export class App {
         color: '#e6eef8',
         on: this.earth.cloudsOn,
         meta: s.metaLive,
-        key: '7',
+        key: '8',
         toggle: () => {
           this.cloudsUserOff = this.earth.cloudsOn;
           this.earth.setCloudsVisible(!this.earth.cloudsOn);
@@ -671,7 +727,7 @@ export class App {
         color: '#7f9ccc',
         on: this.constellationsOn,
         meta: '88',
-        key: '8',
+        key: '9',
         toggle: () => {
           this.constellationsOn = !this.constellationsOn;
           this.sky.constellations.visible = this.constellationsOn;
@@ -1047,7 +1103,7 @@ export class App {
       else if (k === ' ') {
         e.preventDefault();
         clock.setRate(clock.rate === 0 ? 1 : 0);
-      } else if (k >= '1' && k <= '8') {
+      } else if (k >= '1' && k <= '9') {
         const btns = this.rail.querySelectorAll<HTMLButtonElement>(':scope > button.layer');
         btns[Number(k) - 1]?.click();
       } else if (k === 'q') this.rig.rotateBy(-15);
@@ -1379,7 +1435,7 @@ export class App {
     if (on) this.earth.setCloudsVisible(false);
     else {
       this.earth.setCloudsVisible(!this.cloudsUserOff);
-      for (const l of [this.quakes, this.events, this.aurora, this.launches, this.aircraft]) l.setVisible(l.visible);
+      for (const l of [this.quakes, this.tectonics, this.events, this.aurora, this.launches, this.aircraft]) l.setVisible(l.visible);
     }
     this.tooltip.classList.remove('on');
     this.updateSkyHud();
@@ -1411,7 +1467,7 @@ export class App {
     sc.local.visible = onGround;
     sc.globe.visible = !this.skyMode;
     if (this.skyMode) {
-      for (const g of [this.quakes.group, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group]) g.visible = false;
+      for (const g of [this.quakes.group, this.tectonics.group, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group]) g.visible = false;
       this.planets.update(this.ctx.date);
     }
     // Sun in the observer's local (East, Up, South) frame.

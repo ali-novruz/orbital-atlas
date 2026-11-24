@@ -14,6 +14,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handlePlace } from './place';
+import { fetchVisibleDayClouds } from './clouds';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const UA = 'OrbitalAtlas/1.0 (live dashboard; contact via repo)';
@@ -21,12 +22,16 @@ const UA = 'OrbitalAtlas/1.0 (live dashboard; contact via repo)';
 type Kind = 'json' | 'text' | 'binary';
 
 interface Feed {
-  url: string | (() => string);
+  url?: string | (() => string);
   ttl: number; // seconds
   kind: Kind;
   contentType?: string;
   transform?: (body: any) => any;
   timeout?: number;
+  /** Custom async upstream handler (returns raw buffer + content-type). */
+  fetch?: () => Promise<{ body: Buffer; contentType: string }>;
+  /** Optional format version: mismatch against disk cache triggers a clean upstream refresh. */
+  version?: number;
   /** Upstream answered with a non-2xx body that still means "your cached copy is current". */
   notModified?: (status: number, text: string) => boolean;
 }
@@ -35,6 +40,7 @@ interface Entry {
   fetchedAt: number;
   body: Buffer;
   contentType: string;
+  version?: number;
 }
 
 const MIN = 60;
@@ -121,6 +127,13 @@ const FEEDS: Record<string, Feed> = {
     kind: 'binary',
     contentType: 'image/jpeg',
     timeout: 60_000,
+  },
+  'clouds-day': {
+    fetch: fetchVisibleDayClouds,
+    ttl: 6 * HOUR,
+    kind: 'binary',
+    contentType: 'image/jpeg',
+    version: 3,
   },
   aircraft: {
     url: 'https://opensky-network.org/api/states/all',
@@ -313,14 +326,15 @@ const retryAt = new Map<string, number>();
 const ERROR_BACKOFF = 2 * MIN * 1000;
 const TLE_BACKOFF = 20 * MIN * 1000; // CelesTrak asks clients not to retry inside its 2 h window
 
-async function readDisk(name: string): Promise<Entry | null> {
+async function readDisk(name: string, expectedVersion?: number): Promise<Entry | null> {
   const meta = path.join(CACHE_DIR, `${name}.meta.json`);
   if (!existsSync(meta)) return null;
   try {
     const m = JSON.parse(await readFile(meta, 'utf8'));
+    if (expectedVersion !== undefined && m.version !== expectedVersion) return null;
     const body = await readFile(path.join(CACHE_DIR, `${name}.bin`));
     if (typeof m.fetchedAt !== 'number') return null;
-    return { fetchedAt: m.fetchedAt, contentType: m.contentType, body };
+    return { fetchedAt: m.fetchedAt, contentType: m.contentType, body, version: m.version };
   } catch (err) {
     console.warn(`[api] ignoring unreadable cache for ${name}: ${(err as Error).message}`);
     return null;
@@ -334,12 +348,16 @@ async function writeDisk(name: string, e: Entry) {
   const meta = path.join(CACHE_DIR, `${name}.meta.json`);
   await writeFile(`${bin}.tmp`, e.body);
   await rename(`${bin}.tmp`, bin);
-  await writeFile(`${meta}.tmp`, JSON.stringify({ fetchedAt: e.fetchedAt, contentType: e.contentType }));
+  await writeFile(`${meta}.tmp`, JSON.stringify({ fetchedAt: e.fetchedAt, contentType: e.contentType, ...(e.version !== undefined ? { version: e.version } : {}) }));
   await rename(`${meta}.tmp`, meta);
 }
 
 async function fetchUpstream(feed: Feed, previous: Entry | null): Promise<Entry> {
-  const url = typeof feed.url === 'function' ? feed.url() : feed.url;
+  if (feed.fetch) {
+    const { body, contentType } = await feed.fetch();
+    return { fetchedAt: Date.now(), body, contentType, version: feed.version };
+  }
+  const url = typeof feed.url === 'function' ? feed.url() : feed.url!;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), feed.timeout ?? 20_000);
   try {
@@ -378,7 +396,7 @@ async function fetchUpstream(feed: Feed, previous: Entry | null): Promise<Entry>
 
 async function get(name: string): Promise<{ entry: Entry; stale: boolean; error?: string }> {
   const feed = FEEDS[name];
-  let entry = memory.get(name) ?? (await readDisk(name));
+  let entry = memory.get(name) ?? (await readDisk(name, feed.version));
   if (entry) memory.set(name, entry);
   const fresh = entry && Date.now() - entry.fetchedAt < feed.ttl * 1000;
   if (fresh) return { entry: entry!, stale: false };

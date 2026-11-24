@@ -8,7 +8,7 @@
  * Every change of mode is a flight: camera position is slerped around the Earth (with an arc lift) so
  * transitions never cut through the planet.
  */
-import { MathUtils, PerspectiveCamera, Quaternion, Vector3 } from 'three';
+import { MathUtils, Matrix4, PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import { DEG, latLonToLocal } from '../astro/astro';
 
 export type GlobeView = { kind: 'globe'; lat: number; lon: number; dist: number };
@@ -23,13 +23,26 @@ export type TargetView = {
   maxDist: number;
   label?: string;
 };
-export type View = GlobeView | TargetView;
+/** Standing on the ground at an observer, looking at azimuth/elevation (radians). Frame is Earth-local. */
+export type GroundView = {
+  kind: 'ground';
+  pos: Vector3;
+  east: Vector3;
+  north: Vector3;
+  up: Vector3;
+  az: number;
+  el: number;
+  fov: number;
+  dist: number;
+};
+export type View = GlobeView | TargetView | GroundView;
 
 const Y = new Vector3(0, 1, 0);
 const tmpA = new Vector3();
 const tmpB = new Vector3();
 const tmpQ = new Quaternion();
 
+const smooth = (x: number, a: number, b: number) => MathUtils.smoothstep(x, a, b);
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
 export const GLOBE_MIN = 1.045;
@@ -42,7 +55,19 @@ export class CameraRig {
   /** Smoothed zoom target. */
   private distTarget = 3.2;
   private vel = { x: 0, y: 0 };
-  private transition: { pos: Vector3; look: Vector3; up: Vector3; t: number; dur: number; lift: number } | null = null;
+  private transition: {
+    pos: Vector3;
+    look: Vector3;
+    up: Vector3;
+    t: number;
+    dur: number;
+    lift: number;
+    quat: Quaternion;
+    fov: number;
+    ground: 'to' | 'from' | null;
+  } | null = null;
+  private baseFov: number;
+  private fovTarget = 70;
   private lastInput = performance.now();
   private pointers = new Map<number, { x: number; y: number }>();
   private dragMoved = 0;
@@ -55,6 +80,7 @@ export class CameraRig {
   onUserInput: () => void = () => {};
 
   constructor(public camera: PerspectiveCamera, private dom: HTMLElement) {
+    this.baseFov = camera.fov;
     dom.addEventListener('pointerdown', this.down);
     window.addEventListener('pointermove', this.move);
     window.addEventListener('pointerup', this.up);
@@ -84,14 +110,20 @@ export class CameraRig {
   flyTo(view: View, duration = 2.6) {
     const from = this.camera.position.clone();
     const angle = from.angleTo(this.desired(view).pos);
+    const ground = view.kind === 'ground' ? 'to' : this.view.kind === 'ground' ? 'from' : null;
     this.transition = {
       pos: from,
       look: this.lookNow.clone(),
       up: this.upNow.clone(),
       t: 0,
       dur: duration,
-      lift: Math.min(1.4, angle * 0.55),
+      // Landing on the ground: a gentler arc.
+      lift: ground === 'to' ? Math.min(0.6, angle * 0.4) : Math.min(1.4, angle * 0.55),
+      quat: this.camera.quaternion.clone(),
+      fov: this.camera.fov,
+      ground,
     };
+    if (view.kind === 'ground') this.fovTarget = view.fov;
     this.view = view;
     this.distTarget = view.dist;
     this.vel.x = this.vel.y = 0;
@@ -102,10 +134,15 @@ export class CameraRig {
     this.view = view;
     this.distTarget = view.dist;
     this.transition = null;
+    if (view.kind === 'ground') this.fovTarget = view.fov;
   }
 
   zoomBy(factor: number) {
     const v = this.view;
+    if (v.kind === 'ground') {
+      this.fovTarget = MathUtils.clamp(this.fovTarget * factor, 12, 110);
+      return;
+    }
     const min = v.kind === 'globe' ? GLOBE_MIN : v.minDist;
     const max = v.kind === 'globe' ? GLOBE_MAX : v.maxDist;
     if (v.kind === 'globe') {
@@ -173,6 +210,12 @@ export class CameraRig {
   private applyDrag(dx: number, dy: number) {
     const v = this.view;
     if (this.transition) return;
+    if (v.kind === 'ground') {
+      const k = (this.camera.fov * DEG) / Math.max(this.dom.clientHeight, 1);
+      v.az = (v.az - dx * k) % (Math.PI * 2);
+      v.el = MathUtils.clamp(v.el + dy * k, -8 * DEG, 89.9 * DEG);
+      return;
+    }
     if (v.kind === 'globe') {
       const k = MathUtils.clamp((v.dist - 1) * 0.0021, 0.00006, 0.004) / DEG; // deg per px
       v.lon -= dx * k / Math.max(0.25, Math.cos(v.lat * DEG));
@@ -205,7 +248,21 @@ export class CameraRig {
     return MathUtils.clamp(b, 0, Math.acos(Math.min(1, 1 / Math.max(dist, 1.0001))) * 0.95);
   }
 
-  private desired(view: View) {
+  private desired(view: View): { pos: Vector3; look: Vector3; up: Vector3; quat?: Quaternion } {
+    if (view.kind === 'ground') {
+      const rot = this.earthAngle;
+      const pos = view.pos.clone().applyAxisAngle(Y, rot);
+      const E = view.east.clone().applyAxisAngle(Y, rot);
+      const N = view.north.clone().applyAxisAngle(Y, rot);
+      const U = view.up.clone().applyAxisAngle(Y, rot);
+      const ce = Math.cos(view.el);
+      const f = N.clone().multiplyScalar(ce * Math.cos(view.az)).addScaledVector(E, ce * Math.sin(view.az)).addScaledVector(U, Math.sin(view.el));
+      // Right = horizontal direction 90 deg clockwise of the view azimuth: never degenerate, even at the zenith.
+      const R = E.clone().multiplyScalar(Math.cos(view.az)).addScaledVector(N, -Math.sin(view.az));
+      const u = new Vector3().crossVectors(R, f).normalize();
+      const quat = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(R, u, f.clone().negate()));
+      return { pos, look: pos.clone().add(f), up: u, quat };
+    }
     if (view.kind === 'globe') {
       const pitch = CameraRig.pitchFor(view.dist);
       const beta = CameraRig.betaFor(view.dist, pitch);
@@ -247,6 +304,9 @@ export class CameraRig {
     // Smooth zoom
     const k = 1 - Math.exp(-dt * 7);
     v.dist += (this.distTarget - v.dist) * k;
+    // Field of view: wide when standing on the ground, the cinematic lens otherwise.
+    const fovGoal = v.kind === 'ground' ? this.fovTarget : this.baseFov;
+    if (v.kind === 'ground') v.fov = this.fovTarget;
     // Idle drift
     if (this.autoRotate && v.kind === 'globe' && !this.transition && this.idleSeconds > 12) {
       const ramp = MathUtils.smoothstep(this.idleSeconds, 12, 18);
@@ -258,24 +318,64 @@ export class CameraRig {
       const tr = this.transition;
       tr.t += dt / tr.dur;
       const e = easeInOut(Math.min(tr.t, 1));
+      // Ground landings: arrive on the ground first (by 80 %), then raise the head; take-offs: the reverse.
+      const ep = tr.ground === 'to' ? easeInOut(Math.min(tr.t / 0.8, 1)) : tr.ground === 'from' ? easeInOut(MathUtils.clamp((tr.t - 0.2) / 0.8, 0, 1)) : e;
       const rA = tr.pos.length();
       const rB = d.pos.length();
       const dirA = tmpA.copy(tr.pos).normalize();
       const dirB = tmpB.copy(d.pos).normalize();
       const q = new Quaternion().setFromUnitVectors(dirA, dirB);
-      const dir = dirA.clone().applyQuaternion(new Quaternion().slerp(q, e));
+      const dir = dirA.clone().applyQuaternion(new Quaternion().slerp(q, ep));
       // Arc: rise out mid-flight proportional to angular distance.
-      const r = MathUtils.lerp(rA, rB, e) * (1 + tr.lift * Math.sin(Math.PI * e));
+      const r = MathUtils.lerp(rA, rB, ep) * (1 + tr.lift * Math.sin(Math.PI * ep));
       this.camera.position.copy(dir.multiplyScalar(r));
-      this.lookNow.lerpVectors(tr.look, d.look, e);
-      this.upNow.lerpVectors(tr.up, d.up, e);
-      if (this.upNow.lengthSq() < 1e-4) this.upNow.copy(e < 0.5 ? tr.up : d.up); // opposite ups: no zero vector
-      this.upNow.normalize();
+      const fov = MathUtils.lerp(tr.fov, fovGoal, smooth(e, 0.25, 1));
+      if (Math.abs(this.camera.fov - fov) > 1e-3) {
+        this.camera.fov = fov;
+        this.camera.updateProjectionMatrix();
+      }
+      if (tr.ground === 'to') {
+        // Look down at the spot while descending, then raise the head to the sky at the end.
+        const toTarget = d.pos.clone().sub(this.camera.position);
+        const qLook = new Quaternion();
+        if (toTarget.lengthSq() > 1e-10) {
+          const upHint = d.up.clone().cross(toTarget).lengthSq() > 1e-12 ? d.up : Y;
+          qLook.setFromRotationMatrix(new Matrix4().lookAt(this.camera.position, d.pos, upHint));
+        } else qLook.copy(d.quat!);
+        const qFrom = tr.quat.clone().slerp(qLook, smooth(e, 0, 0.35));
+        this.camera.quaternion.copy(qFrom.slerp(d.quat!, smooth(e, 0.62, 1)));
+        this.lookNow.copy(d.look);
+        this.upNow.copy(d.up);
+      } else if (tr.ground === 'from') {
+        // Lower the gaze first, then fly out.
+        const qTo = new Quaternion().setFromRotationMatrix(new Matrix4().lookAt(this.camera.position, d.look, d.up));
+        this.camera.quaternion.copy(tr.quat.clone().slerp(qTo, smooth(e, 0, 0.5)));
+        this.lookNow.copy(d.look);
+        this.upNow.copy(d.up);
+      } else {
+        this.lookNow.lerpVectors(tr.look, d.look, e);
+        this.upNow.lerpVectors(tr.up, d.up, e);
+        if (this.upNow.lengthSq() < 1e-4) this.upNow.copy(e < 0.5 ? tr.up : d.up); // opposite ups: no zero vector
+        this.upNow.normalize();
+        this.camera.up.copy(this.upNow);
+        this.camera.lookAt(this.lookNow);
+      }
       if (tr.t >= 1) this.transition = null;
-    } else {
-      this.camera.position.copy(d.pos);
-      this.lookNow.copy(d.look);
-      this.upNow.copy(d.up);
+      return;
+    }
+    this.camera.position.copy(d.pos);
+    this.lookNow.copy(d.look);
+    this.upNow.copy(d.up);
+    const k2 = 1 - Math.exp(-dt * 10);
+    const fov = this.camera.fov + (fovGoal - this.camera.fov) * k2;
+    if (Math.abs(this.camera.fov - fov) > 1e-3) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
+    if (d.quat) {
+      this.camera.quaternion.copy(d.quat);
+      this.camera.up.copy(d.up);
+      return;
     }
     this.camera.up.copy(this.upNow);
     this.camera.lookAt(this.lookNow);

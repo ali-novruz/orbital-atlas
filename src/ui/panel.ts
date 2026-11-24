@@ -28,6 +28,10 @@ export interface PanelHooks {
   selectSatelliteById(id: number): boolean;
   aurora(): { north: number; south: number; observed: string | null };
   sunDir(): Vector3;
+  /** Sky-watch point dossier (built by the app, which owns the observer state). */
+  placeDossier(live: (fn: () => void) => void): HTMLElement;
+  /** Small "watch the sky" block at the top of the Now tab. */
+  skySection(live: (fn: () => void) => void): HTMLElement;
 }
 
 type Tab = 'now' | 'sun' | 'launches' | 'news';
@@ -84,6 +88,17 @@ export class Panel {
     this.render();
   }
 
+  /** Re-render the current view in place (keeps the scroll position). */
+  refresh() {
+    const top = this.body.scrollTop;
+    this.render();
+    this.body.scrollTop = top;
+  }
+
+  get current() {
+    return this.selection;
+  }
+
   private refreshIfRelevant(name: string) {
     if (this.selection) return;
     const deps: Record<Tab, string[]> = {
@@ -138,6 +153,7 @@ export class Panel {
   private now() {
     const s = tr();
     const root = h('div.stack');
+    root.append(this.hooks.skySection((fn) => this.live.push(fn)));
 
     // Next launch
     const ls = feeds.launches.data;
@@ -362,6 +378,7 @@ export class Panel {
     else if (p.kind === 'launch') root.append(this.padDossier(p.data as PadGroup));
     else if (p.kind === 'aircraft') root.append(this.aircraftDossier(p));
     else if (p.kind === 'moon') root.append(this.moonDossier(p));
+    else if (p.kind === 'place') root.append(this.hooks.placeDossier((fn) => this.live.push(fn)));
     return root;
   }
 

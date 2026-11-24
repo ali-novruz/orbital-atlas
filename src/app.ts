@@ -1,7 +1,7 @@
 /**
  * ORBITAL ATLAS application: wires renderer, sky, Earth, live layers, camera, UI and sound.
  */
-import { Matrix4, Texture, TextureLoader, Timer, Vector3 } from 'three';
+import { LineBasicMaterial, Matrix4, Texture, TextureLoader, Timer, Vector3 } from 'three';
 import { DEG, localToLatLon, moonState, precessionMatrix, siderealAngle, subSolarPoint, sunVector } from './astro/astro';
 import { sound } from './audio/sound';
 import { clock } from './core/clock';
@@ -21,10 +21,16 @@ import { toScreen } from './layers/types';
 import { Moon, Sun } from './space/bodies';
 import { Sky, type Constellation, type StarCatalog } from './space/sky';
 import { h, ICONS, svgIcon } from './ui/dom';
-import { ago, nf0, utcClock, utcDate } from './ui/format';
+import { ago, dur, nf0, utcClock, utcDate } from './ui/format';
 import { eventCategoryLabel, feedInfo, getLang, onLangChange, satGroupLabel, setLang, tr, type Lang } from './ui/i18n';
 import { Panel, titleCase } from './ui/panel';
 import { Timeline } from './ui/timeline';
+import { Planets, PLANETS } from './sky/planets';
+import type { Pass } from './sky/passes';
+import { azElDir, PASS_COLORS } from './sky/scene';
+import { SkyWatch, WATCH_IDS, type Place } from './sky/watch';
+import { placeDossier } from './ui/place-panel';
+import { compassPoint, darkness, trs } from './ui/i18n-sky';
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -84,6 +90,14 @@ export class App {
   private bootSub!: HTMLElement;
   private bootFeeds = h('div.feeds');
   private bootBar = h('i');
+  watch!: SkyWatch;
+  planets!: Planets;
+  skyMode = false;
+  private skyHud = h('div.skyhud.glass', { hidden: true, role: 'region' });
+  private skyNext = h('button.skynext.glass', { hidden: true });
+  private lastClick = { t: 0, x: 0, y: 0 };
+  private skyOffTimer = 0;
+  private leavingSky = false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.R = new Renderer(canvas);
@@ -135,6 +149,11 @@ export class App {
     this.sats.earthGroup = this.earth.group;
     this.R.scene.add(this.sky.group, this.sun.mesh, this.earth.group, this.atmosphere.mesh, this.moon.group, this.sats.group);
     this.layers = [this.quakes, this.events, this.aurora, this.launches, this.aircraft, this.sats];
+    this.watch = new SkyWatch(this.sats, () => clock.now());
+    this.watch.onChange = () => this.onWatchChange();
+    this.earth.group.add(this.watch.scene.globe, this.watch.scene.local);
+    this.planets = new Planets(this.R.renderer.getPixelRatio());
+    this.sky.group.add(this.planets.points);
 
     this.wireFeeds();
     this.buildUI();
@@ -165,6 +184,15 @@ export class App {
     } else document.body.classList.remove('hide-ui');
     setTimeout(() => this.bootEl.remove(), 1600);
     (window as any).__atlas = this;
+    // Deep link: ?obs=lat,lon[&sky] opens a sky-watch point (and optionally the ground view).
+    const obs = params.get('obs');
+    if (obs) {
+      const [la, lo] = obs.split(',').map(Number);
+      if (isFinite(la) && isFinite(lo)) {
+        this.setPlace({ name: null, sub: null, lat: la, lon: lo, elevM: 0, timezone: null, source: 'click' }, !params.has('sky'));
+        if (params.has('sky')) this.enterSky(params.has('az') ? Number(params.get('az')) : undefined, params.has('el') ? Number(params.get('el')) : undefined, params.has('nointro') ? 0.01 : 4.5);
+      }
+    }
   }
 
   private buildBoot() {
@@ -225,7 +253,10 @@ export class App {
     feeds.tle.on((txt) => {
       if (this.sats.metas.length === 0) this.sats.load(txt, () => clock.now());
     });
-    this.sats.onReady = () => this.refreshRail();
+    this.sats.onReady = () => {
+      this.refreshRail();
+      this.watch.tick();
+    };
     clock.on(() => this.sats.invalidate());
     feeds.aircraft.on((d) => {
       this.aircraft.setData(d);
@@ -243,7 +274,7 @@ export class App {
         (t) => {
           const wasOff = this.cloudsUserOff;
           this.earth.setClouds(t, this.R.renderer);
-          if (wasOff) this.earth.setCloudsVisible(false);
+          if (wasOff || this.skyMode) this.earth.setCloudsVisible(false);
           this.refreshRail();
         },
         undefined,
@@ -316,10 +347,21 @@ export class App {
       );
       results.classList.toggle('open', input.value.length > 0);
     };
+    let geoTimer = 0;
     input.addEventListener('input', () => {
       items = this.search(input.value);
       active = 0;
       renderResults();
+      clearTimeout(geoTimer);
+      const q = input.value.trim();
+      if (q.length < 2) return;
+      geoTimer = window.setTimeout(async () => {
+        const places = await this.searchPlaces(q);
+        if (input.value.trim() !== q) return;
+        const sync = this.search(q);
+        items = sync.length ? [...sync.slice(0, 6), ...places, ...sync.slice(6)] : places;
+        renderResults();
+      }, 220);
     });
     input.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowDown') active = Math.min(active + 1, items.length - 1);
@@ -430,6 +472,20 @@ export class App {
       },
       aurora: () => ({ north: this.aurora.maxNorth, south: this.aurora.maxSouth, observed: this.aurora.data?.observed ?? null }),
       sunDir: () => this.sunDir,
+      placeDossier: (live) =>
+        placeDossier(
+          this.watch,
+          {
+            lookUp: () => this.enterSky(),
+            watch: (p) => this.watchPass(p),
+            focus: (p) => this.watch.setFocus(this.watch.focus === p ? null : p),
+            inSky: () => this.skyMode && !this.leavingSky,
+            exitSky: () => this.exitSky(),
+            now: () => clock.now(),
+          },
+          live,
+        ),
+      skySection: (live) => this.skySection(live),
     });
 
     this.timeline.onPickQuake = (q) => this.selectQuake(q);
@@ -443,11 +499,23 @@ export class App {
     };
     server.on(syncOffline);
     syncOffline(server.reachable);
-    this.ui.append(top, this.rail, this.panel.el, this.timeline.el, this.toasts, this.sources, offline);
+    this.ui.append(top, this.rail, this.panel.el, this.timeline.el, this.toasts, this.sources, offline, this.skyHud, this.skyNext);
+    this.skyNext.onclick = () => {
+      const p = this.watch.upcoming()[0];
+      if (p) this.watchPass(p);
+    };
     document.body.append(this.labelsEl, this.tooltip);
     applyLocale();
     onLangChange(applyLocale);
-    setInterval(() => this.panel.tick(), 1000);
+    setInterval(() => {
+      this.panel.tick();
+      this.watch.tick();
+      this.updateSkyHud();
+    }, 1000);
+    onLangChange(() => {
+      this.updateSkyHud();
+      if (this.watch.place && this.watch.place.source !== 'search') this.watch.nameIt(this.watch.place);
+    });
   }
 
   private railState = {
@@ -816,6 +884,21 @@ export class App {
       if (this.following && this.rig.view.kind !== 'target') this.following = null;
     };
     this.rig.onClick = (x, y) => {
+      if (this.skyMode) {
+        const hit = this.pickAt(x, y, 16);
+        if (hit?.kind === 'satellite') this.select(hit, false);
+        return;
+      }
+      const now = performance.now();
+      const dbl = now - this.lastClick.t < 400 && Math.hypot(x - this.lastClick.x, y - this.lastClick.y) < 16;
+      this.lastClick = { t: dbl ? 0 : now, x, y };
+      if (dbl) {
+        const ll = this.surfaceAt(x, y);
+        if (ll) {
+          this.setPlace({ name: null, sub: null, lat: ll.lat, lon: ll.lon, elevM: 0, timezone: null, source: 'click' });
+          return;
+        }
+      }
       const hit = this.pickAt(x, y, 14);
       if (hit) {
         if (hit.kind === 'satellite') this.select(hit, false);
@@ -854,6 +937,10 @@ export class App {
           return;
         }
         this.stopTour();
+        if (this.skyMode) {
+          this.exitSky();
+          return;
+        }
         if (this.following) this.toggleFollow(this.following);
         else this.select(null, false);
       } else if (k === 'l') clock.goLive();
@@ -884,6 +971,14 @@ export class App {
       const rPx = (Moon.RADIUS / this.moonPos.distanceTo(this.R.camera.position)) * (innerHeight / 2) / Math.tan((this.R.camera.fov * DEG) / 2);
       if (d < Math.max(rPx, 8) && (!best || d - rPx < best.px)) best = { pick: this.moonPick(), px: d - rPx };
     }
+    // Sky-watch pin
+    if (this.watch.place && !this.skyMode) {
+      const ps = toScreen(this.placePick().world(), this.ctx);
+      if (ps) {
+        const d = Math.hypot(ps.x - x, ps.y - y) - 6;
+        if (d < maxPx && (!best || d < best.px)) best = { pick: this.placePick(), px: d };
+      }
+    }
     return best?.pick ?? null;
   }
 
@@ -912,6 +1007,7 @@ export class App {
       const { row } = p.data as { row: any[] };
       return [h('div.tt', {}, row[1] || row[0]), h('div.dim.num', {}, `${row[2]} · ${nf0.format(row[5])} m · ${s.unitKmh(nf0.format(row[6] * 3.6))}`)];
     }
+    if (p.kind === 'place') return [h('div.tt', {}, this.watch.label()), h('div.dim', {}, trs().observerPinTitle)];
     if (p.kind === 'moon') {
       const m = moonState(clock.date());
       return [h('div.tt', {}, s.theMoon), h('div.dim.num', {}, s.moonAway(nf0.format(m.distanceKm)))];
@@ -940,6 +1036,7 @@ export class App {
       el.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, -100%)`;
       used.add(key);
     };
+    if (this.skyMode) return this.updateSkyLabels(used, place);
     // Crewed stations
     if (this.sats.visible && this.sats.ready && this.sats.groupVisible[0]) {
       this.sats.metas.forEach((m, i) => {
@@ -950,7 +1047,7 @@ export class App {
     }
     // Selection
     const sel = this.selection;
-    if (sel && sel.kind !== 'satellite' && !(sel.kind === 'moon' && this.rig.view.kind === 'target')) {
+    if (sel && sel.kind !== 'satellite' && sel.kind !== 'place' && !(sel.kind === 'moon' && this.rig.view.kind === 'target')) {
       const title =
         sel.kind === 'quake'
           ? `M${(sel.data as Quake).mag.toFixed(1)}`
@@ -966,6 +1063,8 @@ export class App {
       const { meta } = sel.data as SatState;
       if (!/ISS \(ZARYA\)|CSS \(TIANHE\)/.test(meta.name)) place(`sel-${sel.id}`, '.sel', sel.world(), () => [h('span.lt', {}, titleCase(meta.name))]);
     }
+    // Sky-watch pin
+    if (this.watch.place) place('obs', '.obs', this.placePick().world(), () => [h('span.lt', {}, this.watch.label())]);
     // Moon label when far away
     if (this.rig.view.kind === 'globe') place('moon', '', this.moonPos.clone().add(new Vector3(0, Moon.RADIUS * 1.6, 0)), () => [h('span.lt', {}, tr().moonShort)]);
     // Constellation names
@@ -976,12 +1075,329 @@ export class App {
         place(`c-${c.name}`, '.const', w, () => [c.name]);
       }
     }
+    this.pruneLabels(used);
+  }
+
+  private pruneLabels(used: Set<string>) {
     for (const [k, el] of this.labelPool) {
       if (!used.has(k)) {
         el.remove();
         this.labelPool.delete(k);
       }
     }
+  }
+
+
+  // ------------------------------------------------------------ sky watch ----
+  placePick(): Pick {
+    const w = this.watch;
+    return {
+      kind: 'place',
+      id: 'place',
+      data: w.place,
+      world: () => latLonWorld(w.place!.lat, w.place!.lon, 1.0012, this.ctx.earthMatrix),
+    };
+  }
+
+  setPlace(place: Place, fly = true) {
+    if (this.skyMode) this.exitSky(false);
+    this.watch.set(place);
+    this.select(this.placePick(), false);
+    if (fly) this.rig.flyTo({ kind: 'globe', lat: place.lat, lon: place.lon, dist: 1.62 }, 3.2);
+  }
+
+  private onWatchChange() {
+    const cur = this.panel?.current;
+    if (!cur || cur.kind === 'place') this.panel.refresh();
+    this.updateSkyHud();
+  }
+
+  private async searchPlaces(q: string) {
+    try {
+      const r = await fetch(`/api/geocode?q=${encodeURIComponent(q)}&lang=${getLang()}`);
+      if (!r.ok) throw new Error(String(r.status));
+      const list = (await r.json()) as { name: string; admin: string | null; country: string | null; lat: number; lon: number; elevation: number; timezone: string | null }[];
+      return list.map((g) => ({
+        label: [g.name, g.admin && g.admin !== g.name ? g.admin : null, g.country].filter(Boolean).join(', '),
+        kind: trs().searchKindPlace,
+        go: () =>
+          this.setPlace({
+            name: g.name,
+            sub: [g.admin && g.admin !== g.name ? g.admin : null, g.country].filter(Boolean).join(', ') || null,
+            lat: g.lat,
+            lon: g.lon,
+            elevM: Math.max(0, g.elevation ?? 0),
+            timezone: g.timezone,
+            source: 'search',
+          }),
+      }));
+    } catch (e) {
+      console.warn(`[sky] place search failed: ${(e as Error).message}`);
+      return [];
+    }
+  }
+
+  /** Geodetic lat/lon under a screen point on the globe, or null if the ray misses the Earth. */
+  private surfaceAt(x: number, y: number) {
+    const cam = this.R.camera;
+    const d = new Vector3((x / innerWidth) * 2 - 1, -(y / innerHeight) * 2 + 1, 0.5).unproject(cam).sub(cam.position).normalize();
+    const o = cam.position;
+    const b = o.dot(d);
+    const c = o.lengthSq() - 1;
+    const disc = b * b - c;
+    if (disc < 0) return null;
+    const t = -b - Math.sqrt(disc);
+    if (t < 0) return null;
+    return this.latLonOfWorld(o.clone().addScaledVector(d, t));
+  }
+
+  private useMyLocation(btn: HTMLButtonElement) {
+    const s = trs();
+    if (!navigator.geolocation) return this.toast(s.myLocationDenied, '');
+    btn.disabled = true;
+    btn.textContent = s.myLocationBusy;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        btn.disabled = false;
+        this.setPlace({
+          name: null,
+          sub: null,
+          lat: pos.coords.latitude,
+          lon: pos.coords.longitude,
+          elevM: Math.max(0, pos.coords.altitude ?? 0),
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone ?? null,
+          source: 'geo',
+        });
+      },
+      () => {
+        btn.disabled = false;
+        btn.textContent = s.myLocation;
+        this.toast(s.myLocationDenied, '');
+      },
+      { timeout: 12000, maximumAge: 600000 },
+    );
+  }
+
+  private skySection(live: (fn: () => void) => void) {
+    const s = trs();
+    const sec = h('section.sky-section');
+    sec.append(h('h2', { style: 'margin:0 0 6px' }, s.skyWatchTitle));
+    const w = this.watch;
+    if (w.place) {
+      const next = h('span.dim.num');
+      live(() => {
+        const p = w.upcoming()[0];
+        const now = clock.now();
+        next.textContent =
+          w.status !== 'ready'
+            ? w.status === 'waiting'
+              ? s.passesWaitingTle
+              : s.passesLoading
+            : p
+              ? `${s.nextVisible}: ${s.satShort[p.satId] ?? p.name} · ${p.start.t <= now ? s.passNow : s.passIn(dur(p.start.t - now))}`
+              : s.noneSoon;
+      });
+      sec.append(
+        h('button.place-chip', { onclick: () => this.select(this.placePick()) }, svgIcon(ICONS.pin, 15), h('span', {}, h('b', {}, w.label()), next)),
+        h('div.actions', {}, h('button.btn.primary', { onclick: () => this.enterSky() }, svgIcon(ICONS.sky), s.lookUp)),
+      );
+    } else {
+      sec.append(h('p.muted', { style: 'margin:0 0 8px;font-size:12.5px' }, s.skyWatchHint));
+      const b = h('button.btn', {}, svgIcon(ICONS.pin), s.myLocation) as HTMLButtonElement;
+      b.onclick = () => this.useMyLocation(b);
+      sec.append(h('div.actions', { style: 'margin-top:6px' }, b));
+    }
+    return sec;
+  }
+
+  enterSky(azDeg?: number, elDeg?: number, duration = 4.5) {
+    const w = this.watch;
+    if (!w.place) return;
+    clearTimeout(this.skyOffTimer);
+    this.leavingSky = false;
+    this.stopTour();
+    this.following = null;
+    const sc = w.scene;
+    // Eye ~150 m above the ellipsoid: the camera sits at the observer's true WGS-84 position.
+    const pos = sc.pos.clone().addScaledVector(sc.basis.up, 0.15 / 6371);
+    const next = w.upcoming().find((p) => p.start.t - clock.now() < 12 * 3600_000);
+    const az = azDeg ?? (next ? next.max.az : w.place.lat >= 0 ? 180 : 0);
+    const el = elDeg ?? (next ? Math.min(Math.max(next.max.el * 0.7, 22), 55) : 35);
+    this.rig.flyTo({ kind: 'ground', pos, east: sc.basis.east, north: sc.basis.north, up: sc.basis.up, az: az * DEG, el: el * DEG, fov: 78, dist: pos.length() }, duration);
+    this.setSkyMode(true);
+  }
+
+  exitSky(fly = true) {
+    if (!this.skyMode || this.leavingSky) return;
+    const p = this.watch.place;
+    this.leavingSky = true;
+    document.body.classList.remove('sky-mode');
+    if (fly && p) this.rig.flyTo({ kind: 'globe', lat: p.lat, lon: p.lon, dist: 1.62 }, 3.6);
+    // Keep the ground and sky dressing until the camera has lifted off.
+    this.skyOffTimer = window.setTimeout(() => this.setSkyMode(false), fly ? 900 : 0);
+    this.updateSkyHud();
+  }
+
+  private setSkyMode(on: boolean) {
+    this.skyMode = on;
+    this.leavingSky = false;
+    document.body.classList.toggle('sky-mode', on);
+    this.sky.constellations.visible = on || this.constellationsOn;
+    this.planets.points.visible = on;
+    if (on) this.earth.setCloudsVisible(false);
+    else {
+      this.earth.setCloudsVisible(!this.cloudsUserOff);
+      for (const l of [this.quakes, this.events, this.aurora, this.launches, this.aircraft]) l.setVisible(l.visible);
+    }
+    this.tooltip.classList.remove('on');
+    this.updateSkyHud();
+    this.panel.refresh();
+  }
+
+  watchPass(p: Pass) {
+    this.watch.setFocus(p);
+    clock.jumpTo(p.start.t - 40_000);
+    clock.setRate(10);
+    const s = trs();
+    this.toast(s.watchToast(s.satShort[p.satId] ?? p.name, '10×'), '');
+    this.enterSky(p.max.az, Math.min(Math.max(p.max.el * 0.75, 20), 60), this.skyMode ? 2.2 : 4.5);
+  }
+
+  /** Per-frame: hide globe-only layers while standing on the ground; ground shader lighting. */
+  private updateSkyScene(t: number) {
+    const w = this.watch;
+    if (!w.place) return;
+    const sc = w.scene;
+    const camPos = this.R.camera.position;
+    const obsWorld = sc.pos.clone().applyMatrix4(this.ctx.earthMatrix);
+    const onGround = this.skyMode && camPos.distanceTo(obsWorld) < 0.002;
+    sc.local.visible = onGround;
+    sc.globe.visible = !this.skyMode;
+    if (this.skyMode) {
+      for (const g of [this.quakes.group, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group]) g.visible = false;
+      this.planets.update(this.ctx.date);
+    }
+    // Sun in the observer's local (East, Up, South) frame.
+    const theta = this.rig.earthAngle;
+    const sunE = this.sunDir.clone().applyAxisAngle(new Vector3(0, 1, 0), -theta);
+    const { east, up, north } = sc.basis;
+    const sunLocal = new Vector3(sunE.dot(east), sunE.dot(up), -sunE.dot(north));
+    const sunAltDeg = Math.asin(Math.max(-1, Math.min(1, sunLocal.y))) / DEG;
+    sc.update(t, camPos.length(), sunLocal, sunAltDeg);
+    // From the ground the sky is seen through the whole atmosphere: physically it is far brighter than the thin
+    // limb seen from orbit, and it drowns the stars in daylight. Ease both with the Sun's altitude.
+    const ground = sc.local.visible;
+    const dayness = ground ? Math.min(1, Math.max(0, (sunAltDeg + 12) / 16)) : 0;
+    this.atmosphere.material.uniforms.sunIntensity.value = ground ? 5 * 2 : 5;
+    this.labelsEl.classList.toggle('sky-day', ground && dayness > 0.55);
+    this.sky.starMaterial.uniforms.uGain.value = 1 - 0.97 * dayness;
+    this.sats.mat.uniforms.uGain.value = 1 - 0.95 * dayness;
+    this.sky.skyMaterial.uniforms.gain.value = 0.55 * (1 - 0.98 * dayness);
+    (this.sky.constellations.material as LineBasicMaterial).opacity = 0.22 * (1 - 0.6 * dayness);
+  }
+
+  private upWorld() {
+    return this.watch.scene.basis.up.clone().applyAxisAngle(new Vector3(0, 1, 0), this.rig.earthAngle);
+  }
+
+  private updateSkyLabels(used: Set<string>, place: (key: string, cls: string, world: Vector3, content: () => (HTMLElement | string)[]) => void) {
+    const s = trs();
+    const sc = this.watch.scene;
+    const cam = this.R.camera.position;
+    const up = this.upWorld();
+    const above = (wp: Vector3, minEl = 0) => wp.clone().sub(cam).normalize().dot(up) > Math.sin(minEl * DEG);
+    const em = this.ctx.earthMatrix;
+    // Compass and altitude marks
+    for (let i = 0; i < 8; i++) {
+      const wp = sc.domePointWorld(azElDir(i * 45, 0.6), em);
+      place(`cmp-${i}`, i % 2 ? '.compass.minor' : '.compass', wp, () => [s.compass[i]]);
+    }
+    for (const alt of [30, 60]) {
+      const view = this.rig.view;
+      const az = view.kind === 'ground' ? view.az / DEG : 180;
+      place(`alt-${alt}`, '.altmark', sc.domePointWorld(azElDir(az, alt), em), () => [`${alt}°`]);
+    }
+    place('zenith', '.altmark', sc.domePointWorld(azElDir(0, 89.9), em), () => [s.zenith]);
+    // Stars, constellations, planets (sky group is centred on the camera)
+    const m = this.sky.group.matrixWorld;
+    for (const st of this.sky.named) {
+      const wp = st.pos.clone().applyMatrix4(m);
+      if (above(wp, 1)) place(`s-${st.name}`, '.star', wp, () => [st.name]);
+    }
+    for (const c of this.sky.constellationLabels) {
+      const wp = c.pos.clone().applyMatrix4(m);
+      if (above(wp, 2)) place(`c-${c.name}`, '.const', wp, () => [c.name]);
+    }
+    PLANETS.forEach((pl, i) => {
+      const wp = this.planets.positions[i].clone().applyMatrix4(m);
+      if (above(wp, 0.5)) place(`pl-${pl.key}`, '.planet', wp, () => [h('span.lt', {}, s.planets[pl.key]), h('span.ls.num', {}, `${this.planets.mags[i].toFixed(1)}m`)]);
+    });
+    // Moon and Sun
+    if (above(this.moonPos)) place('moon', '.planet', this.moonPos, () => [h('span.lt', {}, tr().moonShort)]);
+    const sunW = this.sunDir.clone().multiplyScalar(2000).add(cam);
+    if (above(sunW)) place('sun', '.planet', sunW, () => [h('span.lt', {}, trs().placeSun)]);
+    // Watched stations, live
+    if (this.sats.ready) {
+      for (const id of WATCH_IDS) {
+        const i = this.sats.indexOf(id);
+        if (i < 0) continue;
+        const wp = this.sats.worldOf(i);
+        if (!above(wp)) continue;
+        const el = Math.asin(wp.clone().sub(cam).normalize().dot(up)) / DEG;
+        place(`ws-${id}`, '.satlbl', wp, () => {
+          const n = h('span.ls.num');
+          n.dataset.el = '1';
+          return [h('span.lt', { style: `color:${PASS_COLORS[id]}` }, s.satShort[id]), n];
+        });
+        const el2 = this.labelPool.get(`ws-${id}`)?.querySelector<HTMLElement>('[data-el]');
+        if (el2) el2.textContent = `${el.toFixed(0)}°`;
+      }
+    }
+    // Pass arcs: where each appears, peaks and vanishes
+    for (const a of sc.arcs) {
+      const name = s.satShort[a.pass.satId] ?? a.pass.name;
+      const tm = (ms: number) => this.watch.localTime(ms);
+      const col = PASS_COLORS[a.pass.satId] ?? '#fff';
+      const key = `${a.pass.satId}-${a.pass.start.t}`;
+      place(`pa-${key}`, '.passlbl', sc.domePointWorld(a.start, em), () => [h('span.lt', { style: `color:${col}` }, `${name} ${tm(a.pass.start.t)}`)]);
+      if (a.max.angleTo(a.start) > 8 * DEG && a.max.angleTo(a.end) > 8 * DEG)
+        place(`pm-${key}`, '.passlbl.peak', sc.domePointWorld(a.max, em), () => [h('span.ls.num', {}, `↑ ${Math.round(a.pass.max.el)}° · ${tm(a.pass.max.t)}`)]);
+      place(`pe-${key}`, '.passlbl', sc.domePointWorld(a.end, em), () => [h('span.ls.num', {}, `${tm(a.pass.end.t)} ⟶`)]);
+    }
+    this.pruneLabels(used);
+  }
+
+  private updateSkyHud() {
+    const s = trs();
+    const w = this.watch;
+    this.skyHud.hidden = !this.skyMode || this.leavingSky || !w.place;
+    this.skyNext.hidden = this.skyHud.hidden;
+    if (this.skyHud.hidden) return;
+    const now = clock.now();
+    const alt = w.sunAlt(now);
+    const view = this.rig.view;
+    const title = s.skyOver(w.label());
+    const line = `${w.localTime(now, { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })} · ${trs().placeSun} ${alt.toFixed(0)}° · ${s.dark[darkness(alt)]}${view.kind === 'ground' ? ` · ${compassPoint(view.az / DEG, true)} · ${s.skyFov(this.R.camera.fov.toFixed(0))}` : ''}`;
+    if (!this.skyHud.firstChild) {
+      const back = h('button.btn', { onclick: () => this.exitSky() }, svgIcon(ICONS.back), h('span.bt'));
+      this.skyHud.append(h('div.ht', {}, h('b'), h('span.hl.num'), h('span.hh')), back);
+    }
+    this.skyHud.querySelector('b')!.textContent = title;
+    this.skyHud.querySelector('.hl')!.textContent = line;
+    this.skyHud.querySelector('.hh')!.textContent = s.skyHelp;
+    this.skyHud.querySelector('.bt')!.textContent = s.backToGlobe;
+    const p = w.upcoming(now)[0];
+    if (!p) {
+      this.skyNext.textContent = w.status === 'ready' ? s.noneSoon : w.status === 'waiting' ? s.passesWaitingTle : s.passesLoading;
+      return;
+    }
+    const nm = s.satShort[p.satId] ?? p.name;
+    const when = p.start.t <= now ? s.passNow : s.passIn(dur(p.start.t - now));
+    this.skyNext.replaceChildren(
+      h('i', { style: `background:${PASS_COLORS[p.satId]}` }),
+      h('span', {}, h('b', {}, `${s.nextVisible}: ${nm}`), h('span.num', {}, ` ${when} · ${compassPoint(p.start.az)} → ${compassPoint(p.end.az)} · ↑${Math.round(p.max.el)}°`)),
+      h('span.go', {}, s.watchPass),
+    );
   }
 
   // ------------------------------------------------------------------ loop ----
@@ -1015,10 +1431,11 @@ export class App {
     this.sky.update(ctx.t);
     for (const l of this.layers) l.update(ctx);
     this.rig.update(dt);
+    this.updateSkyScene(ctx.t);
     this.sun.update(this.sunDir, ctx.t, this.R.camera.position);
     // Close to the surface the bloom radius covers whole cities: ease it off with altitude.
     const alt = this.R.camera.position.length() - 1;
-    this.R.bloom.strength = 0.25 + 0.45 * Math.min(1, Math.max(0, (alt - 0.1) / 1.2));
+    this.R.bloom.strength = this.watch?.scene.local.visible ? 0.12 : 0.25 + 0.45 * Math.min(1, Math.max(0, (alt - 0.1) / 1.2));
     this.earth.material.uniforms.nightGain.value = 1.6 + 0.8 * Math.min(1, alt / 1.5);
     this.R.render(ctx.t);
 

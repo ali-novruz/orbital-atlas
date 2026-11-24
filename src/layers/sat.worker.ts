@@ -4,6 +4,7 @@
  * Positions/velocities are returned in the scene frame (TEME → (x, z, −y)), in km and km/s.
  */
 import { eciToGeodetic, gstime, sgp4, twoline2satrec, type SatRec } from 'satellite.js';
+import { findPasses } from '../sky/passes';
 
 export type SatCategory = 'station' | 'starlink' | 'oneweb' | 'kuiper' | 'gnss' | 'geo' | 'leo' | 'meo' | 'heo';
 
@@ -139,6 +140,13 @@ self.onmessage = (e: MessageEvent) => {
   } else if (m.type === 'tick') {
     const { pos, vel } = propagateAll(m.time);
     self.postMessage({ type: 'state', time: m.time, epoch: m.epoch, pos, vel }, [pos.buffer, vel.buffer]);
+  } else if (m.type === 'passes') {
+    const targets = (m.ids as number[])
+      .map((id) => metas.findIndex((x) => x.id === id))
+      .filter((i) => i >= 0)
+      .map((i) => ({ id: metas[i].id, name: metas[i].name, rec: sats[i] }));
+    const passes = findPasses(targets, { lat: m.lat, lon: m.lon, heightKm: m.heightKm }, m.time, m.hours);
+    self.postMessage({ type: 'passes', req: m.req, time: m.time, passes, found: targets.map((t) => t.id) });
   } else if (m.type === 'orbit') {
     const { path, track } = orbit(m.index, m.time);
     self.postMessage({ type: 'orbit', index: m.index, time: m.time, path, track }, [path.buffer, track.buffer]);

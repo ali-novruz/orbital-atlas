@@ -13,6 +13,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { handlePlace } from './place';
 
 const CACHE_DIR = path.resolve(process.cwd(), '.cache');
 const UA = 'OrbitalAtlas/1.0 (live dashboard; contact via repo)';
@@ -426,6 +427,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
   const url = new URL(req.url ?? '/', 'http://local');
   if (!url.pathname.startsWith('/api/')) return false;
   const name = url.pathname.slice(5);
+  if (await handlePlace(name, url, res, req)) return true;
 
   if (name === 'status') {
     const status = Object.fromEntries(

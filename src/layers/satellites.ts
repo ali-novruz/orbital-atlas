@@ -21,6 +21,7 @@ import {
 import { KM, latLonToLocal } from '../astro/astro';
 import { toScreen, type FrameCtx, type Layer, type Pick } from './types';
 import type { SatCategory, SatMeta } from './sat.worker';
+import type { Pass } from '../sky/passes';
 import SatWorker from './sat.worker?worker';
 
 export const SAT_GROUPS: { id: string; label: string; color: string; cats: SatCategory[] }[] = [
@@ -71,6 +72,7 @@ const VERT = /* glsl */ `
   }
 `;
 const FRAG = /* glsl */ `
+  uniform float uGain;
   varying vec3 vColor;
   varying float vSel;
   varying float vOn;
@@ -82,7 +84,7 @@ const FRAG = /* glsl */ `
     float core = exp(-r2 * 9.0);
     float halo = exp(-r2 * 2.5) * 0.25;
     float ring = vSel * smoothstep(0.12, 0.0, abs(sqrt(r2) - 0.8)) * 1.5;
-    vec3 c = vColor * (core * 1.6 + halo) + vec3(1.0) * ring;
+    vec3 c = (vColor * (core * 1.6 + halo)) * uGain + vec3(1.0) * ring;
     gl_FragColor = vec4(c, 1.0);
   }
 `;
@@ -105,7 +107,7 @@ export class SatelliteLayer implements Layer {
   private worker: Worker;
   private points: Points | null = null;
   private geo = new BufferGeometry();
-  private mat: ShaderMaterial;
+  mat: ShaderMaterial;
   private pos = new Float32Array(0); // scene units at stateTime
   private vel = new Float32Array(0); // scene units / s
   private stateTime = 0;
@@ -135,6 +137,7 @@ export class SatelliteLayer implements Layer {
         uHover: new Uniform(-1),
         uMu: new Uniform(MU_SCENE),
         uSunDir: new Uniform(new Vector3(1, 0, 0)),
+        uGain: new Uniform(1),
       },
     });
   }
@@ -149,7 +152,21 @@ export class SatelliteLayer implements Layer {
     this.worker.postMessage({ type: 'init', tle });
   }
 
+  private passReq = 0;
+  private passCb: ((passes: Pass[], found: number[]) => void) | null = null;
+
+  /** Ask the worker for visible passes of the given NORAD ids over an observer (latest request wins). */
+  requestPasses(obs: { lat: number; lon: number; heightKm: number }, ids: number[], time: number, hours: number, cb: (passes: Pass[], found: number[]) => void) {
+    this.passReq++;
+    this.passCb = cb;
+    this.worker.postMessage({ type: 'passes', req: this.passReq, ids, time, hours, ...obs });
+  }
+
   private onMessage(m: any) {
+    if (m.type === 'passes') {
+      if (m.req === this.passReq) this.passCb?.(m.passes, m.found);
+      return;
+    }
     if (m.type === 'meta') {
       this.metas = m.metas;
       this.build();

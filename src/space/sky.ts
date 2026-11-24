@@ -67,6 +67,7 @@ const STAR_VERT = /* glsl */ `
   }
 `;
 const STAR_FRAG = /* glsl */ `
+  uniform float uGain;
   varying vec3 vColor;
   varying float vAlpha;
   void main() {
@@ -74,7 +75,7 @@ const STAR_FRAG = /* glsl */ `
     float r2 = dot(p, p);
     if (r2 > 1.0) discard;
     float core = exp(-r2 * 7.0);
-    gl_FragColor = vec4(vColor * core * vAlpha, 1.0);
+    gl_FragColor = vec4(vColor * core * vAlpha * uGain, 1.0);
   }
 `;
 
@@ -156,7 +157,7 @@ export class Sky {
       blending: AdditiveBlending,
       depthWrite: false,
       transparent: true,
-      uniforms: { pixelRatio: new Uniform(pixelRatio), time: new Uniform(0) },
+      uniforms: { pixelRatio: new Uniform(pixelRatio), time: new Uniform(0), uGain: new Uniform(1) },
     });
     const points = new Points(geo, this.starMaterial);
     points.frustumCulled = false;

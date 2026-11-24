@@ -6,10 +6,12 @@
 import { AdditiveBlending, BufferAttribute, BufferGeometry, Group, Points, ShaderMaterial, Uniform, Vector3 } from 'three';
 import type { AircraftRow } from '../data/feeds';
 import { toScreen, type FrameCtx, type Layer } from './types';
+import { RELIEF_GLSL, relief } from '../globe/relief';
 
 const MAX_EXTRAPOLATION_S = 20 * 60;
 
 const VERT = /* glsl */ `
+  ${RELIEF_GLSL}
   attribute vec4 aState; // lat, lon (deg), track (deg), speed (m/s)
   attribute float aAlt;  // metres
   uniform float uDt;
@@ -27,8 +29,9 @@ const VERT = /* glsl */ `
     float d = aState.w * uDt / 6371000.0;
     float lat2 = asin(sin(lat) * cos(d) + cos(lat) * sin(d) * cos(th));
     float lon2 = lon + atan(sin(th) * sin(d) * cos(lat), cos(d) - sin(lat) * sin(lat2));
-    float r = 1.0078 + aAlt / 6371000.0 * 2.0;
-    vec3 p = local(lat2, lon2, r);
+    vec3 dir = local(lat2, lon2, 1.0);
+    float r = markerR(dir, 1.0078 + aAlt / 6371000.0 * 2.0);
+    vec3 p = dir * r;
     // Heading on screen: project a point slightly ahead along the track.
     float d2 = d + 0.002;
     float lat3 = asin(sin(lat) * cos(d2) + cos(lat) * sin(d2) * cos(th));
@@ -85,7 +88,7 @@ export class AircraftLayer implements Layer {
       transparent: true,
       depthWrite: false,
       blending: AdditiveBlending,
-      uniforms: { uDt: new Uniform(0), uPixelRatio: new Uniform(Math.min(devicePixelRatio, 2)), uSel: new Uniform(-1) },
+      uniforms: { ...relief.uniforms, uDt: new Uniform(0), uPixelRatio: new Uniform(Math.min(devicePixelRatio, 2)), uSel: new Uniform(-1) },
     });
   }
 
@@ -144,7 +147,7 @@ export class AircraftLayer implements Layer {
     const d = (r[6] * Math.max(0, Math.min(this.dt(now), MAX_EXTRAPOLATION_S))) / 6371000;
     const lat2 = Math.asin(Math.sin(lat) * Math.cos(d) + Math.cos(lat) * Math.sin(d) * Math.cos(th));
     const lon2 = lon + Math.atan2(Math.sin(th) * Math.sin(d) * Math.cos(lat), Math.cos(d) - Math.sin(lat) * Math.sin(lat2));
-    const R = 1.0078 + (r[5] / 6371000) * 2;
+    const R = relief.markerR(lat2 / D, lon2 / D, 1.0078 + (r[5] / 6371000) * 2);
     return out.set(R * Math.cos(lat2) * Math.cos(lon2), R * Math.sin(lat2), -R * Math.cos(lat2) * Math.sin(lon2));
   }
 

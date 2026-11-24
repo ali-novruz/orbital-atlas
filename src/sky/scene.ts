@@ -31,6 +31,7 @@ import {
 } from 'three';
 import { DEG, KM, latLonToLocal } from '../astro/astro';
 import type { Pass } from './passes';
+import { relief } from '../globe/relief';
 
 export const DOME_R = 4;
 
@@ -134,6 +135,7 @@ export class ObserverScene {
   private arcsSky = new Group();
   arcs: SkyArc[] = [];
   private pin: Mesh;
+  private pinDir = new Vector3(0, 1, 0);
   private ring: LineLoop | null = null;
   lat = 0;
   lon = 0;
@@ -227,8 +229,8 @@ export class ObserverScene {
     this.local.matrixWorldNeedsUpdate = true;
 
     // Pin sits on the drawn (spherical, radius 1) globe, oriented in the tangent plane.
-    const surf = latLonToLocal(latDeg, lonDeg, 1.0012);
-    this.pin.position.copy(surf);
+    this.pinDir.copy(latLonToLocal(latDeg, lonDeg, 1));
+    this.pin.position.copy(this.pinDir).multiplyScalar(relief.markerRLocal(this.pinDir, 1.0012));
     this.pin.quaternion.setFromRotationMatrix(new Matrix4().makeBasis(east, north, up));
 
     // Ring where a 420 km satellite is ≥10° up: central angle λ = acos(Re·cos e / (Re + h)) − e.
@@ -248,7 +250,7 @@ export class ObserverScene {
     }
     const g = new BufferGeometry();
     g.setAttribute('position', new BufferAttribute(new Float32Array(pts), 3));
-    this.ring = new LineLoop(g, new LineBasicMaterial({ color: 0x8fe6ff, transparent: true, opacity: 0.35, depthWrite: false }));
+    this.ring = new LineLoop(g, relief.liftMaterial(new LineBasicMaterial({ color: 0x8fe6ff, transparent: true, opacity: 0.35, depthWrite: false })));
     this.ring.renderOrder = 13;
     this.globe.add(this.ring);
     this.globe.visible = true;
@@ -320,6 +322,8 @@ export class ObserverScene {
   }
 
   update(time: number, cameraDist: number, sunLocal: Vector3, sunAltDeg: number) {
+    // The pin rides on the (exaggerated) terrain and its camera-dependent hover height.
+    this.pin.position.copy(this.pinDir).multiplyScalar(relief.markerRLocal(this.pinDir, 1.0012));
     this.pinMat.uniforms.uTime.value = time;
     this.pinMat.uniforms.uScale.value = Math.min(Math.max((cameraDist - 1) * 0.045, 0.004), 0.09);
     this.groundMat.uniforms.uSunAlt.value = sunAltDeg;

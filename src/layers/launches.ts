@@ -14,11 +14,13 @@ import { latLonToLocal } from '../astro/astro';
 import type { Launch } from '../data/feeds';
 import { TANGENT_FRAME } from './glsl';
 import { toScreen, type FrameCtx, type Layer, type Pick } from './types';
+import { RELIEF_GLSL, relief } from '../globe/relief';
 
 const R_PAD = 1.0079;
 
 const VERT = /* glsl */ `
   ${TANGENT_FRAME}
+  ${RELIEF_GLSL}
   attribute vec3 aCenter;
   attribute float aHours; // hours until the pad's next launch (at data load)
   uniform float uScale;
@@ -33,7 +35,7 @@ const VERT = /* glsl */ `
     vec3 e, n;
     tangentFrame(aCenter, e, n);
     float s = 0.012 * uScale * (1.0 + vSel * 0.5);
-    vec3 p = aCenter * ${R_PAD} + (e * position.x + n * position.y) * s;
+    vec3 p = aCenter * markerR(aCenter, ${R_PAD}) + (e * position.x + n * position.y) * s;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
   }
 `;
@@ -87,7 +89,7 @@ export class LaunchLayer implements Layer {
       transparent: true,
       depthWrite: false,
       blending: AdditiveBlending,
-      uniforms: { uTime: new Uniform(0), uScale: new Uniform(1), uSel: new Uniform(-1), uElapsedH: new Uniform(0) },
+      uniforms: { ...relief.uniforms, uTime: new Uniform(0), uScale: new Uniform(1), uSel: new Uniform(-1), uElapsedH: new Uniform(0) },
     });
   }
 
@@ -146,15 +148,15 @@ export class LaunchLayer implements Layer {
     if (!this.visible) return null;
     let best: { pick: Pick; px: number } | null = null;
     this.pads.forEach((p) => {
-      const local = latLonToLocal(p.lat, p.lon, R_PAD);
-      const w = this.tmp.copy(local).applyMatrix4(ctx.earthMatrix);
+      const local = latLonToLocal(p.lat, p.lon, 1);
+      const w = this.tmp.copy(local).multiplyScalar(relief.markerR(p.lat, p.lon, R_PAD)).applyMatrix4(ctx.earthMatrix);
       const s = toScreen(w, ctx);
       if (!s) return;
       const d = Math.hypot(s.x - x, s.y - y) - 6;
       if (d < maxPx && (!best || d < best.px)) {
         best = {
           px: d,
-          pick: { kind: 'launch', id: p.key, data: p, world: () => local.clone().applyMatrix4(ctx.earthMatrix) },
+          pick: { kind: 'launch', id: p.key, data: p, world: () => local.clone().multiplyScalar(relief.markerR(p.lat, p.lon, R_PAD)).applyMatrix4(ctx.earthMatrix) },
         };
       }
     });

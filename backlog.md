@@ -11,7 +11,11 @@
 
 - Sky watch: observer points (search / double-click / geolocation), visible ISS·Tiangong·Hubble passes (SGP4, shadow cone, twilight; verified vs Skyfield), 3D pass arcs, ground sky view with horizon ring, planets, daylight scattering, cloud forecast, EN/AZ.
 
+- Terrain: real 3D relief from NOAA ETOPO 2022 (vertex displacement on a camera-centred grid, 1' patches over the big ranges), DEM normals, sun self-shadowing, alpenglow, peaks silhouetted against the atmosphere, 1×–12× exaggeration slider (EN/AZ), markers / tracks / clouds lifted over the mountains, low-altitude sky.
+
 ## Remaining / ideas
+- Terrain: 1' detail only over Himalaya-Tibet, Caucasus, Alps, Andes; elsewhere 3' (~5.5 km). Rockies, East Africa, etc. could get patches too (each adds a few MB).
+- Terrain: MSAA isn't used (a multisampled composer target rendered black); distant ridge silhouettes can shimmer slightly in motion.
 - Sky watch: brightness (magnitude) estimates for passes are not shown — no reliable key-less source for standard magnitudes.
 - Infrared cloud map cannot tell cold land from cloud; over land poleward of ~35° clouds are drawn faint. A visible-band daily mosaic (GIBS VIIRS) could replace it on the day side.
 - Aircraft: OpenSky anonymous quota is 400 credits/day (~100 global calls). The 15-min TTL keeps a day's session inside it.

@@ -10,6 +10,7 @@ import { CameraRig, type View } from './core/rig';
 import { feeds, server, statusBus, type EonetEvent, type FeedName, type Quake } from './data/feeds';
 import { Atmosphere } from './globe/atmosphere';
 import { Earth } from './globe/earth';
+import { loadHeightPatches, loadHeightTexture, relief, RELIEF_MAX, RELIEF_MIN } from './globe/relief';
 import { AircraftLayer } from './layers/aircraft';
 import { AuroraLayer } from './layers/aurora';
 import { EventLayer } from './layers/events';
@@ -121,17 +122,19 @@ export class App {
     const loader = new TextureLoader();
     const res = this.R.maxTexture >= 8192 ? '8k' : '4k';
     let done = 0;
-    const total = 9;
+    const total = 10;
     const step = <T>(p: Promise<T>) =>
       p.then((v) => {
         done++;
         this.bootBar.style.width = `${(done / total) * 60}%`;
         return v;
       });
-    const [day, lights, normal, ocean, landSoft, skyTex, moonTex, stars, consts] = await Promise.all([
+    const [day, lights, height, lift, ocean, landSoft, skyTex, moonTex, stars, consts] = await Promise.all([
       step(loadTex(loader, `/assets/earth_day_${res}.jpg`)),
       step(loadTex(loader, `/assets/earth_lights_${res}.jpg`)),
-      step(loadTex(loader, `/assets/earth_normal_${res}.jpg`)),
+      // NOAA ETOPO 2022 elevation + bathymetry (7200×3600, or 3600×1800 when 8k textures aren't available)
+      step(loadHeightTexture(`/assets/earth_height_${res === '8k' ? 'hi' : 'lo'}.bin`)),
+      step(loadTex(loader, '/assets/earth_lift.png')),
       step(loadTex(loader, `/assets/earth_ocean_${res}.png`)),
       step(loadTex(loader, '/assets/earth_landsoft.png')),
       step(loadTex(loader, `/assets/sky_${res}.jpg`)),
@@ -140,8 +143,12 @@ export class App {
       step(loadJson<Constellation[]>('/assets/constellations.json')),
     ]);
 
-    this.earth = new Earth({ day, lights, normal, ocean, landSoft }, this.R.renderer);
+    relief.setLift(lift);
+    // 1 arc-min patches over the big ranges (after the global grid: they raise it to their summits).
+    const patches = await loadHeightPatches('/assets/earth_height_patches.bin');
+    this.rig.groundAt = (n) => relief.groundAtLocal(n);
     this.atmosphere = new Atmosphere();
+    this.earth = new Earth({ day, lights, ocean, landSoft, height, patches }, this.R.renderer, this.atmosphere.scatterUniforms);
     this.sky = new Sky(skyTex, stars, consts, this.R.renderer.getPixelRatio());
     this.sun = new Sun();
     this.moon = new Moon(moonTex);
@@ -170,6 +177,7 @@ export class App {
       startView.lat = Number(params.get('lat'));
       startView.lon = Number(params.get('lon'));
       startView.dist = Number(params.get('dist') ?? 3.2);
+      if (params.has('hdg')) startView.hdg = Number(params.get('hdg'));
     }
     const intro = !reducedMotion && !params.has('nointro');
     this.rig.set(intro ? { ...startView, dist: 30, lon: startView.lon - 55 } : { ...startView });
@@ -630,12 +638,12 @@ export class App {
       layerRow({
         label: s.layerClouds,
         color: '#e6eef8',
-        on: this.earth.clouds.visible,
+        on: this.earth.cloudsOn,
         meta: s.metaLive,
         key: '7',
         toggle: () => {
-          this.cloudsUserOff = this.earth.clouds.visible;
-          this.earth.setCloudsVisible(!this.earth.clouds.visible);
+          this.cloudsUserOff = this.earth.cloudsOn;
+          this.earth.setCloudsVisible(!this.earth.cloudsOn);
         },
       }),
     );
@@ -652,7 +660,32 @@ export class App {
         },
       }),
     );
+    rows.push(this.reliefRow());
     this.rail.replaceChildren(...rows);
+  }
+
+  /** Vertical exaggeration of the terrain: 1× (true scale) … 12× (dramatic), logarithmic slider. */
+  private reliefRow() {
+    const s = tr();
+    const toT = (x: number) => Math.log(x / RELIEF_MIN) / Math.log(RELIEF_MAX / RELIEF_MIN);
+    const fromT = (t: number) => RELIEF_MIN * Math.pow(RELIEF_MAX / RELIEF_MIN, t);
+    const fmt = (x: number) => (x < 1.05 ? s.reliefTrue : `${x < 10 ? x.toFixed(1).replace(/\.0$/, '') : x.toFixed(0)}×`);
+    const val = h('span.meta.num', {}, fmt(relief.exaggeration));
+    const input = h('input', {
+      type: 'range',
+      min: '0',
+      max: '1',
+      step: '0.001',
+      value: String(toT(relief.exaggeration)),
+      'aria-label': s.reliefAria,
+    }) as HTMLInputElement;
+    input.oninput = () => {
+      const x = fromT(Number(input.value));
+      // Snap to true scale at the left end.
+      relief.setExaggeration(x < 1.05 ? 1 : x);
+      val.textContent = fmt(relief.exaggeration);
+    };
+    return h('div.relief', { title: s.reliefHint }, h('div.rl', {}, h('span.name', {}, s.layerRelief), val), input);
   }
 
   private refreshSources() {
@@ -732,7 +765,7 @@ export class App {
       kind: 'launch',
       id: p.key,
       data: p,
-      world: () => latLonWorld(p.lat, p.lon, 1.0079, ctx.earthMatrix),
+      world: () => latLonWorld(p.lat, p.lon, relief.markerR(p.lat, p.lon, 1.0079), ctx.earthMatrix),
     };
   }
 
@@ -741,12 +774,12 @@ export class App {
   }
 
   selectQuake(q: Quake) {
-    this.select({ kind: 'quake', id: q.id, data: q, world: () => latLonWorld(q.lat, q.lon, 1.0072, this.ctx.earthMatrix) });
+    this.select({ kind: 'quake', id: q.id, data: q, world: () => latLonWorld(q.lat, q.lon, relief.markerR(q.lat, q.lon, 1.0072), this.ctx.earthMatrix) });
   }
 
   selectEvent(e: EonetEvent) {
     const g = e.geometry[e.geometry.length - 1];
-    this.select({ kind: 'event', id: e.id, data: e, world: () => latLonWorld(g.lat, g.lon, 1.0078, this.ctx.earthMatrix) });
+    this.select({ kind: 'event', id: e.id, data: e, world: () => latLonWorld(g.lat, g.lon, relief.markerR(g.lat, g.lon, 1.0078), this.ctx.earthMatrix) });
   }
 
   select(p: Pick | null, fly = true) {
@@ -953,7 +986,9 @@ export class App {
       } else if (k >= '1' && k <= '8') {
         const btns = this.rail.querySelectorAll<HTMLButtonElement>(':scope > button.layer');
         btns[Number(k) - 1]?.click();
-      } else if (k === '+' || k === '=') this.rig.zoomBy(0.8);
+      } else if (k === 'q') this.rig.rotateBy(-15);
+      else if (k === 'e') this.rig.rotateBy(15);
+      else if (k === '+' || k === '=') this.rig.zoomBy(0.8);
       else if (k === '-') this.rig.zoomBy(1.25);
     });
   }
@@ -1095,7 +1130,7 @@ export class App {
       kind: 'place',
       id: 'place',
       data: w.place,
-      world: () => latLonWorld(w.place!.lat, w.place!.lon, 1.0012, this.ctx.earthMatrix),
+      world: () => latLonWorld(w.place!.lat, w.place!.lon, relief.markerR(w.place!.lat, w.place!.lon, 1.0012), this.ctx.earthMatrix),
     };
   }
 
@@ -1401,6 +1436,46 @@ export class App {
     );
   }
 
+  /** Terrain follows the camera; standing on the ground (sky watch) flattens it — the observer frame is spherical. */
+  private updateRelief(dt: number) {
+    const cam = this.R.camera;
+    const target = this.skyMode ? 0 : 1;
+    relief.setBlend(relief.blend + (target - relief.blend) * (1 - Math.exp(-dt * 3)));
+    const alt = cam.position.length() - 1;
+    relief.setCameraAltitude(alt);
+    this.earth.update(this.sunDir, this.ctx.t, cam.position);
+    // Near plane follows the height above the ground so low passes over the mountains keep depth precision.
+    const nadir = this.tmpNadir.copy(cam.position).applyAxisAngle(new Vector3(0, 1, 0), -this.rig.earthAngle).normalize();
+    const above = Math.max(alt - relief.groundAtLocal(nadir), 0);
+    const near = Math.min(0.002, Math.max(2e-5, above * 0.3));
+    if (Math.abs(near - cam.near) > cam.near * 0.02) {
+      cam.near = near;
+      cam.updateProjectionMatrix();
+    }
+  }
+  private tmpNadir = new Vector3();
+
+  /**
+   * Flying low inside the atmosphere in daylight: the sky is the bright scattering column, not black space.
+   * Same treatment as the ground view (brighter scattering, stars and satellites washed out), eased in below
+   * ~190 km and with the Sun's altitude under the camera.
+   */
+  private updateLowSky() {
+    if (this.watch?.scene.local.visible) return; // ground view handles its own sky
+    const cam = this.R.camera.position;
+    const alt = cam.length() - 1;
+    const low = 1 - Math.min(1, Math.max(0, (alt - 0.004) / 0.026));
+    const sunAlt = Math.asin(Math.max(-1, Math.min(1, this.tmpNadir.copy(cam).normalize().dot(this.sunDir)))) / DEG;
+    const d = low * Math.min(1, Math.max(0, (sunAlt + 12) / 10));
+    this.atmosphere.material.uniforms.sunIntensity.value = 5 * (1 + low);
+    if (d <= 0 && !this.lowSkyActive) return;
+    this.lowSkyActive = d > 0;
+    this.sky.starMaterial.uniforms.uGain.value = 1 - 0.97 * d;
+    this.sats.mat.uniforms.uGain.value = 1 - 0.95 * d;
+    this.sky.skyMaterial.uniforms.gain.value = 0.55 * (1 - 0.98 * d);
+  }
+  private lowSkyActive = false;
+
   // ------------------------------------------------------------------ loop ----
   private loop = () => {
     requestAnimationFrame(this.loop);
@@ -1426,13 +1501,14 @@ export class App {
     this.sky.group.matrix.setPosition(this.R.camera.position);
     this.sky.group.matrixWorldNeedsUpdate = true;
 
-    this.earth.update(this.sunDir, ctx.t);
     this.atmosphere.update(this.sunDir);
     this.moon.update(this.moonPos, this.sunDir);
     this.sky.update(ctx.t);
     for (const l of this.layers) l.update(ctx);
     this.rig.update(dt);
     this.updateSkyScene(ctx.t);
+    this.updateRelief(dt);
+    this.updateLowSky();
     this.sun.update(this.sunDir, ctx.t, this.R.camera.position);
     // Close to the surface the bloom radius covers whole cities: ease it off with altitude.
     const alt = this.R.camera.position.length() - 1;

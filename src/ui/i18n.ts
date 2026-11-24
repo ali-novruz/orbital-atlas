@@ -119,6 +119,10 @@ export interface Translations {
   layerAircraft: string;
   layerClouds: string;
   layerConstellations: string;
+  layerRelief: string;
+  reliefTrue: string;
+  reliefAria: string;
+  reliefHint: string;
 
   satGroups: Record<string, string>;
   eventCategories: Record<string, string>;
@@ -349,6 +353,10 @@ const EN: Translations = {
   layerAircraft: 'Aircraft',
   layerClouds: 'Clouds',
   layerConstellations: 'Constellations',
+  layerRelief: 'Terrain relief',
+  reliefTrue: 'true scale',
+  reliefAria: 'Terrain relief exaggeration',
+  reliefHint: 'Vertical exaggeration of mountains (NOAA ETOPO 2022 elevation). Right-drag or Q / E turns the view.',
 
   satGroups: {
     station: 'Crewed stations',
@@ -399,7 +407,7 @@ const EN: Translations = {
   sourceError: 'error',
   sourceStale: (age) => `stale · ${age}`,
   sourcesAttribution:
-    'Imagery: NASA Blue Marble NG and Black Marble (GIBS), NASA SVS Deep Star Maps 2020, NASA LRO Moon, Solar System Scope relief (CC BY 4.0). Stars: HYG database. Live clouds: clouds.matteason.co.uk, an infrared composite of geostationary satellites refreshed every 3 h; because cold land looks like cloud in infrared, clouds over land poleward of ~35° are drawn faint.',
+    'Imagery: NASA Blue Marble NG and Black Marble (GIBS), NASA SVS Deep Star Maps 2020, NASA LRO Moon. Terrain and sea-floor relief: NOAA NCEI ETOPO 2022 (1 arc-min, shown with adjustable vertical exaggeration). Stars: HYG database. Live clouds: clouds.matteason.co.uk, an infrared composite of geostationary satellites refreshed every 3 h; because cold land looks like cloud in infrared, clouds over land poleward of ~35° are drawn faint, as are clouds over high plateaus such as Tibet.',
 
   panelAria: 'Briefing and details',
   briefingAria: 'Briefing',
@@ -635,6 +643,10 @@ const AZ: Translations = {
   layerAircraft: 'Təyyarələr',
   layerClouds: 'Buludlar',
   layerConstellations: 'Bürclər',
+  layerRelief: 'Yer relyefi',
+  reliefTrue: 'real miqyas',
+  reliefAria: 'Relyefin şaquli şişirdilməsi',
+  reliefHint: 'Dağların şaquli şişirdilməsi (NOAA ETOPO 2022 hündürlük məlumatı). Sağ düymə ilə sürüşdürmə və ya Q / E görünüşü döndərir.',
 
   satGroups: {
     station: 'Ekipajlı stansiyalar',
@@ -685,7 +697,7 @@ const AZ: Translations = {
   sourceError: 'xəta',
   sourceStale: (age) => `köhnəlmiş · ${age}`,
   sourcesAttribution:
-    'Təsvirlər: NASA Blue Marble NG və Black Marble (GIBS), NASA SVS Deep Star Maps 2020, NASA LRO Ay, Solar System Scope relyefi (CC BY 4.0). Ulduzlar: HYG bazası. Canlı buludlar: clouds.matteason.co.uk — geostasionar peyklərin hər 3 saatdan bir yenilənən infraqırmızı kompoziti; soyuq quru səthi infraqırmızıda bulud kimi göründüyündən ~35° enliyindən qütblərə doğru quru üzərindəki buludlar solğun göstərilir.',
+    'Təsvirlər: NASA Blue Marble NG və Black Marble (GIBS), NASA SVS Deep Star Maps 2020, NASA LRO Ay. Quru və okean dibi relyefi: NOAA NCEI ETOPO 2022 (1 qövs dəqiqəsi, tənzimlənən şaquli şişirtmə ilə). Ulduzlar: HYG bazası. Canlı buludlar: clouds.matteason.co.uk — geostasionar peyklərin hər 3 saatdan bir yenilənən infraqırmızı kompoziti; soyuq quru səthi infraqırmızıda bulud kimi göründüyündən ~35° enliyindən qütblərə doğru quru üzərindəki və Tibet kimi yüksək yaylalar üzərindəki buludlar solğun göstərilir.',
 
   panelAria: 'İcmal və təfərrüatlar',
   briefingAria: 'İcmal',

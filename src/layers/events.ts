@@ -22,6 +22,7 @@ import { latLonToLocal } from '../astro/astro';
 import type { EonetEvent } from '../data/feeds';
 import { TANGENT_FRAME } from './glsl';
 import { toScreen, type FrameCtx, type Layer, type Pick } from './types';
+import { RELIEF_GLSL, relief } from '../globe/relief';
 
 const R_EV = 1.0078;
 
@@ -43,6 +44,7 @@ export const EVENT_STYLE: Record<string, { color: string; glyph: number; label: 
 
 const VERT = /* glsl */ `
   ${TANGENT_FRAME}
+  ${RELIEF_GLSL}
   attribute vec3 aCenter;
   attribute vec3 aColor;
   attribute float aGlyph;
@@ -64,7 +66,7 @@ const VERT = /* glsl */ `
     vec3 e, n;
     tangentFrame(aCenter, e, n);
     float s = aSize * uScale * (1.0 + vSel * 0.5);
-    vec3 p = aCenter * ${R_EV} + (e * position.x + n * position.y) * s;
+    vec3 p = aCenter * markerR(aCenter, ${R_EV}) + (e * position.x + n * position.y) * s;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
   }
 `;
@@ -129,7 +131,7 @@ export class EventLayer implements Layer {
       transparent: true,
       depthWrite: false,
       blending: AdditiveBlending,
-      uniforms: { uTime: new Uniform(0), uScale: new Uniform(1), uSel: new Uniform(-1) },
+      uniforms: { ...relief.uniforms, uTime: new Uniform(0), uScale: new Uniform(1), uSel: new Uniform(-1) },
     });
     this.group.add(this.tracks);
   }
@@ -205,7 +207,7 @@ export class EventLayer implements Layer {
       geo.setAttribute('color', new BufferAttribute(new Float32Array(cols), 3));
       const line = new Line(
         geo,
-        new LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.85, blending: AdditiveBlending, depthWrite: false }),
+        relief.liftMaterial(new LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.85, blending: AdditiveBlending, depthWrite: false })),
       );
       line.renderOrder = 11;
       this.tracks.add(line);
@@ -231,7 +233,7 @@ export class EventLayer implements Layer {
     if (!this.visible) return null;
     let best: { pick: Pick; px: number } | null = null;
     this.events.forEach((e, i) => {
-      const w = this.tmp.copy(this.local[i]).multiplyScalar(R_EV).applyMatrix4(ctx.earthMatrix);
+      const w = this.tmp.copy(this.local[i]).multiplyScalar(relief.markerRLocal(this.local[i], R_EV)).applyMatrix4(ctx.earthMatrix);
       const s = toScreen(w, ctx);
       if (!s) return;
       const d = Math.hypot(s.x - x, s.y - y) - (e.category === 'severeStorms' ? 12 : 4);
@@ -243,7 +245,7 @@ export class EventLayer implements Layer {
             kind: 'event',
             id: e.id,
             data: e,
-            world: () => local.clone().multiplyScalar(R_EV).applyMatrix4(ctx.earthMatrix),
+            world: () => local.clone().multiplyScalar(relief.markerRLocal(local, R_EV)).applyMatrix4(ctx.earthMatrix),
           },
         };
       }

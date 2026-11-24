@@ -23,6 +23,7 @@ import { toScreen, type FrameCtx, type Layer, type Pick } from './types';
 import type { SatCategory, SatMeta } from './sat.worker';
 import type { Pass } from '../sky/passes';
 import SatWorker from './sat.worker?worker';
+import { relief } from '../globe/relief';
 
 export const SAT_GROUPS: { id: string; label: string; color: string; cats: SatCategory[] }[] = [
   { id: 'station', label: 'Crewed stations', color: '#ffd27a', cats: ['station'] },
@@ -361,7 +362,7 @@ export class SatelliteLayer implements Layer {
     tg.setAttribute('color', new BufferAttribute(new Float32Array(tc), 3));
     this.trackLine = new Line(
       tg,
-      new LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.8, blending: AdditiveBlending, depthWrite: false }),
+      relief.liftMaterial(new LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.8, blending: AdditiveBlending, depthWrite: false })),
     );
     this.trackLine.renderOrder = 19;
     this.trackLine.frustumCulled = false;

@@ -18,8 +18,9 @@ import { latLonToLocal } from '../astro/astro';
 import type { Quake } from '../data/feeds';
 import { AGE_COLOR, TANGENT_FRAME } from './glsl';
 import { toScreen, type FrameCtx, type Layer, type Pick } from './types';
+import { RELIEF_GLSL, relief } from '../globe/relief';
 
-const R_DISC = 1.0072; // just above the cloud deck so markers stay readable
+const R_DISC = 1.0072; // just above the cloud deck (plus the terrain lift) so markers stay readable
 const EPOCH0 = Date.UTC(2026, 0, 1); // float precision anchor for times (hours)
 
 export function quakeSize(mag: number) {
@@ -28,6 +29,7 @@ export function quakeSize(mag: number) {
 
 const DISC_VERT = /* glsl */ `
   ${TANGENT_FRAME}
+  ${RELIEF_GLSL}
   attribute vec3 aCenter;
   attribute float aMag;
   attribute float aTime;
@@ -50,7 +52,7 @@ const DISC_VERT = /* glsl */ `
     vec3 e, n;
     tangentFrame(aCenter, e, n);
     float s = qsize(aMag) * uSize * (vAge < 24.0 ? 2.4 : 1.4) * (1.0 + vSel * 0.6);
-    vec3 p = aCenter * ${R_DISC.toFixed(5)} + (e * position.x + n * position.y) * s;
+    vec3 p = aCenter * markerR(aCenter, ${R_DISC.toFixed(5)}) + (e * position.x + n * position.y) * s;
     if (vAge < 0.0) p = vec3(0.0); // future relative to sim time: collapse
     gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
   }
@@ -89,6 +91,7 @@ const DISC_FRAG = /* glsl */ `
 `;
 
 const BEAM_VERT = /* glsl */ `
+  ${RELIEF_GLSL}
   attribute vec3 aCenter;
   attribute float aMag;
   attribute float aTime;
@@ -100,13 +103,14 @@ const BEAM_VERT = /* glsl */ `
     vAge = uNow - aTime;
     vH = position.y;
     vX = position.x;
-    float h = 0.012 * pow(max(aMag - 4.0, 0.2), 1.6);
-    vec3 base = aCenter * ${R_DISC.toFixed(5)};
+    // Pillar and its width shrink with the marker hover height when the camera is low over the ground.
+    float h = 0.012 * pow(max(aMag - 4.0, 0.2), 1.6) * uMarkerK;
+    vec3 base = aCenter * markerR(aCenter, ${R_DISC.toFixed(5)});
     vec3 wp = (modelMatrix * vec4(base, 1.0)).xyz;
     vec3 up = normalize(mat3(modelMatrix) * aCenter);
     vec3 view = normalize(cameraPosition - wp);
     vec3 side = normalize(cross(up, view));
-    float w = 0.0011 + 0.0004 * aMag;
+    float w = (0.0011 + 0.0004 * aMag) * max(uMarkerK, 0.15);
     vec3 p = wp + up * (position.y * h) + side * (position.x * w);
     if (vAge < 0.0 || aMag < 4.5) p = vec3(0.0);
     gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
@@ -143,7 +147,7 @@ export class QuakeLayer implements Layer {
       transparent: true,
       depthWrite: false,
       blending: AdditiveBlending,
-      uniforms: { uNow: new Uniform(0), uTime: new Uniform(0), uSel: new Uniform(-1), uSize: new Uniform(1) },
+      uniforms: { ...relief.uniforms, uNow: new Uniform(0), uTime: new Uniform(0), uSel: new Uniform(-1), uSize: new Uniform(1) },
     });
     this.beamMat = new ShaderMaterial({
       vertexShader: BEAM_VERT,
@@ -151,7 +155,7 @@ export class QuakeLayer implements Layer {
       transparent: true,
       depthWrite: false,
       blending: AdditiveBlending,
-      uniforms: { uNow: new Uniform(0) },
+      uniforms: { ...relief.uniforms, uNow: new Uniform(0) },
     });
   }
 
@@ -218,7 +222,7 @@ export class QuakeLayer implements Layer {
   }
 
   worldOf(i: number, out = new Vector3()) {
-    return out.copy(this.local[i]).multiplyScalar(R_DISC);
+    return out.copy(this.local[i]).multiplyScalar(relief.markerRLocal(this.local[i], R_DISC));
   }
 
   pick(x: number, y: number, ctx: FrameCtx, maxPx: number) {
@@ -227,7 +231,7 @@ export class QuakeLayer implements Layer {
     for (let i = this.quakes.length - 1; i >= 0; i--) {
       const q = this.quakes[i];
       if (q.time > ctx.now) continue;
-      const w = this.tmp.copy(this.local[i]).multiplyScalar(R_DISC).applyMatrix4(ctx.earthMatrix);
+      const w = this.worldOf(i, this.tmp).applyMatrix4(ctx.earthMatrix);
       const s = toScreen(w, ctx);
       if (!s) continue;
       const d = Math.hypot(s.x - x, s.y - y) - Math.min(q.mag * 1.5, 10);

@@ -1,9 +1,10 @@
 /**
  * Cinematic camera rig.
  *
- * Globe mode: the user looks at a surface point (lat/lon, Earth-fixed). The camera sits "south" of it at
- * distance D from the Earth centre and pitches up as it gets close, so low passes show the limb, the
- * atmosphere and the horizon instead of a flat map.
+ * Globe mode: the user looks at a surface point (lat/lon, Earth-fixed). The camera sits behind it (opposite the
+ * heading, north by default) at distance D from the Earth centre and pitches up as it gets close; at the lowest
+ * altitudes it looks almost level, so mountain ranges stand against the horizon and the atmosphere.
+ * The camera never goes below the terrain (exaggerated relief) under it.
  * Target mode: the camera orbits a moving point (a satellite, the Moon) in the inertial frame.
  * Every change of mode is a flight: camera position is slerped around the Earth (with an arc lift) so
  * transitions never cut through the planet.
@@ -11,7 +12,8 @@
 import { MathUtils, Matrix4, PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import { DEG, latLonToLocal } from '../astro/astro';
 
-export type GlobeView = { kind: 'globe'; lat: number; lon: number; dist: number };
+/** hdg: compass direction the camera faces (degrees, 0 = north). */
+export type GlobeView = { kind: 'globe'; lat: number; lon: number; dist: number; hdg?: number };
 export type TargetView = {
   kind: 'target';
   get: () => Vector3;
@@ -45,7 +47,7 @@ const tmpQ = new Quaternion();
 const smooth = (x: number, a: number, b: number) => MathUtils.smoothstep(x, a, b);
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
-export const GLOBE_MIN = 1.045;
+export const GLOBE_MIN = 1.0012;
 export const GLOBE_MAX = 60;
 
 export class CameraRig {
@@ -78,6 +80,8 @@ export class CameraRig {
   onClick: (x: number, y: number) => void = () => {};
   onHover: (x: number, y: number) => void = () => {};
   onUserInput: () => void = () => {};
+  /** Terrain height (scene units, already exaggerated) under a body-fixed unit direction. */
+  groundAt: (bodyDir: Vector3) => number = () => 0;
 
   constructor(public camera: PerspectiveCamera, private dom: HTMLElement) {
     this.baseFov = camera.fov;
@@ -154,8 +158,10 @@ export class CameraRig {
   }
 
   // --- input -----------------------------------------------------------
+  private rotating = false;
   private down = (e: PointerEvent) => {
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    this.rotating = e.pointerType === 'mouse' && e.button === 2;
+    if (e.button !== 0 && e.pointerType === 'mouse' && !this.rotating) return;
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     this.dragMoved = 0;
     if (this.pointers.size === 2) this.pinchDist = this.pinchSpan();
@@ -182,6 +188,11 @@ export class CameraRig {
     }
     this.dragMoved += Math.abs(dx) + Math.abs(dy);
     if (this.dragMoved < 3) return;
+    if (this.rotating) {
+      this.rotateBy(dx * 0.25);
+      this.markInput();
+      return;
+    }
     this.applyDrag(dx, dy);
     this.vel.x = dx;
     this.vel.y = dy;
@@ -191,7 +202,8 @@ export class CameraRig {
   private up = (e: PointerEvent) => {
     if (!this.pointers.has(e.pointerId)) return;
     this.pointers.delete(e.pointerId);
-    if (this.pointers.size === 0 && this.dragMoved < 5 && e.target === this.dom) this.onClick(e.clientX, e.clientY);
+    if (this.pointers.size === 0 && this.dragMoved < 5 && e.target === this.dom && !this.rotating) this.onClick(e.clientX, e.clientY);
+    if (this.pointers.size === 0) this.rotating = false;
     if (this.pointers.size < 2) this.pinchDist = 0;
   };
 
@@ -207,6 +219,13 @@ export class CameraRig {
     return Math.hypot(a.x - b.x, a.y - b.y) || 1;
   }
 
+  /** Turn the globe view's heading (degrees, clockwise). */
+  rotateBy(deg: number) {
+    const v = this.view;
+    if (v.kind !== 'globe' || this.transition) return;
+    v.hdg = ((((v.hdg ?? 0) + deg) % 360) + 360) % 360;
+  }
+
   private applyDrag(dx: number, dy: number) {
     const v = this.view;
     if (this.transition) return;
@@ -218,8 +237,12 @@ export class CameraRig {
     }
     if (v.kind === 'globe') {
       const k = MathUtils.clamp((v.dist - 1) * 0.0021, 0.00006, 0.004) / DEG; // deg per px
-      v.lon -= dx * k / Math.max(0.25, Math.cos(v.lat * DEG));
-      v.lat = MathUtils.clamp(v.lat + dy * k, -84, 84);
+      // Screen up = heading: rotate the drag into east / north.
+      const h = (v.hdg ?? 0) * DEG;
+      const dE = -dx * Math.cos(h) + dy * Math.sin(h);
+      const dN = dx * Math.sin(h) + dy * Math.cos(h);
+      v.lon += (dE * k) / Math.max(0.25, Math.cos(v.lat * DEG));
+      v.lat = MathUtils.clamp(v.lat + dN * k, -84, 84);
     } else {
       v.az -= dx * 0.005;
       v.el = MathUtils.clamp(v.el + dy * 0.005, -1.45, 1.45);
@@ -230,7 +253,8 @@ export class CameraRig {
   /** Auto pitch (radians) for a camera at distance D: look toward the horizon when low. */
   static pitchFor(dist: number) {
     const alt = dist - 1;
-    return (1 - MathUtils.smoothstep(alt, 0.06, 1.1)) * 52 * DEG;
+    // 52° when low; below ~380 km keep raising the head until it is nearly level (86°) at ~10 km.
+    return ((1 - MathUtils.smoothstep(alt, 0.06, 1.1)) * 52 + (1 - MathUtils.smoothstep(alt, 0.0016, 0.06)) * 34) * DEG;
   }
 
   /** Angular offset β (rad) between the camera nadir and the looked-at surface point for pitch p. */
@@ -267,17 +291,20 @@ export class CameraRig {
       const pitch = CameraRig.pitchFor(view.dist);
       const beta = CameraRig.betaFor(view.dist, pitch);
       const rot = this.earthAngle;
-      const look = latLonToLocal(view.lat, view.lon, 1, new Vector3()).applyAxisAngle(Y, rot);
-      // Camera nadir = look point moved south by beta along its meridian.
-      const camDir = latLonToLocal(view.lat - beta / DEG, view.lon, 1, new Vector3()).applyAxisAngle(Y, rot);
-      const pos = camDir.multiplyScalar(view.dist);
+      const look = latLonToLocal(view.lat, view.lon, 1, new Vector3());
+      // Forward (heading) in the local tangent plane of the look point.
+      const la = view.lat * DEG;
+      const lo = view.lon * DEG;
+      const h = (view.hdg ?? 0) * DEG;
+      const fwd = new Vector3(-Math.sin(la) * Math.cos(lo), Math.cos(la), Math.sin(la) * Math.sin(lo))
+        .multiplyScalar(Math.cos(h))
+        .add(new Vector3(-Math.sin(lo), 0, -Math.cos(lo)).multiplyScalar(Math.sin(h)));
+      // Camera nadir = look point moved back (against the heading) by beta along the great circle.
+      const camDir = look.clone().multiplyScalar(Math.cos(beta)).addScaledVector(fwd, -Math.sin(beta)).normalize();
+      const pos = camDir.applyAxisAngle(Y, rot).multiplyScalar(view.dist);
       // When high above, look at the centre (identical line of sight, but stable).
-      const lookPt = beta === 0 ? new Vector3() : look;
-      const north = latLonToLocal(Math.min(view.lat + 1, 89.9), view.lon, 1, new Vector3())
-        .applyAxisAngle(Y, rot)
-        .sub(look)
-        .normalize();
-      return { pos, look: lookPt, up: north };
+      const lookPt = beta === 0 ? new Vector3() : look.applyAxisAngle(Y, rot);
+      return { pos, look: lookPt, up: fwd.applyAxisAngle(Y, rot) };
     }
     const target = view.get();
     const off = new Vector3(
@@ -301,6 +328,13 @@ export class CameraRig {
       this.vel.x *= decay;
       this.vel.y *= decay;
     }
+    // Never below the (exaggerated) terrain under the camera.
+    if (v.kind === 'globe') {
+      const nadir = tmpA.copy(this.camera.position).applyAxisAngle(Y, -this.earthAngle).normalize();
+      const minD = Math.max(GLOBE_MIN, 1 + this.groundAt(nadir) + 0.0005);
+      if (this.distTarget < minD) this.distTarget = minD;
+      if (v.dist < minD) v.dist = minD;
+    }
     // Smooth zoom
     const k = 1 - Math.exp(-dt * 7);
     v.dist += (this.distTarget - v.dist) * k;
@@ -310,7 +344,8 @@ export class CameraRig {
     // Idle drift
     if (this.autoRotate && v.kind === 'globe' && !this.transition && this.idleSeconds > 12) {
       const ramp = MathUtils.smoothstep(this.idleSeconds, 12, 18);
-      v.lon += dt * 2.2 * ramp;
+      // Same apparent drift on screen at any height (2.2°/s at the default distance would be ~250 km/s low down).
+      v.lon += dt * 2.2 * ramp * Math.min(1, (v.dist - 1) / 2.2);
     }
 
     const d = this.desired(v);

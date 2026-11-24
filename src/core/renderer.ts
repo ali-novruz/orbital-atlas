@@ -7,6 +7,7 @@ import {
   Uniform,
   Vector2,
   WebGLRenderer,
+  WebGLRenderTarget,
 } from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
@@ -77,9 +78,15 @@ export class Renderer {
 
     this.camera = new PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.002, 6000);
 
-    this.composer = new EffectComposer(this.renderer);
-    this.composer.renderTarget1.texture.type = HalfFloatType;
-    this.composer.renderTarget2.texture.type = HalfFloatType;
+    // Scene target: half float for HDR bloom plus a stencil buffer (terrain marks its pixels so the sky shell
+    // skips them). No MSAA: a multisampled target here renders black through the pass chain.
+    const pr = this.renderer.getPixelRatio();
+    const rt = new WebGLRenderTarget(window.innerWidth * pr, window.innerHeight * pr, {
+      type: HalfFloatType,
+      depthBuffer: true,
+      stencilBuffer: true,
+    });
+    this.composer = new EffectComposer(this.renderer, rt);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloom = new UnrealBloomPass(new Vector2(window.innerWidth, window.innerHeight), 0.7, 0.5, 1.7);
     this.composer.addPass(this.bloom);

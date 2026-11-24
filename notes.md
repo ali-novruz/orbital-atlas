@@ -30,7 +30,8 @@ Tarayıcıda çalışan, canlı gerçek veriyle beslenen 3D Dünya / uzay / kür
 - Gündüz: NASA GIBS WMS `BlueMarble_NextGeneration` 8192x4096
 - Gece: NASA GIBS `VIIRS_Black_Marble` 8192x4096
 - Kara/su maskesi: GIBS `OSM_Land_Water_Map`
-- Normal: Solar System Scope 8k_earth_normal_map (CC BY 4.0)
+- Yükselti + batimetri: NOAA NCEI ETOPO 2022 60" surface (THREDDS OPeNDAP, ngdc.noaa.gov). Tam dosya 478 MB ve sunucu ~50 KB/s/akış → OPeNDAP ile 3' adımlı global + 1' bölge blokları (Himalaya-Tibet, Kafkas, Alpler, And) paralel çekildi. `scripts/build_terrain.py`.
+- 60" hücreler ortalama: tek zirveler biraz alçak okunur (Everest hücresi ~8.16 km).
 - Gökyüzü: NASA SVS Deep Star Maps 2020 (starmap_2020_8k.exr, ekvatoral koordinat)
 - Yıldızlar: HYG v4.1 (mag < 6.5)
 - Ay: NASA SVS CGI Moon Kit lroc_color_poles_4k

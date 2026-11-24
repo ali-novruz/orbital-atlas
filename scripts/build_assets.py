@@ -6,7 +6,6 @@ Usage:  python -I scripts/build_assets.py <raw_dir> <out_dir>
   day_8k.jpg        NASA GIBS BlueMarble_NextGeneration (8192x4096, EPSG:4326)
   night_8k.jpg      NASA GIBS VIIRS_Black_Marble (8192x4096)
   land_8k.png       NASA GIBS OSM_Land_Water_Map (8192x4096; 75=land, 128=water)
-  normal_8k.tif     Solar System Scope 8k_earth_normal_map (CC BY 4.0)
   starmap.raw       NASA SVS Deep Star Maps 2020 8k EXR decoded by ffmpeg to gbrpf32le
   moon_4k.tif       NASA SVS CGI Moon Kit lroc_color_poles_4k
   hyg.csv           HYG database v4.1
@@ -46,13 +45,7 @@ warm = np.clip((nt[..., 0] - 0.9 * nt[..., 2]) / 0.2, 0, 1) * nt[..., 0]
 lights = Image.fromarray((np.clip(warm, 0, 1) * 255 + 0.5).astype(np.uint8), "L")
 save_pair(lights, "earth_lights", 92)
 
-# --- Normal map (Solar System Scope; blue channel is constant, re-normalise) ---
-n = np.asarray(Image.open(os.path.join(raw, "normal_8k.tif")).convert("RGB")).astype(np.float32) / 255.0
-nx, ny = n[..., 0] * 2 - 1, n[..., 1] * 2 - 1
-nz = np.ones_like(nx)
-ln = np.sqrt(nx * nx + ny * ny + nz * nz)
-nn = np.stack([nx / ln, ny / ln, nz / ln], -1) * 0.5 + 0.5
-save_pair(Image.fromarray((nn * 255 + 0.5).astype(np.uint8)), "earth_normal", 92)
+# Terrain relief (elevation + bathymetry) is built separately: scripts/build_terrain.py (NOAA ETOPO 2022).
 
 # --- Ocean mask (1 = water) ---------------------------------------------
 land = np.asarray(Image.open(os.path.join(raw, "land_8k.png")).convert("L")).astype(np.float32)

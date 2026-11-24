@@ -26,6 +26,7 @@ Node 20+ is required. The first start downloads the satellite catalogue from Cel
 |---|---|---|
 | Earth day side | NASA Blue Marble Next Generation (GIBS), 8K | static |
 | City lights | NASA Black Marble (VIIRS), warm emitters only | static |
+| 3D terrain + sea floor | NOAA NCEI ETOPO 2022 (3′ global, 1′ over Himalaya-Tibet, Caucasus, Alps, Andes), vertex-displaced, 1×–12× exaggeration | static |
 | Clouds | clouds.matteason.co.uk geostationary IR composite (updated every 3 h upstream) | polled hourly |
 | Sun position, terminator, Moon | astronomy-engine ephemeris (real time) | every frame |
 | Stars & Milky Way | NASA SVS Deep Star Maps 2020, HYG v4.1 catalogue | static |
@@ -88,11 +89,15 @@ Satellite dossier → **Ride along** follows the satellite in space.
 - `server/api.ts` — live-data gateway: one route per feed, TTL + atomic disk cache, upstream back-off,
   payload trimming. Upstream failures are reported, never papered over.
 - `src/astro/` — reference frames (true equator & equinox of date), sidereal time, Sun/Moon.
-- `src/globe/` — Earth shader (day/night, ocean glint, relief, cloud shadows) and single-scattering atmosphere.
+- `src/globe/` — displaced terrain (camera-centred log-polar grid, ETOPO heights, DEM normals, sun self-shadowing,
+  alpenglow), single-scattering atmosphere (the terrain integrates in-scatter to the real surface so peaks cut
+  silhouettes into the limb), `relief.ts` lifts markers / tracks / clouds over the exaggerated mountains.
 - `src/layers/` — instanced GPU layers; satellites are propagated with SGP4 in a worker and extrapolated
   on the GPU with two-body gravity between updates.
 - `src/ui/` — panel, timeline, charts. `src/audio/` — WebAudio synthesis, no samples.
 - `scripts/build_assets.py` — rebuilds `public/assets/` from the raw NASA/HYG sources (see header).
+- `scripts/build_terrain.py` — builds the elevation assets from NOAA ETOPO 2022 OPeNDAP blocks and checks them
+  (Everest, Elbrus, Mont Blanc, Aconcagua, Mariana Trench, Baku).
 
-Texture credits: NASA Earth Observatory / GIBS, NASA SVS, NASA LRO, Solar System Scope (CC BY 4.0),
+Texture credits: NASA Earth Observatory / GIBS, NASA SVS, NASA LRO, NOAA NCEI ETOPO 2022,
 HYG Database, d3-celestial (BSD-3).

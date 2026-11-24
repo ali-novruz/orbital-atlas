@@ -21,7 +21,7 @@ import type { FrameCtx, Layer, Pick } from './layers/types';
 import { toScreen } from './layers/types';
 import { Moon, Sun } from './space/bodies';
 import { Sky, type Constellation, type StarCatalog } from './space/sky';
-import { jwstPosition, MODEL_SPECS, modelForSatellite, NORAD_HUBBLE, SpacecraftManager } from './space/spacecraft';
+import { jwstPosition, MODEL_SPECS, modelForSatellite, NORAD_CHANDRA, NORAD_FERMI, NORAD_HUBBLE, NORAD_TIANGONG, SpacecraftManager } from './space/spacecraft';
 import { h, ICONS, svgIcon } from './ui/dom';
 import { ago, dur, nf0, utcClock, utcDate } from './ui/format';
 import { eventCategoryLabel, feedInfo, getLang, onLangChange, satGroupLabel, setLang, tr, type Lang } from './ui/i18n';
@@ -765,7 +765,16 @@ export class App {
       out.push({ label: t.jwstTitle, kind: t.searchKindObservatory, go: () => this.select(this.jwstPick()) });
     }
     for (const r of this.sats.findByName(s, 6)) {
-      const lbl = r.meta.id === NORAD_HUBBLE ? 'Hubble Space Telescope (HST)' : r.meta.name;
+      const lbl =
+        r.meta.id === NORAD_HUBBLE
+          ? 'Hubble Space Telescope (HST)'
+          : r.meta.id === NORAD_TIANGONG
+            ? 'Tiangong · CSS (Tianhe)'
+            : r.meta.id === NORAD_CHANDRA
+              ? 'Chandra X-ray Observatory (CXO)'
+              : r.meta.id === NORAD_FERMI
+                ? 'Fermi Space Telescope (GLAST)'
+                : r.meta.name;
       out.push({ label: lbl, kind: t.searchKindSatellite(r.meta.id), go: () => this.select(this.satPick(r.index)) });
     }
     const words = (txt: string) => txt.toLowerCase().split(/[^a-z0-9]+/);

@@ -13,7 +13,7 @@
 
 - Terrain: real 3D relief from NOAA ETOPO 2022 (vertex displacement on a camera-centred grid, 1' patches over the big ranges), DEM normals, sun self-shadowing, alpenglow, peaks silhouetted against the atmosphere, 1×–12× exaggeration slider (EN/AZ), markers / tracks / clouds lifted over the mountains, low-altitude sky.
 
-- 3D spacecraft & rockets: official public-domain NASA 3D Resources GLBs (ISS IGOAL, Hubble, JWST at Sun–Earth L2, Landsat 8, TDRS-D, Saturn V on launch pads), optimized (Draco/Meshopt/WebP/KTX2) and lazy-loaded on demand with distance LOD, point-to-model crossfade, physical sun lighting, Earthshine bounce, true Earth eclipse shadows (umbra + sunset penumbra), orbital attitude, and EN/AZ UI.
+- 3D spacecraft & rockets: 26 real-world spacecraft & launcher models — 18 optimized GLBs (NASA 3D Resources ISS IGOAL, Hubble, JWST at L2, GOES, Chandra, Fermi, SDO, Aqua, Aura, Landsat 8, Sentinel-6, Suomi NPP, GPM, ICESat-2, TDRS-D, CubeSat, Saturn V + MIT T-shaped Tiangong) plus 8 engineering-accurate PBR models matched to live orbits & launches (SpaceX Starlink flat-panel shark-fin, OneWeb/Kuiper broadband, GPS/Galileo/GLONASS/BeiDou GNSS, Falcon 9 Block 5, Soyuz 2.1b, Long March, Ariane 6/Vega-C, Electron) — lazy-loaded on demand with distance LOD, sun/earthshine/eclipse lighting, realistic attitude, and EN/AZ UI.
 
 ## Remaining / ideas
 - Terrain: 1' detail only over Himalaya-Tibet, Caucasus, Alps, Andes; elsewhere 3' (~5.5 km). Rockies, East Africa, etc. could get patches too (each adds a few MB).

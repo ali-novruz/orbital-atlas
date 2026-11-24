@@ -1,18 +1,18 @@
 /**
- * Real 3D NASA spacecraft & launch vehicle manager with lazy loading, smart distance LOD,
+ * Real 3D spacecraft & launch vehicle manager with lazy loading, smart distance LOD,
  * physically based solar lighting, Earthshine bounce, true Earth eclipse shadows (umbra +
  * atmospheric penumbra sunset tint), and realistic orbital attitude.
  *
- * Models (all public-domain NASA 3D Resources, optimized to GLB):
- *  - iss.glb      : International Space Station (NASA JSC IGOAL, LOD3 meshopt + KTX2)
- *  - hubble.glb   : Hubble Space Telescope (NASA 3D Resources A, Draco + WebP)
- *  - jwst.glb     : James Webb Space Telescope (NASA 3D Resources B, Draco + WebP)
- *  - landsat8.glb : Landsat 8 Earth-observing satellite (generic LEO spacecraft)
- *  - tdrs.glb     : TDRS-D communications satellite (generic MEO/GEO/GNSS/HEO spacecraft)
- *  - rocket.glb   : Saturn V launch vehicle (standing vertically on approached launch pads)
+ * 18 optimized GLB models (official NASA 3D Resources + MIT Tiangong):
+ *  - iss, tiangong, hubble, jwst, chandra, fermi, sdo, goes, aqua, aura,
+ *    landsat8, sentinel6, suomi, gpm, icesat2, tdrs, cubesat, rocket (Saturn V)
  *
- * Zero bytes of 3D assets or decoders are fetched at initial boot: loaders, decoders,
- * procedural space PMREM environment and individual GLBs are initialized lazily on demand.
+ * 8 engineering-accurate procedural PBR models (SpaceX/constellation/active launchers):
+ *  - starlink (10,500+ LEO), broadband (OneWeb/Kuiper), gnss (GPS/Galileo/GLONASS/BeiDou),
+ *    falcon9, soyuz, longmarch, ariane, electron
+ *
+ * Zero bytes of 3D models or decoders are loaded at initial boot: loaders, decoders,
+ * procedural space PMREM environment and models initialize lazily on demand.
  */
 import {
   AdditiveBlending,
@@ -50,12 +50,36 @@ import { relief } from '../globe/relief';
 import type { PadGroup } from '../layers/launches';
 import type { SatMeta } from '../layers/sat.worker';
 import type { FrameCtx } from '../layers/types';
+import { buildProceduralCraft, enhanceNasaPbrMaterial, modelForRocket, type ProceduralId } from './procedural';
 
-export type ModelId = 'iss' | 'hubble' | 'jwst' | 'landsat8' | 'tdrs' | 'rocket';
+export type GlbModelId =
+  | 'iss'
+  | 'tiangong'
+  | 'hubble'
+  | 'jwst'
+  | 'chandra'
+  | 'fermi'
+  | 'sdo'
+  | 'goes'
+  | 'aqua'
+  | 'aura'
+  | 'landsat8'
+  | 'sentinel6'
+  | 'suomi'
+  | 'gpm'
+  | 'icesat2'
+  | 'tdrs'
+  | 'cubesat'
+  | 'rocket';
+
+export type ModelId = GlbModelId | ProceduralId;
 
 export const NORAD_ISS = 25544;
 export const NORAD_HUBBLE = 20580;
 export const NORAD_TIANGONG = 48274;
+export const NORAD_CHANDRA = 25867;
+export const NORAD_FERMI = 33053;
+export const NORAD_SDO = 36395;
 
 /** Sun-Earth L2 nominal distance (km) and halo orbit parameters for JWST. */
 export const JWST_L2_KM = 1_500_000;
@@ -64,7 +88,10 @@ const JWST_HALO_OUT_KM = 115_000;
 const JWST_HALO_PERIOD_MS = 168 * 86_400_000; // ~5.5-month L2 halo period
 
 interface ModelSpec {
-  url: string;
+  /** GLB asset URL (mutually exclusive with procedural). */
+  url?: string;
+  /** Procedural PBR generator id (mutually exclusive with url). */
+  procedural?: ProceduralId;
   /** Target maximum bounding dimension in scene units (Earth radii). */
   targetSize: number;
   /** Distance from camera where 3D LOD begins appearing (Earth radii). */
@@ -75,13 +102,31 @@ interface ModelSpec {
   rideDist: number;
   /** Closest allowed zoom distance (Earth radii). */
   minDist: number;
-  /** Anchor bottom of bounding box at y=0 (true for rockets on pads). */
+  /** Anchor bottom of bounding box at y=0 (true for launch pad rockets). */
   anchorBottom?: boolean;
   /** Canonical alignment rotation applied inside the normalized pivot. */
   alignEuler?: [number, number, number];
 }
 
+const ROCKET_BASE = {
+  targetSize: 0.0085,
+  fadeStart: 0.36,
+  fadeFull: 0.13,
+  rideDist: 0.020,
+  minDist: 0.006,
+  anchorBottom: true,
+} as const;
+
+const SAT_BASE = {
+  targetSize: 0.0105,
+  fadeStart: 0.16,
+  fadeFull: 0.055,
+  rideDist: 0.025,
+  minDist: 0.005,
+} as const;
+
 export const MODEL_SPECS: Record<ModelId, ModelSpec> = {
+  // Crewed stations
   iss: {
     url: '/assets/models/iss.glb',
     targetSize: 0.017,
@@ -89,8 +134,17 @@ export const MODEL_SPECS: Record<ModelId, ModelSpec> = {
     fadeFull: 0.09,
     rideDist: 0.036,
     minDist: 0.007,
-    alignEuler: [0, 0, 0],
   },
+  tiangong: {
+    url: '/assets/models/tiangong.glb',
+    targetSize: 0.0145,
+    fadeStart: 0.22,
+    fadeFull: 0.08,
+    rideDist: 0.031,
+    minDist: 0.006,
+  },
+
+  // Space telescopes & solar/astrophysics observatories
   hubble: {
     url: '/assets/models/hubble.glb',
     targetSize: 0.0105,
@@ -98,7 +152,6 @@ export const MODEL_SPECS: Record<ModelId, ModelSpec> = {
     fadeFull: 0.055,
     rideDist: 0.025,
     minDist: 0.005,
-    alignEuler: [0, 0, 0],
   },
   jwst: {
     url: '/assets/models/jwst.glb',
@@ -107,43 +160,91 @@ export const MODEL_SPECS: Record<ModelId, ModelSpec> = {
     fadeFull: 0.18,
     rideDist: 0.034,
     minDist: 0.007,
-    alignEuler: [0, 0, 0],
   },
-  landsat8: {
-    url: '/assets/models/landsat8.glb',
-    targetSize: 0.010,
-    fadeStart: 0.15,
-    fadeFull: 0.05,
-    rideDist: 0.024,
-    minDist: 0.005,
-    alignEuler: [Math.PI * 0.5, 0, 0],
-  },
-  tdrs: {
-    url: '/assets/models/tdrs.glb',
-    targetSize: 0.011,
-    fadeStart: 0.18,
-    fadeFull: 0.06,
-    rideDist: 0.026,
-    minDist: 0.005,
-    alignEuler: [0, 0, 0],
-  },
-  rocket: {
-    url: '/assets/models/rocket.glb',
-    targetSize: 0.0085,
-    fadeStart: 0.36,
-    fadeFull: 0.13,
-    rideDist: 0.020,
-    minDist: 0.006,
-    anchorBottom: true,
-    alignEuler: [0, 0, 0],
-  },
+  chandra: { url: '/assets/models/chandra.glb', ...SAT_BASE, targetSize: 0.011, rideDist: 0.026 },
+  fermi: { url: '/assets/models/fermi.glb', ...SAT_BASE, targetSize: 0.0105, rideDist: 0.025 },
+  sdo: { url: '/assets/models/sdo.glb', ...SAT_BASE, targetSize: 0.0105, rideDist: 0.025 },
+
+  // Exact Earth-observation, weather & relay spacecraft
+  goes: { url: '/assets/models/goes.glb', ...SAT_BASE, targetSize: 0.011, fadeStart: 0.18, rideDist: 0.026 },
+  tdrs: { url: '/assets/models/tdrs.glb', ...SAT_BASE, targetSize: 0.011, fadeStart: 0.18, rideDist: 0.026 },
+  landsat8: { url: '/assets/models/landsat8.glb', ...SAT_BASE, alignEuler: [Math.PI * 0.5, 0, 0] },
+  aqua: { url: '/assets/models/aqua.glb', ...SAT_BASE },
+  aura: { url: '/assets/models/aura.glb', ...SAT_BASE },
+  sentinel6: { url: '/assets/models/sentinel6.glb', ...SAT_BASE },
+  suomi: { url: '/assets/models/suomi.glb', ...SAT_BASE },
+  gpm: { url: '/assets/models/gpm.glb', ...SAT_BASE },
+  icesat2: { url: '/assets/models/icesat2.glb', ...SAT_BASE },
+  cubesat: { url: '/assets/models/cubesat.glb', targetSize: 0.0075, fadeStart: 0.14, fadeFull: 0.045, rideDist: 0.019, minDist: 0.004 },
+
+  // Engineering-accurate mega-constellation & GNSS spacecraft
+  starlink: { procedural: 'starlink', targetSize: 0.0105, fadeStart: 0.15, fadeFull: 0.05, rideDist: 0.024, minDist: 0.005 },
+  broadband: { procedural: 'broadband', targetSize: 0.0095, fadeStart: 0.15, fadeFull: 0.05, rideDist: 0.023, minDist: 0.005 },
+  gnss: { procedural: 'gnss', targetSize: 0.011, fadeStart: 0.18, fadeFull: 0.06, rideDist: 0.026, minDist: 0.005 },
+
+  // Active launch vehicles on launch pads
+  rocket: { url: '/assets/models/rocket.glb', ...ROCKET_BASE },
+  falcon9: { procedural: 'falcon9', ...ROCKET_BASE },
+  soyuz: { procedural: 'soyuz', ...ROCKET_BASE },
+  longmarch: { procedural: 'longmarch', ...ROCKET_BASE },
+  ariane: { procedural: 'ariane', ...ROCKET_BASE },
+  electron: { procedural: 'electron', ...ROCKET_BASE },
 };
 
-/** Choose the appropriate NASA 3D model for any catalog satellite. */
+function isRocketModel(id: ModelId): boolean {
+  return id === 'rocket' || id === 'falcon9' || id === 'soyuz' || id === 'longmarch' || id === 'ariane' || id === 'electron';
+}
+
+/**
+ * Match every live catalog satellite to its true real-world 3D model (or closest architectural family).
+ */
 export function modelForSatellite(meta: SatMeta): ModelId {
+  // 1. Exact NORAD ID matches for famous spacecraft
   if (meta.id === NORAD_ISS) return 'iss';
+  if (meta.id === NORAD_TIANGONG) return 'tiangong';
   if (meta.id === NORAD_HUBBLE) return 'hubble';
-  if (meta.cat === 'geo' || meta.cat === 'meo' || meta.cat === 'gnss' || meta.cat === 'heo') return 'tdrs';
+  if (meta.id === NORAD_CHANDRA) return 'chandra';
+  if (meta.id === NORAD_FERMI) return 'fermi';
+  if (meta.id === NORAD_SDO) return 'sdo';
+
+  const n = meta.name.toUpperCase();
+
+  // 2. Named crewed stations & exact NASA/NOAA/ESA missions
+  if (/^ISS \(/.test(n)) return 'iss';
+  if (/^CSS \(|TIANHE|TIANGONG|WENTIAN|MENGTIAN/.test(n)) return 'tiangong';
+  if (/^LANDSAT/.test(n)) return 'landsat8';
+  if (/^AQUA$|^TERRA$|^TERRA\b/.test(n)) return 'aqua';
+  if (/^AURA$/.test(n)) return 'aura';
+  if (/^GPM/.test(n)) return 'gpm';
+  if (/^ICESAT/.test(n)) return 'icesat2';
+  if (/^SUOMI|^NOAA \d|^JPSS|^METOP/.test(n)) return 'suomi';
+  if (/^SENTINEL|^JASON/.test(n)) return 'sentinel6';
+  if (/\bGOES[\s-]\d|^METEOSAT|^HIMAWARI|^FENGYUN|^FY-[24]|^ELEKTRO|^GEO-KOMPSAT/.test(n)) return 'goes';
+  if (/^TDRS/.test(n)) return 'tdrs';
+  if (/^CXO$|CHANDRA/.test(n)) return 'chandra';
+  if (/^FGRST|FERMI|GLAST/.test(n)) return 'fermi';
+  if (/^SDO$/.test(n)) return 'sdo';
+
+  // 3. Mega-constellations (Starlink = 10,592 live sats; OneWeb + Kuiper = 1,042 live sats)
+  if (meta.cat === 'starlink' || n.startsWith('STARLINK')) return 'starlink';
+  if (meta.cat === 'oneweb' || meta.cat === 'kuiper' || n.startsWith('ONEWEB') || n.includes('KUIPER') || n.startsWith('IRIDIUM') || n.startsWith('GLOBALSTAR')) {
+    return 'broadband';
+  }
+
+  // 4. Navigation constellations (GPS/NAVSTAR, Galileo, GLONASS, BeiDou, QZSS, IRNSS)
+  if (meta.cat === 'gnss' || meta.cat === 'meo' || /NAVSTAR|GPS |GALILEO|GSAT0|GLONASS|BEIDOU|IRNSS|QZS/.test(n)) {
+    return 'gnss';
+  }
+
+  // 5. CubeSats & nanosatellites (Flock/Dove, Lemur, Spire, Planet, etc.)
+  if (/CUBESAT|FLOCK|DOVE|LEMUR|SPIRE|NANOSAT|SWARM|SPACEBEE|ICEYE|HAWK|CAPELLA|SKYSAT|1U|2U|3U|6U/.test(n)) {
+    return 'cubesat';
+  }
+
+  // 6. Geostationary & HEO communications / relay satellites
+  if (meta.cat === 'geo' || meta.cat === 'heo') return 'tdrs';
+
+  // 7. Other LEO Earth-observation / science spacecraft
   return 'landsat8';
 }
 
@@ -169,7 +270,6 @@ export function computeEclipseLighting(pos: Vector3, sunDir: Vector3): EclipseLi
   if (ps < 0) {
     const d = -ps;
     const perp = Math.sqrt(Math.max(0, r * r - ps * ps));
-    // Sun angular radius = 0.2666 deg (0.004653 rad). Add a thin atmospheric refraction penumbra band.
     const sunAng = 0.004653;
     const halfBand = Math.max(0.012, d * sunAng);
     const rUmbra = 1.0 - halfBand;
@@ -177,18 +277,13 @@ export function computeEclipseLighting(pos: Vector3, sunDir: Vector3): EclipseLi
     if (rUmbra > 0) {
       sunFactor = MathUtils.smoothstep(perp, rUmbra, rPenumbra);
     } else if (perp < rPenumbra) {
-      // Beyond Earth's umbra apex (~1.38M km): annular grazing at most.
       sunFactor = MathUtils.lerp(0.65, 1.0, MathUtils.clamp(perp / rPenumbra, 0, 1));
     }
   }
 
-  // Peak sunset redness in the middle of the penumbra transition.
   const penumbra = 4 * sunFactor * (1 - sunFactor);
-
-  // Earthshine: blue light reflected upward from the daylit side of Earth beneath the spacecraft.
-  const subSun = ps / r; // dot(radial, sunDir)
+  const subSun = ps / r;
   const earthDay = MathUtils.smoothstep(subSun, -0.22, 0.42);
-  // Solid angle of Earth scales roughly with 1 / r² (strong in LEO, weak in GEO, ~0 at L2).
   const solidAngle = Math.min(1, 1 / (r * r));
   const earthshine = earthDay * solidAngle;
 
@@ -197,13 +292,11 @@ export function computeEclipseLighting(pos: Vector3, sunDir: Vector3): EclipseLi
 
 /** Compute JWST's physical position in a halo orbit around Sun-Earth L2 (scene units, Earth radii). */
 export function jwstPosition(nowMs: number, sunDir: Vector3, out = new Vector3()): Vector3 {
-  // Anti-Sun direction (Earth -> L2)
   const antiSun = _tmpA.copy(sunDir).negate().normalize();
   const ref = Math.abs(antiSun.y) < 0.9 ? _Y : _X;
   const u = _tmpB.crossVectors(ref, antiSun).normalize();
   const v = _tmpC.crossVectors(antiSun, u).normalize();
 
-  // Deterministic Lissajous/halo phase around L2 so JWST stays well outside Earth's shadow cone.
   const phase = ((nowMs - Date.UTC(2022, 0, 24)) / JWST_HALO_PERIOD_MS) * Math.PI * 2;
   const distL2 = JWST_L2_KM * KM;
   return out
@@ -213,7 +306,6 @@ export function jwstPosition(nowMs: number, sunDir: Vector3, out = new Vector3()
     .addScaledVector(v, Math.sin(phase) * JWST_HALO_OUT_KM * KM);
 }
 
-/** Smooth 3D LOD fade weight (0 = point only, 1 = full 3D model) for camera distance. */
 function lodWeight(camDist: number, spec: ModelSpec): number {
   return 1 - MathUtils.smoothstep(camDist, spec.fadeFull, spec.fadeStart);
 }
@@ -266,19 +358,12 @@ interface CraftInstance {
   modelId: ModelId;
   root: Group;
   materials: MeshStandardMaterial[];
-  /** Current smoothed LOD alpha (0..1). */
   alpha: number;
-  /** Target LOD alpha (0..1). */
   targetAlpha: number;
-  /** Cached last lighting state for debugging / HUD inspection. */
   lighting: EclipseLighting;
-  /** Last distance from camera (scene units). */
   camDist: number;
-  /** Whether touched during this frame. */
   activeThisFrame: boolean;
-  /** Satellite catalog index if orbital satellite, else -1. */
   satIndex: number;
-  /** Loading status. */
   ready: boolean;
 }
 
@@ -309,13 +394,9 @@ export interface SpacecraftUpdateInput {
 
 export class SpacecraftManager {
   group = new Group();
-  /** Current JWST world position (Earth radii, updated every frame). */
   jwstPos = new Vector3();
-  /** Closest visible 3D craft distance to camera (for dynamic near-plane protection). */
   closestCraftDist = Infinity;
-  /** Current lighting of the primary hero spacecraft (useful for verification/inspection). */
   primaryLighting: EclipseLighting = { sunFactor: 1, penumbra: 0, earthshine: 0 };
-  /** Active visible 3D craft keys (for diagnostics). */
   activeModels: { key: string; modelId: ModelId; alpha: number; camDist: number; sunFactor: number; earthshine: number }[] = [];
 
   private renderer: WebGLRenderer;
@@ -325,19 +406,16 @@ export class SpacecraftManager {
   private ktx2Loader: KTX2Loader | null = null;
   private envMap: Texture | null = null;
 
-  // Dedicated space lighting rig (affects PBR spacecraft meshes only; globe/sky use ShaderMaterials).
   private sunLight: DirectionalLight;
   private sunTarget = new Object3D();
   private earthLight: DirectionalLight;
   private earthTarget = new Object3D();
   private spaceAmbient: HemisphereLight;
 
-  // Distant point marker for JWST at L2.
   private jwstMarker: Points;
   private jwstMarkerGeo: BufferGeometry;
   private jwstMarkerMat: ShaderMaterial;
 
-  // Lazy caches & active instance map (bounded small pool).
   private templateCache = new Map<ModelId, Promise<LoadedTemplate>>();
   private instances = new Map<string, CraftInstance>();
   private lastNearestScan = 0;
@@ -347,7 +425,6 @@ export class SpacecraftManager {
     this.renderer = renderer;
     this.group.name = 'spacecraft-3d';
 
-    // Lights start at 0 intensity and stay dormant until a 3D craft is visible.
     this.sunLight = new DirectionalLight(0xfffaf0, 0);
     this.sunLight.target = this.sunTarget;
     this.earthLight = new DirectionalLight(0x5faaff, 0);
@@ -356,7 +433,6 @@ export class SpacecraftManager {
 
     this.group.add(this.sunLight, this.sunTarget, this.earthLight, this.earthTarget, this.spaceAmbient);
 
-    // Subtle distant marker for JWST at Sun-Earth L2.
     this.jwstMarkerGeo = new BufferGeometry();
     this.jwstMarkerGeo.setAttribute('position', new BufferAttribute(new Float32Array(3), 3));
     this.jwstMarkerMat = new ShaderMaterial({
@@ -376,10 +452,52 @@ export class SpacecraftManager {
     this.group.add(this.jwstMarker);
   }
 
-  /** Lazily code-split & initialize GLTF + Draco + KTX2 + Meshopt loaders and procedural space PBR environment. */
+  /** Lazily build the lightweight procedural space PBR environment map once on first 3D craft load. */
+  private ensureEnvMap(): Texture {
+    if (this.envMap) return this.envMap;
+    const pmrem = new PMREMGenerator(this.renderer);
+    pmrem.compileEquirectangularShader();
+    const envScene = new Scene();
+    envScene.background = new Color(0x05080f);
+
+    const dome = new Mesh(new SphereGeometry(10, 24, 16), new MeshBasicMaterial({ color: 0x0b1220, side: BackSide }));
+    envScene.add(dome);
+
+    // Subtle ocean-blue Earthshine reflection hemisphere below
+    const earthGlow = new Mesh(
+      new SphereGeometry(6, 24, 12, 0, Math.PI * 2, Math.PI * 0.54, Math.PI * 0.46),
+      new MeshBasicMaterial({ color: 0x265ea6, side: BackSide }),
+    );
+    envScene.add(earthGlow);
+
+    // Warm crisp solar reflection lobes so gold mirrors, Kapton foil & copper solar arrays gleam naturally
+    const sunSpec = new Mesh(new SphereGeometry(1.3, 16, 12), new MeshBasicMaterial({ color: 0xfff4dd }));
+    sunSpec.position.set(5.5, 4.2, 4.0);
+    envScene.add(sunSpec);
+
+    const warmFill = new Mesh(new SphereGeometry(1.1, 14, 10), new MeshBasicMaterial({ color: 0xffe4b8 }));
+    warmFill.position.set(-4.0, 3.8, -4.2);
+    envScene.add(warmFill);
+
+    const rimSpec = new Mesh(new SphereGeometry(0.9, 12, 10), new MeshBasicMaterial({ color: 0x9ac6ff }));
+    rimSpec.position.set(-4.5, -5.0, -3.5);
+    envScene.add(rimSpec);
+
+    const rt = pmrem.fromScene(envScene, 0.04);
+    for (const mesh of [dome, earthGlow, sunSpec, warmFill, rimSpec]) {
+      mesh.geometry.dispose();
+      (mesh.material as MeshBasicMaterial).dispose();
+    }
+    pmrem.dispose();
+    this.envMap = rt.texture;
+    return this.envMap;
+  }
+
+  /** Lazily code-split & initialize GLTF + Draco + KTX2 + Meshopt loaders only when a GLB is requested. */
   private ensureLoaders(): Promise<GLTFLoader> {
     if (this.gltfLoader) return Promise.resolve(this.gltfLoader);
     if (this.loadersReady) return this.loadersReady;
+    this.ensureEnvMap();
     this.loadersReady = Promise.all([
       import('three/examples/jsm/loaders/GLTFLoader.js'),
       import('three/examples/jsm/loaders/DRACOLoader.js'),
@@ -398,127 +516,95 @@ export class SpacecraftManager {
       loader.setKTX2Loader(this.ktx2Loader);
       loader.setMeshoptDecoder(MeshoptDecoder);
       this.gltfLoader = loader;
-
-      this.envMap = this.buildSpaceEnvMap();
       return loader;
     });
     return this.loadersReady;
   }
 
-  /**
-   * Lightweight procedural space environment map for metallic PBR surfaces (gold mirror,
-   * Kapton foil, solar cells, aluminum trusses). Intensity is scaled dynamically per craft
-   * by sunFactor & earthshine so shadowed craft genuinely go dark in Earth's eclipse.
-   */
-  private buildSpaceEnvMap(): Texture {
-    const pmrem = new PMREMGenerator(this.renderer);
-    pmrem.compileEquirectangularShader();
-    const envScene = new Scene();
-    envScene.background = new Color(0x04070e);
+  /** Normalize any raw Object3D (GLB or procedural) into a unit-sized, centered/bottom-anchored pivot. */
+  private normalizeRaw(modelId: ModelId, raw: Object3D, spec: ModelSpec): LoadedTemplate {
+    raw.updateMatrixWorld(true);
+    const box = new Box3().setFromObject(raw);
+    const size = box.getSize(new Vector3());
+    const center = box.getCenter(new Vector3());
+    const maxDim = Math.max(size.x, size.y, size.z, 1e-6);
+    const scale = 1 / maxDim;
 
-    // Subtle deep-space starlight dome
-    const dome = new Mesh(
-      new SphereGeometry(10, 24, 16),
-      new MeshBasicMaterial({ color: 0x0a1120, side: BackSide }),
+    const inner = new Group();
+    raw.scale.multiplyScalar(scale);
+    raw.position.set(
+      -center.x * scale,
+      spec.anchorBottom ? -box.min.y * scale : -center.y * scale,
+      -center.z * scale,
     );
-    envScene.add(dome);
+    inner.add(raw);
+    if (spec.alignEuler) {
+      inner.rotation.copy(new Euler(spec.alignEuler[0], spec.alignEuler[1], spec.alignEuler[2]));
+    }
 
-    // Lower hemisphere: soft ocean-blue Earthshine reflection bounce
-    const earthGlow = new Mesh(
-      new SphereGeometry(6, 24, 12, 0, Math.PI * 2, Math.PI * 0.52, Math.PI * 0.48),
-      new MeshBasicMaterial({ color: 0x2a66b8, side: BackSide }),
-    );
-    envScene.add(earthGlow);
+    const pivot = new Group();
+    pivot.add(inner);
 
-    // Crisp bright solar specular reflector patches so gold/chrome/solar arrays catch authentic gleams
-    const sunSpec = new Mesh(new SphereGeometry(1.1, 16, 12), new MeshBasicMaterial({ color: 0xfff6e5 }));
-    sunSpec.position.set(5.5, 4.2, 4.0);
-    envScene.add(sunSpec);
+    const env = this.ensureEnvMap();
+    const materials: MeshStandardMaterial[] = [];
+    pivot.traverse((obj) => {
+      if ((obj as Mesh).isMesh) {
+        const mesh = obj as Mesh;
+        mesh.frustumCulled = false;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (m && (m as MeshStandardMaterial).isMeshStandardMaterial) {
+            const std = m as MeshStandardMaterial;
+            if (spec.url) enhanceNasaPbrMaterial(modelId, std);
+            std.envMap = env;
+            std.envMapIntensity = 0.7;
+            if (std.metalness > 0.88 && std.roughness < 0.12) std.roughness = 0.16;
+            std.needsUpdate = true;
+            materials.push(std);
+          }
+        }
+      }
+    });
 
-    const rimSpec = new Mesh(new SphereGeometry(0.9, 12, 10), new MeshBasicMaterial({ color: 0x8bc2ff }));
-    rimSpec.position.set(-4.5, -5.0, -3.5);
-    envScene.add(rimSpec);
-
-    const rt = pmrem.fromScene(envScene, 0.04);
-    dome.geometry.dispose();
-    (dome.material as MeshBasicMaterial).dispose();
-    earthGlow.geometry.dispose();
-    (earthGlow.material as MeshBasicMaterial).dispose();
-    sunSpec.geometry.dispose();
-    (sunSpec.material as MeshBasicMaterial).dispose();
-    rimSpec.geometry.dispose();
-    (rimSpec.material as MeshBasicMaterial).dispose();
-    pmrem.dispose();
-    return rt.texture;
+    return { scene: pivot, materials };
   }
 
-  /** Load, normalize, center and cache a NASA GLB model on first demand. */
+  /** Load or build, normalize, and cache a spacecraft/rocket model on first demand. */
   private loadTemplate(modelId: ModelId): Promise<LoadedTemplate> {
     const existing = this.templateCache.get(modelId);
     if (existing) return existing;
     const spec = MODEL_SPECS[modelId];
-    const p = this.ensureLoaders()
-      .then((loader) => loader.loadAsync(spec.url))
-      .then((gltf) => {
-      const raw = gltf.scene;
-      raw.updateMatrixWorld(true);
 
-      const box = new Box3().setFromObject(raw);
-      const size = box.getSize(new Vector3());
-      const center = box.getCenter(new Vector3());
-      const maxDim = Math.max(size.x, size.y, size.z, 1e-6);
-      const scale = 1 / maxDim;
+    let p: Promise<LoadedTemplate>;
+    if (spec.procedural) {
+      const env = this.ensureEnvMap();
+      const raw = buildProceduralCraft(spec.procedural, env);
+      p = Promise.resolve(this.normalizeRaw(modelId, raw, spec));
+    } else if (spec.url) {
+      p = this.ensureLoaders()
+        .then((loader) => loader.loadAsync(spec.url!))
+        .then((gltf) => this.normalizeRaw(modelId, gltf.scene, spec));
+    } else {
+      return Promise.reject(new Error(`No asset source for ${modelId}`));
+    }
 
-      // Normalize to unit max dimension and center (or anchor bottom at y=0 for rockets).
-      const inner = new Group();
-      raw.scale.multiplyScalar(scale);
-      raw.position.set(
-        -center.x * scale,
-        spec.anchorBottom ? -box.min.y * scale : -center.y * scale,
-        -center.z * scale,
-      );
-      inner.add(raw);
-      if (spec.alignEuler) {
-        inner.rotation.copy(new Euler(spec.alignEuler[0], spec.alignEuler[1], spec.alignEuler[2]));
-      }
-
-      const pivot = new Group();
-      pivot.add(inner);
-
-      const materials: MeshStandardMaterial[] = [];
-      pivot.traverse((obj) => {
-        if ((obj as Mesh).isMesh) {
-          const mesh = obj as Mesh;
-          mesh.frustumCulled = false;
-          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          for (let i = 0; i < mats.length; i++) {
-            const m = mats[i];
-            if (m && (m as MeshStandardMaterial).isMeshStandardMaterial) {
-              const std = m as MeshStandardMaterial;
-              std.envMap = this.envMap;
-              std.envMapIntensity = 0.65;
-              // Prevent pitch-black mirror/metallic facets when roughness is extreme
-              if (std.metalness > 0.85 && std.roughness < 0.12) std.roughness = 0.18;
-              std.needsUpdate = true;
-              materials.push(std);
-            }
-          }
-        }
-      });
-
-      return { scene: pivot, materials };
-    });
     p.catch((err) => {
-      console.warn(`[spacecraft] failed to load ${modelId} (${spec.url}):`, err);
+      console.warn(`[spacecraft] failed to load ${modelId}:`, err);
       this.templateCache.delete(modelId);
     });
     this.templateCache.set(modelId, p);
     return p;
   }
 
-  /** Get or create a live 3D instance slot, lazily triggering GLB download if needed. */
+  /** Get or create a live 3D instance slot, lazily triggering GLB/procedural creation if needed. */
   private acquire(key: string, modelId: ModelId, satIndex: number): CraftInstance {
     let inst = this.instances.get(key);
+    // If a launch pad's upcoming rocket changed model family, rebuild its slot cleanly.
+    if (inst && inst.modelId !== modelId) {
+      this.group.remove(inst.root);
+      this.instances.delete(key);
+      inst = undefined;
+    }
     if (inst) {
       inst.satIndex = satIndex;
       inst.activeThisFrame = true;
@@ -545,7 +631,6 @@ export class SpacecraftManager {
 
     this.loadTemplate(modelId)
       .then((tpl) => {
-        // Clone scene graph & shallow-clone materials so each slot can modulate envMapIntensity independently.
         const clone = tpl.scene.clone(true);
         const clonedMats: MeshStandardMaterial[] = [];
         const matMap = new Map<MeshStandardMaterial, MeshStandardMaterial>();
@@ -571,24 +656,20 @@ export class SpacecraftManager {
         inst!.materials = clonedMats;
         inst!.ready = true;
       })
-      .catch(() => {
-        // Error already logged in loadTemplate; keep slot clean.
-      });
+      .catch(() => {});
 
     return inst;
   }
 
-  /** Orient an orbital spacecraft using realistic LVLH or observatory attitude. */
+  /** Orient an orbital spacecraft using realistic LVLH, Sun-pointing, or astronomical observatory attitude. */
   private orientOrbital(inst: CraftInstance, pos: Vector3, vel: Vector3, sunDir: Vector3) {
     const radial = _tmpA.copy(pos).normalize(); // Zenith (+Y)
 
-    if (inst.modelId === 'hubble') {
-      // Hubble points away from Earth and ~90° off the Sun (astronomical inertial observation attitude)
-      // while turning its solar panels toward sunlight.
+    if (inst.modelId === 'hubble' || inst.modelId === 'chandra' || inst.modelId === 'fermi') {
+      // Space telescopes point away from Earth and ~90° off the Sun to keep optics shaded.
       const sunPerp = _tmpB.copy(sunDir).addScaledVector(radial, -sunDir.dot(radial));
       if (sunPerp.lengthSq() < 1e-6) sunPerp.set(1, 0, 0);
       sunPerp.normalize();
-      // Point telescope axis slightly above horizon & away from Sun
       const side = _tmpC.crossVectors(radial, sunPerp).normalize();
       const bore = _tmpD.copy(radial).multiplyScalar(0.55).addScaledVector(side, 0.835).normalize();
       const right = _tmpE.crossVectors(bore, sunDir);
@@ -600,28 +681,36 @@ export class SpacecraftManager {
       return;
     }
 
+    if (inst.modelId === 'sdo') {
+      // Solar Dynamics Observatory keeps its instruments locked directly onto the Sun!
+      const fwd = _tmpB.copy(sunDir).normalize();
+      const ref = Math.abs(fwd.y) < 0.9 ? _Y : _X;
+      const right = _tmpC.crossVectors(ref, fwd).normalize();
+      const up = _tmpD.crossVectors(fwd, right).normalize();
+      _tmpMat.makeBasis(right, up, fwd);
+      inst.root.quaternion.setFromRotationMatrix(_tmpMat);
+      return;
+    }
+
     // LVLH (Local Vertical Local Horizontal):
     // +X = prograde horizontal velocity, +Y = radial zenith (Earth is -Y nadir), +Z = cross-track normal
-    let fwd = _tmpB.copy(vel);
+    const fwd = _tmpB.copy(vel);
     fwd.addScaledVector(radial, -fwd.dot(radial));
     if (fwd.lengthSq() < 1e-10) {
       fwd.crossVectors(Math.abs(radial.y) < 0.9 ? _Y : _X, radial);
     }
     fwd.normalize();
-    const side = _tmpC.crossVectors(fwd, radial).normalize(); // right-handed: X x Y = Z
+    const side = _tmpC.crossVectors(fwd, radial).normalize();
     _tmpMat.makeBasis(fwd, radial, side);
     inst.root.quaternion.setFromRotationMatrix(_tmpMat);
   }
 
-  /** Orient JWST at L2: 5-layer Kapton sunshield (-Y) shields mirror (+Y) from Sun & Earth (+sunDir). */
+  /** Orient JWST at L2: 5-layer Kapton sunshield (-Y) shields gold mirror (+Y) from Sun & Earth (+sunDir). */
   private orientJwst(inst: CraftInstance, sunDir: Vector3) {
-    // Cold mirror (+Y) faces away from Sun (-sunDir) with a realistic ~16° operational pitch tilt
-    // within JWST's field of regard so both sunshield and golden hexagonal mirror read clearly.
     const antiSun = _tmpA.copy(sunDir).negate().normalize();
     const ref = Math.abs(antiSun.y) < 0.9 ? _Y : _X;
     const xAxis = _tmpB.crossVectors(ref, antiSun).normalize();
     const zAxis = _tmpC.crossVectors(xAxis, antiSun).normalize();
-    // Tilt +Y by 16° toward zAxis (still well inside JWST's -5°..+45° pitch range)
     const mirrorUp = _tmpD.copy(antiSun).multiplyScalar(Math.cos(0.28)).addScaledVector(zAxis, Math.sin(0.28)).normalize();
     const zFinal = _tmpC.crossVectors(xAxis, mirrorUp).normalize();
     _tmpMat.makeBasis(xAxis, mirrorUp, zFinal);
@@ -635,19 +724,16 @@ export class SpacecraftManager {
     inst.root.quaternion.copy(_tmpQuat);
   }
 
-  /** Main per-frame update: selects LOD candidates, updates transforms, lighting, and point-sprite hides. */
   update(input: SpacecraftUpdateInput) {
     const { ctx, sats, selectedSatIndex, followedSatIndex, pads, launchesVisible, selectedPadKey, jwstSelected, skyMode } = input;
     const camPos = ctx.camera.position;
 
-    // 1. Always update JWST's physical L2 position & distant marker.
     jwstPosition(ctx.now, ctx.sunDir, this.jwstPos);
     const jPosAttr = this.jwstMarkerGeo.getAttribute('position') as BufferAttribute;
     jPosAttr.setXYZ(0, this.jwstPos.x, this.jwstPos.y, this.jwstPos.z);
     jPosAttr.needsUpdate = true;
     this.jwstMarker.visible = !skyMode;
 
-    // Mark all current slots untouched before scanning this frame's candidates.
     for (const inst of this.instances.values()) {
       inst.activeThisFrame = false;
       inst.targetAlpha = 0;
@@ -659,19 +745,17 @@ export class SpacecraftManager {
       pos: Vector3;
       vel?: Vector3;
       satIndex: number;
-      forceWarm?: boolean;
       kind: 'orbital' | 'jwst' | 'rocket';
     }[] = [];
 
     if (!skyMode) {
-      // 2. Orbital satellites: O(1) hero + selected/followed check + throttled close-proximity scan.
       if (sats.ready && sats.visible) {
         const satIdxSet = new Set<number>();
         if (followedSatIndex >= 0 && sats.isGroupVisible(followedSatIndex)) satIdxSet.add(followedSatIndex);
         if (selectedSatIndex >= 0 && sats.isGroupVisible(selectedSatIndex)) satIdxSet.add(selectedSatIndex);
 
         // Hero spacecraft always eligible for seamless proximity LOD when flying near them.
-        for (const id of [NORAD_ISS, NORAD_HUBBLE]) {
+        for (const id of [NORAD_ISS, NORAD_TIANGONG, NORAD_HUBBLE]) {
           const idx = sats.indexOf(id);
           if (idx >= 0 && sats.isGroupVisible(idx)) satIdxSet.add(idx);
         }
@@ -701,7 +785,6 @@ export class SpacecraftManager {
           const camDist = camPos.distanceTo(pos);
           const isFollowed = idx === followedSatIndex;
           const isSelected = idx === selectedSatIndex;
-          // Pre-warm lazy load slightly outside fadeStart when selected/followed so model is ready on arrival!
           const triggerDist = isFollowed ? spec.fadeStart * 8 : isSelected ? spec.fadeStart * 2.2 : spec.fadeStart * 1.15;
           if (camDist < triggerDist || isFollowed) {
             const vel = sats.velWorldOf(idx, new Vector3());
@@ -711,14 +794,13 @@ export class SpacecraftManager {
               pos,
               vel,
               satIndex: idx,
-              forceWarm: isFollowed,
               kind: 'orbital',
             });
           }
         }
       }
 
-      // 3. JWST at Sun-Earth L2.
+      // JWST at Sun-Earth L2
       const jwstCamDist = camPos.distanceTo(this.jwstPos);
       if (jwstSelected || jwstCamDist < MODEL_SPECS.jwst.fadeStart * 1.5) {
         candidates.push({
@@ -726,14 +808,12 @@ export class SpacecraftManager {
           modelId: 'jwst',
           pos: this.jwstPos.clone(),
           satIndex: -1,
-          forceWarm: jwstSelected,
           kind: 'jwst',
         });
       }
 
-      // 4. Launch pads (Saturn V rocket standing on approached/selected launch sites).
+      // Launch pads: match the real active rocket family launching on each pad!
       if (launchesVisible && pads.length > 0 && camPos.length() < 1.55) {
-        const rocketSpec = MODEL_SPECS.rocket;
         let padCount = 0;
         for (const pad of pads) {
           const localDir = latLonToLocal(pad.lat, pad.lon, 1, _tmpA);
@@ -741,11 +821,13 @@ export class SpacecraftManager {
           const worldPos = localDir.clone().multiplyScalar(surfaceR).applyMatrix4(ctx.earthMatrix);
           const camDist = camPos.distanceTo(worldPos);
           const isSel = pad.key === selectedPadKey;
+          const rocketModel = modelForRocket(pad.launches[0]?.rocket);
+          const rocketSpec = MODEL_SPECS[rocketModel];
           if (camDist < (isSel ? rocketSpec.fadeStart * 1.6 : rocketSpec.fadeStart) && padCount < 2) {
             padCount++;
             candidates.push({
               key: `pad-${pad.key}`,
-              modelId: 'rocket',
+              modelId: rocketModel,
               pos: worldPos,
               satIndex: -1,
               kind: 'rocket',
@@ -755,7 +837,6 @@ export class SpacecraftManager {
       }
     }
 
-    // 5. Update active instances & compute LOD / orientation / eclipse state.
     const damp = 1 - Math.exp(-ctx.dt * 7.5);
     let primaryInst: CraftInstance | null = null;
     let primaryDist = Infinity;
@@ -781,7 +862,6 @@ export class SpacecraftManager {
         inst.lighting = { sunFactor: 1, penumbra: 0, earthshine: 0 };
       } else {
         this.orientRocket(inst, c.pos);
-        // Surface sunlight + subtle blue sky bounce on the pad.
         const radial = _tmpA.copy(c.pos).normalize();
         const mu = radial.dot(ctx.sunDir);
         const sunFactor = MathUtils.smoothstep(mu, -0.04, 0.14);
@@ -791,8 +871,6 @@ export class SpacecraftManager {
       }
     }
 
-    // Step alpha damping, visibility, scale, per-craft envMapIntensity, and find primary lit craft.
-    // Prioritize followed/selected craft for primary lighting so passing craft never steal lights.
     const preferredKey =
       followedSatIndex >= 0 && sats.metas[followedSatIndex]
         ? `sat-${sats.metas[followedSatIndex].id}`
@@ -813,17 +891,14 @@ export class SpacecraftManager {
       inst.root.visible = visible;
       if (visible) {
         const spec = MODEL_SPECS[inst.modelId];
-        // Cubic ease-out scale from inside the fading star-point core: zero transparency sorting artifacts.
         const eased = 1 - Math.pow(1 - inst.alpha, 3);
         const s = spec.targetSize * (0.04 + 0.96 * eased);
         inst.root.scale.setScalar(s);
 
-        // Modulate metallic PBR reflections by actual sun + earthshine illumination so eclipses go genuinely dark,
-        // while keeping a subtle moonlight/airglow silhouette floor (~0.13) so craft remain readable in Earth's shadow.
         const l = inst.lighting;
         const envI = inst.modelId === 'jwst'
-          ? 0.52
-          : MathUtils.clamp(0.13 + 0.72 * l.sunFactor + 0.36 * l.earthshine, 0.13, 1.05);
+          ? 0.95
+          : MathUtils.clamp(0.13 + 0.78 * l.sunFactor + 0.36 * l.earthshine, 0.13, 1.15);
         for (const m of inst.materials) {
           m.envMapIntensity = envI;
         }
@@ -854,45 +929,35 @@ export class SpacecraftManager {
       }
     }
 
-    // Closest actual distance (for near-plane protection) across all visible 3D craft.
     this.closestCraftDist = this.activeModels.reduce((m, x) => Math.min(m, x.camDist), Infinity);
     this.jwstMarkerMat.uniforms.uFade.value = MathUtils.smoothstep(jwstAlpha, 0.12, 0.78);
-
-    // Notify SatelliteLayer to crossfade out the point sprites replaced by 3D models.
     sats.setModelHides(hideSatIdx, hideSatFade);
 
-    // 6. Position & tune the space lighting rig on the closest visible 3D spacecraft.
     if (primaryInst) {
       const p = primaryInst.root.position;
       const l = primaryInst.lighting;
       this.primaryLighting = l;
 
-      // Primary sunlight from exact astronomical sunDir, tinted warm amber during orbital penumbra sunset.
       this.sunTarget.position.copy(p);
       this.sunLight.position.copy(p).addScaledVector(ctx.sunDir, 2.0);
       this.sunLight.color.copy(_sunWhite).lerp(_sunSunset, l.penumbra * 0.85);
-      this.sunLight.intensity = primaryInst.modelId === 'jwst' ? 3.2 : 3.6 * l.sunFactor;
+      this.sunLight.intensity = primaryInst.modelId === 'jwst' ? 3.4 : 3.6 * l.sunFactor;
 
-      // Earthshine bounce light coming UP from the sub-spacecraft Earth surface (nadir -> spacecraft).
       const radial = _tmpA.copy(p).normalize();
       this.earthTarget.position.copy(p);
       if (primaryInst.modelId === 'jwst') {
-        // At L2 (1.5M km away), no Earthshine — just a gentle neutral starlight rim fill on the cold mirror side
-        // so the golden hexagonal mirror and metallic Kapton shield layers read naturally without blue tint.
+        // Warm-neutral grazing fill on the cold mirror side so the 24k gold beryllium primary mirror
+        // gleams warm gold (never olive-green) while the silver Kapton sunshield stays crisp metallic.
         this.earthLight.position.copy(p).addScaledVector(ctx.sunDir, -2.0);
-        this.earthLight.color.setHex(0xd4e2f4);
-        this.earthLight.intensity = 0.42;
-        this.spaceAmbient.intensity = 0.24;
-      } else if (primaryInst.modelId === 'rocket') {
-        // On a launch pad: sky hemisphere fill on day side, soft pad glow on night side.
+        this.earthLight.color.setHex(0xfff1dc);
+        this.earthLight.intensity = 1.05;
+        this.spaceAmbient.intensity = 0.28;
+      } else if (isRocketModel(primaryInst.modelId)) {
         this.earthLight.position.copy(p).addScaledVector(radial, 1.5);
         this.earthLight.color.copy(_earthBlue).lerp(_nightBlue, 1 - l.sunFactor);
         this.earthLight.intensity = 0.28 + 0.9 * l.earthshine;
-        this.spaceAmbient.intensity = 0.20 + 0.25 * l.sunFactor;
+        this.spaceAmbient.intensity = 0.22 + 0.25 * l.sunFactor;
       } else {
-        // Orbital spacecraft: earthLight sits BELOW the craft (toward Earth center) shining UP onto the belly!
-        // In Earth's shadow (earthshine ~ 0), fall back to a very dim cool-slate moonlight/airglow floor
-        // so the station darkens dramatically (~10x dimmer) yet keeps a legible silhouette against the stars.
         this.earthLight.position.copy(p).addScaledVector(radial, -1.0);
         this.earthLight.color.copy(_nightBlue).lerp(_earthBlue, Math.min(1, l.earthshine * 2.5));
         this.earthLight.intensity = 0.14 + 1.25 * l.earthshine;

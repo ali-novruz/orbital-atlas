@@ -339,12 +339,18 @@ export class SatelliteLayer implements Layer {
     if (!s) return [];
     const scored: { meta: SatMeta; index: number; score: number }[] = [];
     const wantsHubble = 'HUBBLE SPACE TELESCOPE'.includes(s) && s.length >= 3;
+    const wantsTiangong = 'TIANGONG'.includes(s) && s.length >= 3;
+    const wantsChandra = 'CHANDRA'.includes(s) && s.length >= 3;
+    const wantsFermi = 'FERMI'.includes(s) && s.length >= 3;
     for (let i = 0; i < this.metas.length; i++) {
       const m = this.metas[i];
       const n = m.name.toUpperCase();
       let score = -1;
       if (String(m.id) === s) score = 0;
       else if (m.id === 20580 && wantsHubble) score = 0.2;
+      else if (m.id === 48274 && wantsTiangong) score = 0.2;
+      else if (m.id === 25867 && wantsChandra) score = 0.2;
+      else if (m.id === 33053 && wantsFermi) score = 0.2;
       else if (n === s || n.startsWith(`${s} (`)) score = 1;
       else if (n.startsWith(s)) score = 2;
       else if (n.split(/[^A-Z0-9]+/).some((w) => w.startsWith(s))) score = 3;

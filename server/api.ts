@@ -15,8 +15,10 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { handlePlace } from './place';
 import { fetchVisibleDayClouds } from './clouds';
+import { fetchDeepCraft, fetchFlybys } from './deepspace';
 
-const CACHE_DIR = path.resolve(process.cwd(), '.cache');
+// ATLAS_CACHE_DIR lets tests run against a copy without writing to the real cache.
+const CACHE_DIR = path.resolve(process.cwd(), process.env.ATLAS_CACHE_DIR ?? '.cache');
 const UA = 'OrbitalAtlas/1.0 (live dashboard; contact via repo)';
 
 type Kind = 'json' | 'text' | 'binary';
@@ -298,6 +300,10 @@ const FEEDS: Record<string, Feed> = {
     },
   },
 };
+
+// This week's asteroid flybys (JPL CAD) with real Horizons trajectories, and the L1/L2 spacecraft orbits.
+FEEDS.flybys = { ttl: 6 * HOUR, kind: 'json', fetch: fetchFlybys, version: 1 };
+FEEDS.deep = { ttl: 12 * HOUR, kind: 'json', fetch: fetchDeepCraft, version: 1 };
 
 // Live solar imagery (NASA SDO), one feed per channel.
 const SDO_CHANNELS: Record<string, string> = {

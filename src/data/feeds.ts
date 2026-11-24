@@ -212,6 +212,37 @@ export interface Neo {
   h: number | null;
   diameter: number | null;
 }
+/** Geocentric ICRF samples: times (Unix ms UTC) and x, y, z (km), vx, vy, vz (km/s) per sample. */
+export interface TrackData {
+  t: number[];
+  pv: number[];
+}
+/** One of this week's Earth close approaches (JPL CAD) with its real trajectory (JPL Horizons). */
+export interface Flyby {
+  des: string;
+  name: string;
+  orbitId: string;
+  ca: number;
+  caSigma: string;
+  distAu: number;
+  distMinAu: number;
+  distMaxAu: number;
+  vRel: number;
+  vInf: number;
+  h: number | null;
+  diameter: number | null;
+  diameterSigma: number | null;
+  track: TrackData | null;
+  error: string | null;
+}
+export interface DeepCraft {
+  id: 'soho' | 'dscovr' | 'jwst';
+  point: 'L1' | 'L2';
+  track: TrackData | null;
+  coverage: [number, number] | null;
+  note: string | null;
+  error: string | null;
+}
 export type AircraftRow = [string, string, string, number, number, number, number, number, number];
 
 const MIN = 60_000;
@@ -230,6 +261,8 @@ export const feeds = {
   launches: new Feed<Launch[]>('launches', 'Upcoming launches', 'The Space Devs · LL2', 30 * MIN),
   crew: new Feed<Astronaut[]>('crew', 'People in space', 'The Space Devs · LL2', 60 * MIN),
   neo: new Feed<Neo[]>('neo', 'Asteroid close approaches', 'NASA JPL SBDB', 60 * MIN),
+  flybys: new Feed<{ generated: number; window: [number, number]; objects: Flyby[] }>('flybys', 'Asteroid flyby trajectories', 'NASA JPL SBDB CAD + Horizons', 60 * MIN),
+  deep: new Feed<{ generated: number; crafts: DeepCraft[] }>('deep', 'SOHO · DSCOVR · JWST orbits', 'NASA JPL Horizons', 6 * 60 * MIN),
   aircraft: new Feed<{ time: number; states: AircraftRow[] }>('aircraft', 'Aircraft in flight', 'OpenSky Network', 15 * MIN),
 };
 export type FeedName = keyof typeof feeds;

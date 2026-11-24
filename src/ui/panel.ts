@@ -14,6 +14,7 @@ import { drawKp, drawSpark, drawXray } from './charts';
 import { h, ICONS, svgIcon } from './dom';
 import { ago, countdown, escapeHtml, flareClass, latLon, nf0, nf1, utcShortDate, utcStamp } from './format';
 import { eventCategoryLabel, feedInfo, launchStatusLabel, onLangChange, satGroupLabel, tr } from './i18n';
+import { trd } from './i18n-deep';
 
 export interface PanelHooks {
   flyToLatLon(lat: number, lon: number, dist?: number): void;
@@ -29,6 +30,15 @@ export interface PanelHooks {
   aurora(): { north: number; south: number; observed: string | null };
   sunDir(): Vector3;
   jwstPos(): Vector3;
+  /** Where JWST's position comes from right now (JPL Horizons, or the modelled halo and why). */
+  jwstSource(): string;
+  /** Near-space dossiers (asteroid flyby, Lagrange point, L1 spacecraft), built by the app. */
+  deepDossier(p: Pick, live: (fn: () => void) => void): HTMLElement;
+  /** "This week's flybys in 3D" block of the Now tab. */
+  flybySection(live: (fn: () => void) => void, rerender: () => void): HTMLElement;
+  /** Open an asteroid of the 60-day list in 3D; false when it has no trajectory this week. */
+  selectFlyby(des: string): boolean;
+  hasFlyby(des: string): boolean;
   /** Sky-watch point dossier (built by the app, which owns the observer state). */
   placeDossier(live: (fn: () => void) => void): HTMLElement;
   /** Small "watch the sky" block at the top of the Now tab. */
@@ -103,7 +113,7 @@ export class Panel {
   private refreshIfRelevant(name: string) {
     if (this.selection) return;
     const deps: Record<Tab, string[]> = {
-      now: ['launches', 'crew', 'quakes', 'events', 'aurora', 'kp', 'wind', 'mag', 'xrays', 'neo', 'scales'],
+      now: ['launches', 'crew', 'quakes', 'events', 'aurora', 'kp', 'wind', 'mag', 'xrays', 'neo', 'flybys', 'scales'],
       sun: ['xrays', 'kp', 'wind', 'mag', 'flares', 'scales'],
       launches: ['launches'],
       news: ['news'],
@@ -241,14 +251,22 @@ export class Panel {
     } else s4.append(this.feedError('crew') ?? h('p.muted', {}, s.loadingEllipsis));
     root.append(s4);
 
-    // Near-Earth asteroids
+    // This week's flybys, drawn in 3D
+    root.append(this.hooks.flybySection((fn) => this.live.push(fn), () => this.refresh()));
+
+    // Near-Earth asteroids (next 60 days)
     const s5 = h('section');
     s5.append(h('h2', { style: 'margin:0 0 6px' }, s.asteroidApproaches));
     const neo = feeds.neo.data;
     if (neo) {
       const upcoming = neo.filter((n) => Date.parse(n.date.replace(/(\d{4})-(\w{3})-(\d{2})/, '$2 $3 $1') + ' UTC') > Date.now()).slice(0, 5);
       const ul = h('ul.list');
-      for (const n of upcoming) ul.append(h('li', {}, neoRow(n)));
+      for (const n of upcoming) {
+        const row = neoRow(n);
+        if (this.hooks.hasFlyby(n.des)) {
+          ul.append(h('li', {}, h('button', { style: 'width:100%;text-align:left', onclick: () => this.hooks.selectFlyby(n.des) }, row)));
+        } else ul.append(h('li', {}, row));
+      }
       s5.append(ul, h('p.muted', { style: 'margin:6px 0 0;font-size:11.5px' }, s.asteroidFootnote));
     } else s5.append(this.feedError('neo') ?? h('p.muted', {}, s.loadingEllipsis));
     root.append(s5);
@@ -380,6 +398,7 @@ export class Panel {
     else if (p.kind === 'aircraft') root.append(this.aircraftDossier(p));
     else if (p.kind === 'moon') root.append(this.moonDossier(p));
     else if (p.kind === 'jwst') root.append(this.jwstDossier(p));
+    else if (p.kind === 'asteroid' || p.kind === 'lpoint' || p.kind === 'probe') root.append(this.hooks.deepDossier(p, (fn) => this.live.push(fn)));
     else if (p.kind === 'place') root.append(this.hooks.placeDossier((fn) => this.live.push(fn)));
     return root;
   }
@@ -563,6 +582,7 @@ export class Panel {
     const wrap = h('div');
     wrap.append(h('p.title', {}, s.jwstTitle), h('p.kicker', {}, s.jwstKicker));
     const dist = h('span');
+    const src = h('span', { style: 'font-size:12px' });
     const dl = h('dl.dl.num');
     dl.append(
       h('dt', {}, s.jwstDistance),
@@ -571,9 +591,12 @@ export class Panel {
       h('dd', {}, s.jwstOrbitVal),
       h('dt', {}, s.jwstSunshield),
       h('dd', {}, s.jwstSunshieldVal),
+      h('dt', {}, trd().jwstSource),
+      h('dd', {}, src),
     );
     this.live.push(() => {
       dist.textContent = `${nf0.format(this.hooks.jwstPos().length() * EARTH_RADIUS_KM)} km`;
+      src.textContent = this.hooks.jwstSource();
     });
     wrap.append(dl, h('p.muted', { style: 'font-size:11.5px;margin-top:12px' }, s.jwstFootnote));
     return wrap;

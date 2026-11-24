@@ -22,6 +22,7 @@ Tarayıcıda çalışan, canlı gerçek veriyle beslenen 3D Dünya / uzay / kür
 | Fırlatmalar | ll.thespacedevs.com/2.3.0/launches/upcoming | * | 15 istek/saat → 30 dk cache |
 | Uzaydaki insanlar | ll.thespacedevs.com/2.3.0/astronauts/?in_space=true | * | open-notify BAYAT (2024 ekibi) → kullanma |
 | NEO yakın geçiş | ssd-api.jpl.nasa.gov/cad.api | yok | proxy |
+| Geçiş/uzay aracı yörüngeleri | ssd.jpl.nasa.gov/api/horizons.api (VECTORS, 500@399, ICRF) | yok | Paralel isteğe 503 → sunucuda tek kuyruk + retry. SOHO/DSCOVR efemerisi ~3 hafta ileriyi kapsar ("No ephemeris after …" → pencere kırpılır) |
 | Güneş görüntüsü | sdo.gsfc.nasa.gov/assets/img/latest/latest_1024_<ch>.jpg | yok | proxy |
 | Canlı bulut | clouds.matteason.co.uk/images/4096x2048/clouds.jpg | * | 3 saatte bir güncellenir |
 | Uçaklar | opensky-network.org/api/states/all | kısıtlı | anonim 400 kredi/gün, istek 4 kredi → 5 dk cache |

@@ -728,7 +728,7 @@ export class SpacecraftManager {
     const { ctx, sats, selectedSatIndex, followedSatIndex, pads, launchesVisible, selectedPadKey, jwstSelected, skyMode } = input;
     const camPos = ctx.camera.position;
 
-    jwstPosition(ctx.now, ctx.sunDir, this.jwstPos);
+    // jwstPos is owned by the app (JPL Horizons ephemeris, or the modelled halo when that isn't available).
     const jPosAttr = this.jwstMarkerGeo.getAttribute('position') as BufferAttribute;
     jPosAttr.setXYZ(0, this.jwstPos.x, this.jwstPos.y, this.jwstPos.z);
     jPosAttr.needsUpdate = true;

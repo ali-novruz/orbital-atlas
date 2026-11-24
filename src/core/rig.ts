@@ -48,7 +48,11 @@ const smooth = (x: number, a: number, b: number) => MathUtils.smoothstep(x, a, b
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
 export const GLOBE_MIN = 1.0012;
-export const GLOBE_MAX = 60;
+/** Far enough to frame this week's asteroid flybys (0.05 au ≈ 1,170 Earth radii) around the Earth. */
+export const GLOBE_MAX = 3200;
+/** Beyond this distance the globe view stops co-rotating with the Earth: near space stays still against the stars. */
+const INERTIAL_FROM = 12;
+const INERTIAL_FULL = 40;
 
 export class CameraRig {
   view: View = { kind: 'globe', lat: 20, lon: 20, dist: 3.2 };
@@ -67,7 +71,10 @@ export class CameraRig {
     quat: Quaternion;
     fov: number;
     ground: 'to' | 'from' | null;
+    /** Earth ↔ near-space flights: log-scaled radius, gaze slerped onto the live target. */
+    deep: boolean;
   } | null = null;
+  private lastEarthAngle = NaN;
   private baseFov: number;
   private fovTarget = 70;
   private lastInput = performance.now();
@@ -113,7 +120,11 @@ export class CameraRig {
 
   flyTo(view: View, duration = 2.6) {
     const from = this.camera.position.clone();
-    const angle = from.angleTo(this.desired(view).pos);
+    const dest = this.desired(view);
+    const angle = from.angleTo(dest.pos);
+    const rA = from.length();
+    const rB = dest.pos.length();
+    const deep = view.kind !== 'ground' && this.view.kind !== 'ground' && (Math.max(rA, rB) > 12 || dest.look.distanceTo(this.lookNow) > 8);
     const ground = view.kind === 'ground' ? 'to' : this.view.kind === 'ground' ? 'from' : null;
     this.transition = {
       pos: from,
@@ -126,6 +137,7 @@ export class CameraRig {
       quat: this.camera.quaternion.clone(),
       fov: this.camera.fov,
       ground,
+      deep,
     };
     if (view.kind === 'ground') this.fovTarget = view.fov;
     this.view = view;
@@ -210,7 +222,9 @@ export class CameraRig {
   private wheel = (e: WheelEvent) => {
     e.preventDefault();
     const delta = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
-    this.zoomBy(Math.exp(delta * 0.0012));
+    // Out in near space each notch covers more ground (Earth → L1 is ~230 Earth radii).
+    const boost = 1 + 1.1 * MathUtils.smoothstep(this.camera.position.length(), 30, 500);
+    this.zoomBy(Math.exp(delta * 0.0012 * boost));
     this.markInput();
   };
 
@@ -341,11 +355,21 @@ export class CameraRig {
     // Field of view: wide when standing on the ground, the cinematic lens otherwise.
     const fovGoal = v.kind === 'ground' ? this.fovTarget : this.baseFov;
     if (v.kind === 'ground') v.fov = this.fovTarget;
+    // Far out, the camera holds still in the inertial frame (the Moon's path, L1/L2 and flyby tracks don't
+    // spin with the Earth, even at time warp); close in it keeps riding with the ground.
+    if (v.kind === 'globe' && isFinite(this.lastEarthAngle)) {
+      let dA = this.earthAngle - this.lastEarthAngle;
+      dA = Math.atan2(Math.sin(dA), Math.cos(dA));
+      const w = MathUtils.smoothstep(v.dist, INERTIAL_FROM, INERTIAL_FULL);
+      if (w > 0) v.lon -= (dA / DEG) * w;
+    }
+    this.lastEarthAngle = this.earthAngle;
     // Idle drift
     if (this.autoRotate && v.kind === 'globe' && !this.transition && this.idleSeconds > 12) {
       const ramp = MathUtils.smoothstep(this.idleSeconds, 12, 18);
-      // Same apparent drift on screen at any height (2.2°/s at the default distance would be ~250 km/s low down).
-      v.lon += dt * 2.2 * ramp * Math.min(1, (v.dist - 1) / 2.2);
+      // Same apparent drift on screen at any height (2.2°/s at the default distance would be ~250 km/s low down);
+      // slower in near space so labels stay readable.
+      v.lon += dt * 2.2 * ramp * Math.min(1, (v.dist - 1) / 2.2) * (1 - 0.7 * MathUtils.smoothstep(v.dist, 20, 200));
     }
 
     const d = this.desired(v);
@@ -361,15 +385,28 @@ export class CameraRig {
       const dirB = tmpB.copy(d.pos).normalize();
       const q = new Quaternion().setFromUnitVectors(dirA, dirB);
       const dir = dirA.clone().applyQuaternion(new Quaternion().slerp(q, ep));
-      // Arc: rise out mid-flight proportional to angular distance.
-      const r = MathUtils.lerp(rA, rB, ep) * (1 + tr.lift * Math.sin(Math.PI * ep));
+      // Arc: rise out mid-flight proportional to angular distance. Earth ↔ near space: the radius moves on a
+      // log scale, so every doubling of distance takes the same time (no sudden lurch out to L1).
+      const rBase = tr.deep ? Math.exp(MathUtils.lerp(Math.log(Math.max(rA, 1e-3)), Math.log(Math.max(rB, 1e-3)), ep)) : MathUtils.lerp(rA, rB, ep);
+      const r = rBase * (1 + tr.lift * Math.sin(Math.PI * ep));
       this.camera.position.copy(dir.multiplyScalar(r));
       const fov = MathUtils.lerp(tr.fov, fovGoal, smooth(e, 0.25, 1));
       if (Math.abs(this.camera.fov - fov) > 1e-3) {
         this.camera.fov = fov;
         this.camera.updateProjectionMatrix();
       }
-      if (tr.ground === 'to') {
+      if (tr.deep) {
+        // Turn the gaze onto the (moving) destination early, then keep it there while travelling.
+        const toLook = d.look.clone().sub(this.camera.position);
+        if (toLook.lengthSq() > 1e-12) {
+          const upHint = d.up.clone().cross(toLook).lengthSq() > 1e-12 ? d.up : this.upNow.clone().cross(toLook).lengthSq() > 1e-12 ? this.upNow : Y;
+          const qLook = new Quaternion().setFromRotationMatrix(new Matrix4().lookAt(this.camera.position, d.look, upHint));
+          this.camera.quaternion.copy(tr.quat.clone().slerp(qLook, smooth(e, 0, 0.45)));
+        }
+        this.lookNow.copy(d.look);
+        this.upNow.copy(d.up);
+        this.camera.up.copy(d.up);
+      } else if (tr.ground === 'to') {
         // Look down at the spot while descending, then raise the head to the sky at the end.
         const toTarget = d.pos.clone().sub(this.camera.position);
         const qLook = new Quaternion();

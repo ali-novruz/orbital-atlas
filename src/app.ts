@@ -1,8 +1,8 @@
 /**
  * ORBITAL ATLAS application: wires renderer, sky, Earth, live layers, camera, UI and sound.
  */
-import { LineBasicMaterial, Matrix4, Quaternion, Texture, TextureLoader, Timer, Vector3 } from 'three';
-import { DEG, EARTH_RADIUS_KM, localToLatLon, moonState, precessionMatrix, siderealAngle, subSolarPoint, sunVector } from './astro/astro';
+import { LineBasicMaterial, MathUtils, Matrix4, Quaternion, Texture, TextureLoader, Timer, Vector3 } from 'three';
+import { AU_KM, DEG, EARTH_RADIUS_KM, localToLatLon, moonState, precessionMatrix, siderealAngle, subSolarPoint, sunVector } from './astro/astro';
 import { sound } from './audio/sound';
 import { clock } from './core/clock';
 import { Renderer } from './core/renderer';
@@ -34,6 +34,10 @@ import { azElDir, PASS_COLORS } from './sky/scene';
 import { SkyWatch, WATCH_IDS, type Place } from './sky/watch';
 import { placeDossier } from './ui/place-panel';
 import { compassPoint, darkness, trs } from './ui/i18n-sky';
+import { CislunarLayer, LD_RINGS, type CraftEntry, type FlybyEntry, type LPointId } from './space/cislunar';
+import { LD_KM, trackScene } from './space/ephem';
+import { flybyDossier, lpointDossier, probeDossier, weekSection, type DeepHooks } from './ui/deep-panel';
+import { trd } from './ui/i18n-deep';
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -55,6 +59,15 @@ export class App {
   sun!: Sun;
   moon!: Moon;
   spacecraft!: SpacecraftManager;
+  cis!: CislunarLayer;
+  /** Why JWST is on its modelled halo instead of the JPL ephemeris (null = real JPL position). */
+  private jwstModelWhy: string | null = 'loading';
+  private precM = new Matrix4();
+  private deepState = { all: false };
+  private deepHud = h('div.deephud.glass', { hidden: true });
+  private deepBtn = h('button.btn') as HTMLButtonElement;
+  private scaleBar = h('div.scalebar', {}, h('i'), h('span.num'));
+  private pendingNeo: string | null = null;
   quakes = new QuakeLayer();
   tectonics = new TectonicLayer();
   events = new EventLayer();
@@ -160,9 +173,10 @@ export class App {
     this.sun = new Sun();
     this.moon = new Moon(moonTex);
     this.spacecraft = new SpacecraftManager(this.R.renderer);
+    this.cis = new CislunarLayer(this.R.renderer.getPixelRatio());
     this.earth.group.add(this.quakes.group, this.tectonics.group, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group);
     this.sats.earthGroup = this.earth.group;
-    this.R.scene.add(this.sky.group, this.sun.mesh, this.earth.group, this.atmosphere.mesh, this.moon.group, this.sats.group, this.spacecraft.group);
+    this.R.scene.add(this.sky.group, this.sun.mesh, this.earth.group, this.atmosphere.mesh, this.moon.group, this.sats.group, this.spacecraft.group, this.cis.group);
     this.layers = [this.quakes, this.tectonics, this.events, this.aurora, this.launches, this.aircraft, this.sats];
     this.watch = new SkyWatch(this.sats, () => clock.now());
     this.watch.onChange = () => this.onWatchChange();
@@ -209,6 +223,10 @@ export class App {
       jwstPosition(clock.now(), sunVector(clock.date(), this.sunDir).dir, this.spacecraft.jwstPos);
       this.select(this.jwstPick());
     }
+    // Deep links into near space: ?near (overview), ?neo=<designation>, ?l1 / ?l2.
+    if (params.has('near')) this.flyNearSpace();
+    if (params.has('neo')) this.pendingNeo = params.get('neo');
+    if (params.has('l1') || params.has('l2')) this.select(this.cis.lPick(params.has('l1') ? 'L1' : 'L2'));
     // Deep link: ?obs=lat,lon[&sky] opens a sky-watch point (and optionally the ground view).
     const obs = params.get('obs');
     if (obs) {
@@ -297,6 +315,31 @@ export class App {
       this.refreshRail();
     });
     feeds.news.on((d) => this.setTicker(d));
+    feeds.flybys.on((d) => {
+      const sel = this.selection?.kind === 'asteroid' ? (this.selection.data as FlybyEntry).f.des : null;
+      this.cis.setFlybys(d.objects);
+      this.refreshRail();
+      // Keep an open flyby dossier pointing at the refreshed entry.
+      if (sel) {
+        const e = this.cis.flyby(sel);
+        if (e) this.select(this.cis.flybyPick(e), false);
+      }
+      if (this.pendingNeo) {
+        const e = this.cis.flyby(this.pendingNeo);
+        this.pendingNeo = null;
+        if (e) this.select(this.cis.flybyPick(e));
+      }
+    });
+    feeds.deep.on((d) => {
+      this.cis.setCrafts(d.crafts);
+      // An open L-point / spacecraft / JWST dossier was built before (or with older) ephemerides: rebuild it.
+      const sel = this.selection;
+      if (sel?.kind === 'lpoint' || sel?.kind === 'jwst') this.panel.show(sel);
+      else if (sel?.kind === 'probe') {
+        const c = this.cis.craft(sel.id as CraftEntry['c']['id']);
+        if (c) this.select(this.cis.craftPick(c), false);
+      }
+    });
     feeds.wind.on((d) => d[0] && sound.setSolarWind(d[0].speed));
     statusBus.on(() => this.refreshSources());
 
@@ -525,6 +568,15 @@ export class App {
       aurora: () => ({ north: this.aurora.maxNorth, south: this.aurora.maxSouth, observed: this.aurora.data?.observed ?? null }),
       sunDir: () => this.sunDir,
       jwstPos: () => this.spacecraft.jwstPos,
+      jwstSource: () => (this.jwstModelWhy ? trd().jwstSourceModel(this.jwstModelWhy) : trd().jwstSourceReal),
+      deepDossier: (p, live) => this.deepDossier(p, live),
+      flybySection: (_live, rerender) => weekSection(this.cis, this.deepHooks, this.deepState, rerender),
+      selectFlyby: (des) => {
+        const e = this.cis.flyby(des);
+        if (e) this.select(this.cis.flybyPick(e));
+        return !!e;
+      },
+      hasFlyby: (des) => !!this.cis.flyby(des)?.track,
       placeDossier: (live) =>
         placeDossier(
           this.watch,
@@ -552,7 +604,13 @@ export class App {
     };
     server.on(syncOffline);
     syncOffline(server.reachable);
-    this.ui.append(top, this.rail, this.panel.el, this.timeline.el, this.toasts, this.sources, offline, this.skyHud, this.skyNext);
+    this.deepBtn.onclick = () => {
+      sound.tick();
+      if (this.R.camera.position.length() > 40) this.flyHome();
+      else this.flyNearSpace();
+    };
+    this.deepHud.append(this.deepBtn, this.scaleBar);
+    this.ui.append(top, this.rail, this.panel.el, this.timeline.el, this.toasts, this.sources, offline, this.skyHud, this.skyNext, this.deepHud);
     this.skyNext.onclick = () => {
       const p = this.watch.upcoming()[0];
       if (p) this.watchPass(p);
@@ -734,6 +792,17 @@ export class App {
         },
       }),
     );
+    rows.push(
+      layerRow({
+        label: trd().layer,
+        color: '#ffb45a',
+        on: this.cis.visible,
+        meta: this.cis.flybys.length ? `${this.cis.flybys.length} NEO` : feeds.flybys.status.loading ? s.metaLoading : '…',
+        err: st('flybys'),
+        key: '0',
+        toggle: () => this.cis.setVisible(!this.cis.visible),
+      }),
+    );
     rows.push(this.reliefRow());
     this.rail.replaceChildren(...rows);
   }
@@ -820,6 +889,19 @@ export class App {
     ) {
       out.push({ label: t.jwstTitle, kind: t.searchKindObservatory, go: () => this.select(this.jwstPick()) });
     }
+    const d = trd();
+    if (s === 'l1' || 'lagrange'.startsWith(s) || 'laqranj'.startsWith(s)) out.push({ label: d.l1Title, kind: d.searchKindLagrange, go: () => this.select(this.cis.lPick('L1')) });
+    if (s === 'l2' || 'lagrange'.startsWith(s) || 'laqranj'.startsWith(s)) out.push({ label: d.l2Title, kind: d.searchKindLagrange, go: () => this.select(this.cis.lPick('L2')) });
+    for (const c of this.cis.crafts) {
+      if (c.c.id !== 'jwst' && (c.c.id.startsWith(s) || d.craftTitle[c.c.id].toLowerCase().startsWith(s)))
+        out.push({ label: d.craftTitle[c.c.id], kind: t.searchKindObservatory, go: () => this.select(this.cis.craftPick(c)) });
+    }
+    for (const e of this.cis.flybys) {
+      if (out.length > 8) break;
+      const n = e.f.name.toLowerCase();
+      if (n.includes(s) || e.f.des.toLowerCase().replace(/\s+/g, '').includes(s.replace(/\s+/g, '')))
+        out.push({ label: `${e.f.name} · ${((e.f.distAu * AU_KM) / LD_KM).toFixed(2)} LD`, kind: d.searchKindAsteroid, go: () => this.select(this.cis.flybyPick(e)) });
+    }
     for (const r of this.sats.findByName(s, 6)) {
       const lbl =
         r.meta.id === NORAD_HUBBLE
@@ -883,7 +965,11 @@ export class App {
   }
 
   select(p: Pick | null, fly = true) {
+    const prev = this.selection;
     this.selection = p;
+    const deep = isDeep(p);
+    this.cis.focused = deep;
+    this.cis.selectedId = deep ? p!.id : null;
     this.quakes.select(p?.kind === 'quake' ? p.id : null);
     this.events.select(p?.kind === 'event' ? p.id : null);
     this.launches.select(p?.kind === 'launch' ? p.id : null);
@@ -893,6 +979,11 @@ export class App {
     this.panel.show(p);
     this.tooltip.classList.remove('on');
     if (p) sound.select();
+    if (!p && this.rig.view.kind === 'target' && isDeep(prev)) {
+      // Leaving a near-space object: pull back to the near-space overview, not all the way home.
+      this.flyNearSpace(Math.min(Math.max(this.R.camera.position.length() * 1.5, 420), 1400), 3.6, true);
+      return;
+    }
     if (!p && this.rig.view.kind === 'target') {
       // Leaving a close-up (Moon / ride-along): come home to the globe.
       const ss = subSolarPoint(clock.date());
@@ -907,6 +998,8 @@ export class App {
       else this.rig.flyTo({ kind: 'globe', ...this.latLonOfWorld(w), dist: Math.max(1.6, 1 + alt * 6) });
     } else if (p.kind === 'moon') {
       this.rig.flyTo({ kind: 'target', get: () => this.moonPos, az: 0.4, el: -1.2, dist: 1.25, minDist: 0.4, maxDist: 20 }, 4.5);
+    } else if (p.kind === 'asteroid' || p.kind === 'lpoint' || p.kind === 'probe') {
+      this.rig.flyTo(this.deepView(p), 4.2);
     } else if (p.kind === 'jwst') {
       // Frame JWST from a dramatic 3/4 angle showing both the sunlit Kapton sunshield and the golden hexagonal mirror.
       const spec = MODEL_SPECS.jwst;
@@ -929,6 +1022,177 @@ export class App {
     const sunLocal = this.sunDir.clone().applyQuaternion(invQ);
     const sunAz = Math.atan2(-sunLocal.z, sunLocal.x);
     return sunAz + 0.62; // ~35 deg off-Sun for crisp 3/4 key-light modeling and shadowed relief
+  }
+
+  // ----------------------------------------------------------- near space ----
+  private deepHooks: DeepHooks = {
+    now: () => clock.now(),
+    selectFlyby: (des) => {
+      const e = this.cis.flyby(des);
+      if (e) this.select(this.cis.flybyPick(e));
+    },
+    selectCraft: (id) => {
+      if (id === 'jwst') return this.select(this.jwstPick());
+      const c = this.cis.craft(id);
+      if (c) this.select(this.cis.craftPick(c));
+    },
+    selectL: (id) => this.select(this.cis.lPick(id)),
+    overview: () => this.flyNearSpace(),
+  };
+
+  private deepDossier(p: Pick, live: (fn: () => void) => void) {
+    if (p.kind === 'asteroid') return flybyDossier(p.data as FlybyEntry, this.deepHooks, live);
+    if (p.kind === 'lpoint') return lpointDossier(p.data as LPointId, this.cis, this.deepHooks, live);
+    return probeDossier(p.data as CraftEntry, this.cis, this.deepHooks, live);
+  }
+
+  /** Camera framing for a near-space object: the object in front, the Earth in the same frame for scale. */
+  private deepView(p: Pick): View {
+    const w = p.world();
+    const r = Math.max(w.length(), 1);
+    if (p.kind === 'lpoint') {
+      // Wide enough for the spacecraft orbits around the point (SOHO's halo spans ~±650,000 km).
+      return { kind: 'target', get: () => p.world(), az: this.sunlitAzimuth(w) + 1.3, el: 0.62, dist: 240, minDist: 4, maxDist: 900, label: p.id };
+    }
+    if (p.kind === 'probe') {
+      return { kind: 'target', get: () => p.world(), az: this.sunlitAzimuth(w) + 1.3, el: 0.62, dist: 42, minDist: 0.5, maxDist: 900, label: p.id };
+    }
+    // Asteroid: looking back toward the Earth past the object; the trajectory and the Earth stay in frame.
+    return { kind: 'target', get: () => p.world(), az: 0.7, el: 1.25, dist: MathUtils.clamp(r * 0.9, 6, 900), minDist: 0.05, maxDist: Math.max(60, r * 4), label: p.id };
+  }
+
+  /** Pull out to a view of the Moon's orbit, the Sun–Earth line with L1/L2 and this week's flybys. */
+  flyNearSpace(dist = 900, dur = 4.6, keepSelection = false) {
+    if (!keepSelection) {
+      this.stopTour();
+      if (this.selection) this.select(null, false);
+    }
+    // Look from ~35° above the equator, side-on to the Sun–Earth line so L1 and L2 spread across the screen.
+    const Yv = new Vector3(0, 1, 0);
+    const side = new Vector3().crossVectors(Yv, this.sunDir).normalize();
+    const dir = side.multiplyScalar(Math.cos(35 * DEG)).addScaledVector(Yv, Math.sin(35 * DEG));
+    const ll = this.latLonOfWorld(dir);
+    this.rig.flyTo({ kind: 'globe', lat: ll.lat, lon: ll.lon, dist }, dur);
+  }
+
+  private flyHome() {
+    this.stopTour();
+    if (this.selection) this.select(null, false);
+    const ss = subSolarPoint(clock.date());
+    this.rig.flyTo({ kind: 'globe', lat: 16, lon: ss.lon + 58, dist: 3.4 }, 4.6);
+  }
+
+  /** JWST: JPL Horizons ephemeris when it covers the sim time, otherwise the modelled halo (and the dossier says why). */
+  private updateJwst(now: number, date: Date) {
+    const c = this.cis?.craft('jwst');
+    if (c?.c.track) {
+      precessionMatrix(date, this.precM);
+      if (trackScene(c.c.track, now, this.spacecraft.jwstPos)) {
+        this.spacecraft.jwstPos.applyMatrix4(this.precM);
+        this.jwstModelWhy = null;
+        return;
+      }
+    }
+    jwstPosition(now, this.sunDir, this.spacecraft.jwstPos);
+    const st = feeds.deep.status;
+    this.jwstModelWhy =
+      c?.c.track && c.c.coverage
+        ? trd().outsideCoverage(utcDate(c.c.coverage[0]), utcDate(c.c.coverage[1]))
+        : (c?.c.error ?? st.error ?? tr().metaLoading);
+  }
+
+  private lastDeepHud = '';
+  private updateDeepHud() {
+    const cam = this.R.camera;
+    const camD = cam.position.length();
+    const show = !this.skyMode && this.cis.visible && (camD > 5 || isDeep(this.selection));
+    const d = trd();
+    const far = camD > 40;
+    const key = `${show}|${far}|${d.layer}`;
+    if (key !== this.lastDeepHud) {
+      this.lastDeepHud = key;
+      this.deepHud.hidden = !show;
+      this.deepBtn.replaceChildren(svgIcon(far ? ICONS.back : ICONS.layers, 14), h('span', {}, far ? d.backToEarth : d.nearSpace));
+      this.deepBtn.title = far ? '' : d.nearSpaceTitle;
+    }
+    // The spacecraft models are enlarged for visibility: a km scale next to one would mislead, so no bar in close-ups.
+    const focusD0 = this.rig.view.kind === 'target' ? cam.position.distanceTo(this.rig.look) : camD;
+    this.scaleBar.hidden = focusD0 < 1.5;
+    if (!show || this.scaleBar.hidden) return;
+    // Scale bar: a round distance that spans 60–150 px at the distance of what we're looking at.
+    const focusD = this.rig.view.kind === 'target' ? cam.position.distanceTo(this.rig.look) : camD;
+    const pxPerUnit = innerHeight / 2 / Math.tan((cam.fov * DEG) / 2) / Math.max(focusD, 1e-3);
+    const pxPerKm = pxPerUnit / EARTH_RADIUS_KM;
+    const steps = [1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5];
+    const ldSteps = [1, 2, 5, 10, 20, 50, 100];
+    let km: number;
+    let txt: string;
+    const ldPick = ldSteps.find((n) => n * LD_KM * pxPerKm >= 60);
+    if (300_000 * pxPerKm < 150 && ldPick) {
+      km = ldPick * LD_KM;
+      txt = `${ldPick} LD · ${nf0.format(km)} km`;
+    } else {
+      km = steps.find((x) => x * pxPerKm >= 60) ?? steps[steps.length - 1];
+      txt = `${nf0.format(km)} km`;
+    }
+    const bar = this.scaleBar.firstElementChild as HTMLElement;
+    bar.style.width = `${Math.min(220, km * pxPerKm).toFixed(1)}px`;
+    (this.scaleBar.lastElementChild as HTMLElement).textContent = txt;
+  }
+
+  /** Labels for Earth, L1/L2, SOHO/DSCOVR, LD rings, the Sun direction and the most relevant asteroids. */
+  private deepLabels(place: (key: string, cls: string, world: Vector3, content: () => (HTMLElement | string)[]) => void) {
+    const cis = this.cis;
+    if (cis.fade < 0.25) return;
+    const d = trd();
+    const cam = this.R.camera.position;
+    const camD = cam.length();
+    const sel = this.selection;
+    // Fixed labels, dropped when they'd sit on top of each other (wide zoom-outs squeeze L1–Earth–L2 together).
+    const fixedTaken: { x: number; y: number }[] = [];
+    const fixed = (key: string, cls: string, world: Vector3, minPx: number, content: () => (HTMLElement | string)[]) => {
+      const sc = toScreen(world, this.ctx);
+      if (!sc || fixedTaken.some((t) => Math.hypot(t.x - sc.x, t.y - sc.y) < minPx)) return;
+      fixedTaken.push({ x: sc.x, y: sc.y });
+      place(key, cls, world, content);
+    };
+    const wide = camD > 1300;
+    fixed('d-L1', '.deep.lp', cis.l1.world, 40, () => [h('span.lt', {}, 'L1'), h('span.ls', {}, 'SOHO · DSCOVR')]);
+    fixed('d-L2', '.deep.lp', cis.l2.world, 40, () => [h('span.lt', {}, 'L2'), h('span.ls', {}, 'JWST')]);
+    if (camD > 30) fixed('d-earth', '.deep.earth', new Vector3(0, 0, 0), 60, () => [h('span.lt', {}, d.earth)]);
+    if (!wide) fixed('d-sun', '.deep.sun', cis.l1.world.clone().multiplyScalar(1.6), 120, () => [h('span.ls', {}, `→ ${d.toSun}`)]);
+    // Spacecraft names only when the L point is close enough to tell them apart.
+    for (const c of cis.crafts) {
+      if (!c.live || c.c.id === 'jwst') continue;
+      const L = c.c.point === 'L1' ? cis.l1.world : cis.l2.world;
+      if (cam.distanceTo(L) < 520 || sel?.id === c.c.id) place(`d-${c.c.id}`, '.deep.craft', c.world, () => [h('span.lt', {}, d.craftTitle[c.c.id])]);
+    }
+    // Ring labels on the side facing the camera.
+    const pole = new Vector3(0, 1, 0).transformDirection(cis.frame);
+    const toward = cam.clone().addScaledVector(pole, -cam.dot(pole));
+    if (toward.lengthSq() > 1e-6) {
+      toward.normalize().applyAxisAngle(pole, 0.5);
+      for (const n of LD_RINGS) {
+        const rr = (n * LD_KM) / EARTH_RADIUS_KM;
+        const rel = rr / Math.max(camD, 1e-3);
+        if (rel > 0.12 && rel < 1.8) place(`d-ring-${n}`, '.deep.ring', toward.clone().multiplyScalar(rr), () => [d.ldRing(n)]);
+      }
+    }
+    // Asteroids: selected / hovered always; otherwise the closest flybys, decluttered on screen.
+    const taken: { x: number; y: number }[] = [...fixedTaken];
+    let shown = 0;
+    for (const e of cis.flybys) {
+      if (!e.live) continue;
+      const id = `neo-${e.f.des}`;
+      const must = sel?.id === id || cis.hoverId === id;
+      const sc = toScreen(e.world, this.ctx);
+      if (!sc) continue;
+      if (!must && (shown >= 10 || taken.some((t) => Math.abs(t.x - sc.x) < 110 && Math.abs(t.y - sc.y) < 26))) continue;
+      taken.push({ x: sc.x, y: sc.y });
+      shown++;
+      const ld = (e.f.distAu * AU_KM) / LD_KM;
+      place(`d-${id}`, `.deep.neo${must ? '.sel' : ''}`, e.world, () => [h('span.lt', {}, e.f.name), h('span.ls', { style: `color:#${e.color.getHexString()}` }, `${ld.toFixed(2)} LD`)]);
+    }
   }
 
   toggleFollow(p: Pick) {
@@ -1064,6 +1328,7 @@ export class App {
       this.lastHover = now;
       const hit = this.pickAt(x, y, 10);
       this.sats.hover(hit?.kind === 'satellite' ? (hit.data as SatState).index : -1);
+      this.cis.hoverId = hit?.kind === 'asteroid' ? hit.id : null;
       canvas.classList.toggle('pointing', !!hit);
       if (hit) {
         this.tooltip.replaceChildren(...this.tooltipFor(hit));
@@ -1103,9 +1368,9 @@ export class App {
       else if (k === ' ') {
         e.preventDefault();
         clock.setRate(clock.rate === 0 ? 1 : 0);
-      } else if (k >= '1' && k <= '9') {
+      } else if (k >= '0' && k <= '9') {
         const btns = this.rail.querySelectorAll<HTMLButtonElement>(':scope > button.layer');
-        btns[Number(k) - 1]?.click();
+        btns[k === '0' ? btns.length - 1 : Number(k) - 1]?.click();
       } else if (k === 'q') this.rig.rotateBy(-15);
       else if (k === 'e') this.rig.rotateBy(15);
       else if (k === '+' || k === '=') this.rig.zoomBy(0.8);
@@ -1115,7 +1380,9 @@ export class App {
 
   private pickAt(x: number, y: number, maxPx: number): Pick | null {
     let best: { pick: Pick; px: number } | null = null;
-    for (const l of this.layers) {
+    // From near space the Earth is a few pixels wide: its satellites, quakes and pads would steal every click.
+    const nearEarth = this.R.camera.position.length() < 30;
+    for (const l of nearEarth ? this.layers : []) {
       const r = l.pick?.(x, y, this.ctx, maxPx);
       if (r && (!best || r.px < best.px)) best = r;
     }
@@ -1125,6 +1392,11 @@ export class App {
       const d = Math.hypot(ms.x - x, ms.y - y);
       const rPx = (Moon.RADIUS / this.moonPos.distanceTo(this.R.camera.position)) * (innerHeight / 2) / Math.tan((this.R.camera.fov * DEG) / 2);
       if (d < Math.max(rPx, 8) && (!best || d - rPx < best.px)) best = { pick: this.moonPick(), px: d - rPx };
+    }
+    // Near space: asteroid flybys, L1/L2, SOHO/DSCOVR
+    if (!this.skyMode) {
+      const r = this.cis.pick(x, y, this.ctx, maxPx);
+      if (r && (!best || r.px < best.px)) best = r;
     }
     // JWST at Sun-Earth L2
     if (!this.skyMode && this.spacecraft) {
@@ -1175,6 +1447,19 @@ export class App {
       const m = moonState(clock.date());
       return [h('div.tt', {}, s.theMoon), h('div.dim.num', {}, s.moonAway(nf0.format(m.distanceKm)))];
     }
+    if (p.kind === 'asteroid') {
+      const e = p.data as FlybyEntry;
+      const ld = (e.f.distAu * AU_KM) / LD_KM;
+      return [h('div.tt', {}, e.f.name), h('div.dim.num', {}, `${trd().caTitle}: ${ld.toFixed(2)} LD · ${utcDate(e.f.ca)} · ${e.f.vRel.toFixed(1)} km/s`)];
+    }
+    if (p.kind === 'lpoint') {
+      const L = p.id === 'L1' ? this.cis.l1 : this.cis.l2;
+      return [h('div.tt', {}, p.id === 'L1' ? trd().l1Title : trd().l2Title), h('div.dim.num', {}, `${nf0.format(L.km)} km · ${(L.km / LD_KM).toFixed(2)} LD`)];
+    }
+    if (p.kind === 'probe') {
+      const c = p.data as CraftEntry;
+      return [h('div.tt', {}, trd().craftTitle[c.c.id]), h('div.dim.num', {}, `${c.c.point} · ${nf0.format(c.world.length() * EARTH_RADIUS_KM)} km`)];
+    }
     if (p.kind === 'jwst') {
       return [h('div.tt', {}, s.jwstTitle), h('div.dim.num', {}, `${s.jwstOrbitVal} · ${nf0.format(this.spacecraft.jwstPos.length() * EARTH_RADIUS_KM)} km`)];
     }
@@ -1210,6 +1495,7 @@ export class App {
         if (m.cat !== 'station' || !/ISS \(ZARYA\)|CSS \(TIANHE\)/.test(m.name)) return;
         const w = this.sats.worldOf(i);
         if (this.rig.view.kind === 'target' && camPos.distanceTo(w) < 0.14) return;
+        if (camPos.length() > 25) return; // near space: they sit on top of the Earth label
         const short = m.name.startsWith('ISS') ? 'ISS' : 'Tiangong';
         place(`st-${m.id}`, '', w, () => [h('span.lt', {}, short)]);
       });
@@ -1221,7 +1507,8 @@ export class App {
       sel.kind !== 'satellite' &&
       sel.kind !== 'place' &&
       !(sel.kind === 'moon' && this.rig.view.kind === 'target') &&
-      !(sel.kind === 'jwst' && this.rig.view.kind === 'target')
+      !(sel.kind === 'jwst' && this.rig.view.kind === 'target') &&
+      !isDeep(sel)
     ) {
       const title =
         sel.kind === 'quake'
@@ -1247,10 +1534,11 @@ export class App {
     }
     // Sky-watch pin
     if (this.watch.place) place(`obs-${this.watch.label()}`, '.obs', this.placePick().world(), () => [h('span.lt', {}, this.watch.label())]);
+    this.deepLabels(place);
     // Moon & JWST labels when far away
-    if (this.rig.view.kind === 'globe') {
+    if (this.rig.view.kind === 'globe' || isDeep(sel)) {
       place('moon', '', this.moonPos.clone().add(new Vector3(0, Moon.RADIUS * 1.6, 0)), () => [h('span.lt', {}, tr().moonShort)]);
-      if (this.spacecraft) place('jwst', '', this.spacecraft.jwstPos, () => [h('span.lt', {}, tr().jwstShort)]);
+      if (this.spacecraft && this.cis.fade < 0.5) place('jwst', '', this.spacecraft.jwstPos, () => [h('span.lt', {}, tr().jwstShort)]);
     }
     // Constellation names
     if (this.constellationsOn) {
@@ -1606,9 +1894,18 @@ export class App {
     const nadir = this.tmpNadir.copy(cam.position).applyAxisAngle(new Vector3(0, 1, 0), -this.rig.earthAngle).normalize();
     const above = Math.max(alt - relief.groundAtLocal(nadir), 0);
     const craftNear = this.spacecraft && this.spacecraft.closestCraftDist < Infinity ? Math.max(4e-4, this.spacecraft.closestCraftDist * 0.12) : 0.002;
-    const near = Math.min(0.002, craftNear, Math.max(2e-5, above * 0.3));
-    if (Math.abs(near - cam.near) > cam.near * 0.02) {
+    // Out in near space nothing is close to the camera: let the near plane grow with the distance to the nearest
+    // solid body (Earth, Moon, a focused object) so the depth buffer keeps its precision over 10^7 km scenes.
+    const moonGap = this.moonPos.distanceTo(cam.position) - Moon.RADIUS;
+    const focusGap = isDeep(this.selection) && this.rig.view.kind === 'target' ? cam.position.distanceTo(this.selection!.world()) : Infinity;
+    const deepNear = Math.min(above, moonGap, focusGap, this.spacecraft.closestCraftDist) * 0.05;
+    const baseNear = Math.min(0.002, craftNear, Math.max(2e-5, above * 0.3));
+    // Only out in near space (> 20 Earth radii); close to the globe the established near plane stays as it was.
+    const near = cam.position.length() > 20 ? Math.max(baseNear, Math.min(deepNear, 2)) : baseNear;
+    const far = Math.max(6000, cam.position.length() * 2.2 + 3000);
+    if (Math.abs(near - cam.near) > cam.near * 0.02 || Math.abs(far - cam.far) > cam.far * 0.02) {
       cam.near = near;
+      cam.far = far;
       cam.updateProjectionMatrix();
     }
   }
@@ -1635,6 +1932,19 @@ export class App {
   }
   private lowSkyActive = false;
 
+  /**
+   * From near space the 15,000 satellites collapse into one over-bright blob around the Earth (their markers have a
+   * fixed pixel size): fade them out beyond ~20 Earth radii. The ones selected or followed stay visible.
+   */
+  private updateFarSats() {
+    const camD = this.R.camera.position.length();
+    const g = 1 - 0.97 * MathUtils.smoothstep(camD, 18, 80);
+    if (g >= 0.999 && !this.farSatsActive) return;
+    this.farSatsActive = g < 0.999;
+    if (!this.lowSkyActive) this.sats.mat.uniforms.uGain.value = g;
+  }
+  private farSatsActive = false;
+
   // ------------------------------------------------------------------ loop ----
   private loop = () => {
     requestAnimationFrame(this.loop);
@@ -1655,7 +1965,7 @@ export class App {
     this.rig.earthAngle = theta;
     sunVector(ctx.date, this.sunDir);
     moonState(ctx.date, this.moonPos);
-    jwstPosition(ctx.now, this.sunDir, this.spacecraft.jwstPos);
+    this.updateJwst(ctx.now, ctx.date);
     precessionMatrix(ctx.date, this.sky.group.matrix);
     this.sky.group.position.copy(this.R.camera.position);
     this.sky.group.matrix.setPosition(this.R.camera.position);
@@ -1665,6 +1975,7 @@ export class App {
     this.moon.update(this.moonPos, this.sunDir);
     this.sky.update(ctx.t);
     for (const l of this.layers) l.update(ctx);
+    this.cis.update(ctx, this.moonPos, this.skyMode);
     this.rig.update(dt);
     this.spacecraft.update({
       ctx,
@@ -1680,6 +1991,7 @@ export class App {
     this.updateSkyScene(ctx.t);
     this.updateRelief(dt);
     this.updateLowSky();
+    this.updateFarSats();
     this.sun.update(this.sunDir, ctx.t, this.R.camera.position);
     // Close to the surface the bloom radius covers whole cities: ease it off with altitude.
     const alt = this.R.camera.position.length() - 1;
@@ -1688,6 +2000,7 @@ export class App {
     this.R.render(ctx.t);
 
     this.updateLabels();
+    this.updateDeepHud();
     this.timeline.draw();
     this.clockT.textContent = utcClock(ctx.now);
     this.clockD.textContent = utcDate(ctx.now);
@@ -1696,6 +2009,10 @@ export class App {
     this.liveDot.className = `live-dot${live ? '' : ' off'}`;
     this.liveDot.textContent = live ? t.statusLive : clock.rate === 0 ? t.statusPaused : clock.rate !== 1 ? `${clock.rate}×` : clock.offset() > 0 ? t.statusAhead : t.statusReplay;
   };
+}
+
+function isDeep(p: Pick | null | undefined): boolean {
+  return !!p && (p.kind === 'asteroid' || p.kind === 'lpoint' || p.kind === 'probe');
 }
 
 function latLonWorld(lat: number, lon: number, r: number, m: Matrix4) {

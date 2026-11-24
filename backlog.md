@@ -20,7 +20,12 @@
 
 - Tectonic plates: real PB2002 plate boundaries (Peter Bird, 2003; 52 plates, 1,579 classified polylines — subduction/convergent, spreading ridge/rift, transform fault) rendered in a single draw call as luminous tangent-plane ribbons conforming to the 3D ETOPO 2022 relief (1×–12×), harmonizing visually with live USGS earthquakes, with sub-type toggles, `?plates` deep link, sky-mode handling, and EN/AZ UI.
 
+- Near space (2026-11-24): true-scale cislunar scene on zoom-out — Moon's real path, LD rings, Sun–Earth L1/L2 (CR3BP, ±6 km vs Horizons), SOHO/DSCOVR/JWST on JPL Horizons ephemerides (halo orbits in the rotating frame; JWST 3D model now on its real position), this week's JPL CAD flybys on real Horizons trajectories (CA matches CAD < 1 km, ≤ 2 s on 33/33), click-to-focus flights (log-radius, gaze slerp), dossiers, scale bar, inertial camera far out, EN/AZ. Math audited by Antigravity (Gemini 4 Neon); its `CAP;NOFRAG` suggestion broke asteroid lookups and was restricted to comet designations.
+
 ## Remaining / ideas
+- Near space: asteroid markers are fixed-size glyphs (real bodies are 3–50 m); no 3D rock models.
+- Near space: DSCOVR/SOHO Horizons predicts end ~2–3 weeks ahead; past that their markers hide and the dossier shows the coverage window.
+- Near space: the 60-day list in the Now tab only links rows that are also in this week's 3D set.
 - Terrain: 1' detail only over Himalaya-Tibet, Caucasus, Alps, Andes; elsewhere 3' (~5.5 km). Rockies, East Africa, etc. could get patches too (each adds a few MB).
 - Terrain: MSAA isn't used (a multisampled composer target rendered black); distant ridge silhouettes can shimmer slightly in motion.
 - Sky watch: brightness (magnitude) estimates for passes are not shown — no reliable key-less source for standard magnitudes.

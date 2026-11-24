@@ -418,6 +418,8 @@ const EN: Translations = {
     launches: { label: 'Upcoming launches', source: 'The Space Devs · LL2' },
     crew: { label: 'People in space', source: 'The Space Devs · LL2' },
     neo: { label: 'Asteroid close approaches', source: 'NASA JPL SBDB' },
+    flybys: { label: 'Asteroid flyby trajectories', source: 'NASA JPL SBDB CAD + Horizons' },
+    deep: { label: 'SOHO · DSCOVR · JWST orbits', source: 'NASA JPL Horizons' },
     aircraft: { label: 'Aircraft in flight', source: 'OpenSky Network' },
   },
 
@@ -727,6 +729,8 @@ const AZ: Translations = {
     launches: { label: 'Gələcək buraxılışlar', source: 'The Space Devs · LL2' },
     crew: { label: 'Kosmosdakı insanlar', source: 'The Space Devs · LL2' },
     neo: { label: 'Asteroid yaxınlaşmaları', source: 'NASA JPL SBDB' },
+    flybys: { label: 'Asteroid keçid trayektoriyaları', source: 'NASA JPL SBDB CAD + Horizons' },
+    deep: { label: 'SOHO · DSCOVR · JWST orbitləri', source: 'NASA JPL Horizons' },
     aircraft: { label: 'Uçuşdakı təyyarələr', source: 'OpenSky Network' },
   },
 

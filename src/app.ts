@@ -1351,7 +1351,9 @@ export class App {
     const pos = sc.pos.clone().addScaledVector(sc.basis.up, 0.15 / 6371);
     const next = w.upcoming().find((p) => p.start.t - clock.now() < 12 * 3600_000);
     const az = azDeg ?? (next ? next.max.az : w.place.lat >= 0 ? 180 : 0);
-    const el = elDeg ?? (next ? Math.min(Math.max(next.max.el * 0.7, 22), 55) : 35);
+    // Portrait phones: keep the horizon ring and compass above the bottom bars.
+    const elCap = innerHeight > innerWidth ? 25 : 90;
+    const el = elDeg ?? Math.min(next ? Math.min(Math.max(next.max.el * 0.7, 22), 55) : 35, elCap);
     this.rig.flyTo({ kind: 'ground', pos, east: sc.basis.east, north: sc.basis.north, up: sc.basis.up, az: az * DEG, el: el * DEG, fov: 78, dist: pos.length() }, duration);
     if (this.selection?.kind !== 'place') this.select(this.placePick(), false);
     this.setSkyMode(true);
@@ -1390,13 +1392,18 @@ export class App {
     clock.setRate(10);
     const s = trs();
     this.toast(s.watchToast(s.satShort[p.satId] ?? p.name, '10×'), '');
-    this.enterSky(p.max.az, Math.min(Math.max(p.max.el * 0.75, 20), 60), this.skyMode ? 2.2 : 4.5);
+    this.enterSky(p.max.az, Math.min(Math.max(p.max.el * 0.75, 20), 60, innerHeight > innerWidth ? 32 : 90), this.skyMode ? 2.2 : 4.5);
   }
 
   /** Per-frame: hide globe-only layers while standing on the ground; ground shader lighting. */
   private updateSkyScene(t: number) {
     const w = this.watch;
-    if (!w.place) return;
+    // Keep a chosen sky-watch point (pin + pass arcs) in view: no idle drift while its panel is open.
+    this.rig.autoRotate = !(w.place && this.selection?.kind === 'place');
+    if (!w.place) {
+      this.moon.setGround(false);
+      return;
+    }
     const sc = w.scene;
     const camPos = this.R.camera.position;
     const obsWorld = sc.pos.clone().applyMatrix4(this.ctx.earthMatrix);
@@ -1418,6 +1425,7 @@ export class App {
     // limb seen from orbit, and it drowns the stars in daylight. Ease both with the Sun's altitude.
     const ground = sc.local.visible;
     const dayness = ground ? Math.min(1, Math.max(0, (sunAltDeg + 12) / 16)) : 0;
+    this.moon.setGround(ground, 1 - 0.85 * dayness);
     this.atmosphere.material.uniforms.sunIntensity.value = ground ? 5 * 2 : 5;
     this.labelsEl.classList.toggle('sky-day', ground && dayness > 0.55);
     this.sky.starMaterial.uniforms.uGain.value = 1 - 0.97 * dayness;

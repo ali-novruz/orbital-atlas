@@ -10,6 +10,7 @@
 - Reviews by Antigravity applied: shader (pole NaN, tangent frame, planet shadow), gateway (path traversal, cache corruption, null payloads), satellites/rig (stale worker epochs, NaN guards, Newton step clamp).
 
 - Sky watch: observer points (search / double-click / geolocation), visible ISS·Tiangong·Hubble passes (SGP4, shadow cone, twilight; verified vs Skyfield), 3D pass arcs, ground sky view with horizon ring, planets, daylight scattering, cloud forecast, EN/AZ.
+- Sky watch audit (2026-11-24, Antigravity Gemini 4 Neon + runtime checks): pass search hardened (null samples, decayed sats, one pass per visible window, edge-aware max, reason from the bisection bracket); Baku 12/12 and Istanbul 13/13 passes match Skyfield within ±2 s / ≤0.6°. In-browser: stars ≤0.3′, Moon 0.0′ (topocentric parallax), planets/Sun ≤0.2′, live ISS/Tiangong/Hubble ≤0.002° vs astronomy-engine / satellite.js. Full Moon now reads as a bright disc with an aureole from the ground; no idle globe drift while a sky-watch point is open; portrait phones enter the sky view low enough to show the horizon ring and compass.
 
 - Terrain: real 3D relief from NOAA ETOPO 2022 (vertex displacement on a camera-centred grid, 1' patches over the big ranges), DEM normals, sun self-shadowing, alpenglow, peaks silhouetted against the atmosphere, 1×–12× exaggeration slider (EN/AZ), markers / tracks / clouds lifted over the mountains, low-altitude sky.
 

@@ -1,0 +1,1744 @@
+/**
+ * Geography Teacher & Student Studio Controller:
+ *  - Studio Hub (Lessons & 3D Map Quiz launcher + Projector mode + Layer rail peek)
+ *  - Interactive Lesson Tour Player (6 curated multi-stop lessons orchestrating real 3D layers,
+ *    astronomical seasons/dates, ETOPO relief, camera flights, and bilingual classroom cards)
+ *  - Interactive 3D Map Quiz Engine (5 categories + Mixed, polygon/polyline-accurate scoring,
+ *    streak tracker, 3D guess-to-target great-circle arc, auto fly-to & educational notes)
+ */
+import { siderealAngle } from '../astro/astro';
+import { sound } from '../audio/sound';
+import { clock } from '../core/clock';
+import type { CameraRig } from '../core/rig';
+import { relief } from '../globe/relief';
+import type { ClimateAtlas } from '../layers/climate/atlas';
+import { PROFILE_PRESETS, SEASON_CITIES } from '../layers/geo/math';
+import type { GraticuleLayer } from '../layers/geo/graticule';
+import type { MeasureLayer } from '../layers/geo/measure';
+import type { SeasonsLayer } from '../layers/geo/seasons';
+import type { TimeZoneLayer } from '../layers/geo/timezones';
+import type { HumanAtlas } from '../layers/human/atlas';
+import { haversineKm } from '../layers/human/data';
+import type { PhysioAtlas } from '../layers/physio/atlas';
+import type { StudioOverlayLayer } from '../layers/quiz-marker';
+import type { EventLayer } from '../layers/events';
+import type { QuakeLayer } from '../layers/quakes';
+import type { SatelliteLayer } from '../layers/satellites';
+import type { TectonicLayer } from '../layers/tectonics';
+import type { Pick } from '../layers/types';
+import { h, ICONS, svgIcon } from '../ui/dom';
+import { nf0 } from '../ui/format';
+import { getLang, onLangChange } from '../ui/i18n';
+import { trst, type QuizCategoryId } from '../ui/i18n-studio';
+import { LESSONS, type LessonLayerPreset, type LessonPack, type LessonStop } from './lessons';
+import { QUIZ_QUESTIONS, type QuizQuestion } from './quiz-data';
+
+export interface StudioHooks {
+  rig: CameraRig;
+  overlay: StudioOverlayLayer;
+  sats: SatelliteLayer;
+  quakes: QuakeLayer;
+  tectonics: TectonicLayer;
+  events: EventLayer;
+  graticule: GraticuleLayer;
+  timezones: TimeZoneLayer;
+  seasons: SeasonsLayer;
+  measure: MeasureLayer;
+  physio: PhysioAtlas;
+  climate: ClimateAtlas;
+  human: HumanAtlas;
+  setCloudsVisible(on: boolean): void;
+  getCloudsVisible(): boolean;
+  setInterior(on: boolean): void;
+  setGeoTool(tab: 'timezones' | 'seasons' | 'measure', on: boolean, showDock?: boolean): void;
+  setClimateLayer(tab: 'koppen' | 'biomes' | 'winds', on: boolean, showDock?: boolean): Promise<void>;
+  setPhysioLayers(on: { hydro?: boolean; landforms?: boolean; currents?: boolean }, openTab?: boolean): Promise<void>;
+  setHumanLayer(k: 'political' | 'cities' | 'cables' | 'trade', on: boolean): Promise<void>;
+  collapseDocks(): void;
+  clearSelection(): void;
+  selectPick(p: Pick | null, fly?: boolean): void;
+  refreshRail(): void;
+  onStateChange(): void;
+}
+
+type StudioHubTab = 'lessons' | 'quiz';
+type Verdict = 'perfect' | 'great' | 'close' | 'miss' | 'skipped';
+
+interface QuizAnswerRecord {
+  question: QuizQuestion;
+  guessLat: number | null;
+  guessLon: number | null;
+  distKm: number | null;
+  insideCountry: boolean;
+  points: number;
+  verdict: Verdict;
+}
+
+interface SavedGlobeSnapshot {
+  sats: boolean;
+  quakes: boolean;
+  tectonics: boolean;
+  events: boolean;
+  clouds: boolean;
+  graticule: boolean;
+  timezones: boolean;
+  seasons: boolean;
+  measure: boolean;
+  hydro: boolean;
+  landforms: boolean;
+  currents: boolean;
+  interior: boolean;
+  koppen: boolean;
+  biomes: boolean;
+  winds: boolean;
+  political: boolean;
+  cities: boolean;
+  trade: boolean;
+  cables: boolean;
+  relief: number;
+  wasLive: boolean;
+  simTime: number;
+  simRate: number;
+}
+
+const QUIZ_STORAGE_KEY = 'orbital-atlas-quiz-best';
+
+function loadBestRecords(): { score: number; streak: number } {
+  try {
+    const raw = localStorage.getItem(QUIZ_STORAGE_KEY);
+    if (!raw) return { score: 0, streak: 0 };
+    const j = JSON.parse(raw);
+    return {
+      score: Number.isFinite(j?.score) ? j.score : 0,
+      streak: Number.isFinite(j?.streak) ? j.streak : 0,
+    };
+  } catch {
+    return { score: 0, streak: 0 };
+  }
+}
+
+function saveBestRecords(score: number, streak: number) {
+  try {
+    const prev = loadBestRecords();
+    localStorage.setItem(
+      QUIZ_STORAGE_KEY,
+      JSON.stringify({
+        score: Math.max(prev.score, score),
+        streak: Math.max(prev.streak, streak),
+      }),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function shuffle<T>(arr: readonly T[]): T[] {
+  const out = [...arr];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
+
+export class StudioController {
+  /** Root container mounted inside #ui. */
+  el: HTMLElement;
+
+  /** Whether Studio workspace mode is currently visible. */
+  open = false;
+  /** Large-text / projector classroom toggle. */
+  projector = false;
+  /** Optional layer-rail peek while in Studio mode. */
+  peekLayers = false;
+
+  private hubTab: StudioHubTab = 'lessons';
+  private hubEl = h('aside.studio-hub.glass', { role: 'region' });
+  private stageEl = h('section.studio-stage.glass', { hidden: true, role: 'region' });
+  private quizPromptEl = h('section.quiz-prompt.glass', { hidden: true, role: 'region' });
+  private quizFeedbackEl = h('section.quiz-feedback.glass', { hidden: true, role: 'region' });
+  private quizSummaryEl = h('section.quiz-summary.glass', { hidden: true, role: 'region' });
+
+  // Active lesson state
+  activeLesson: LessonPack | null = null;
+  lessonStep = 0;
+  lessonCompleted = false;
+  private lessonAutoPlay = false;
+  private lessonAutoTimer = 0;
+  /** Unified monotonic token guarding all async scene/layer transitions (lessons, quiz, restore). */
+  private sceneSeq = 0;
+
+  // Active quiz state
+  quizCategory: QuizCategoryId = 'all';
+  quizRoundSize = 8;
+  quizShowBorders = true;
+  quizActive = false;
+  private quizQueue: QuizQuestion[] = [];
+  private quizIndex = 0;
+  private quizScore = 0;
+  private quizStreak = 0;
+  private quizBestStreakInRound = 0;
+  private quizHintShown = false;
+  private quizAnswered: QuizAnswerRecord | null = null;
+  private quizAdvancing = false;
+  private quizHistory: QuizAnswerRecord[] = [];
+  private quizFinished = false;
+
+  private savedSnapshot: SavedGlobeSnapshot | null = null;
+
+  constructor(private hooks: StudioHooks) {
+    this.el = h(
+      'div.studio-root',
+      { hidden: true },
+      this.hubEl,
+      this.stageEl,
+      this.quizPromptEl,
+      this.quizFeedbackEl,
+      this.quizSummaryEl,
+    );
+    onLangChange(() => this.renderAll());
+  }
+
+  /** True whenever an active lesson tour or quiz is taking center stage. */
+  get inStage(): boolean {
+    return !!this.activeLesson || this.quizActive;
+  }
+
+  /** True when the user is currently expected to click the 3D globe to answer a quiz question. */
+  get awaitingQuizClick(): boolean {
+    return this.quizActive && !this.quizFinished && !this.quizAnswered;
+  }
+
+  /** True when geographic labels should be suppressed so quiz answers aren't given away. */
+  get hideAnswerLabels(): boolean {
+    return this.quizActive && !this.quizFinished && !this.quizAnswered;
+  }
+
+  setOpen(on: boolean) {
+    if (this.open === on) return;
+    this.open = on;
+    this.el.hidden = !on;
+    if (!on) {
+      this.stopLesson(true);
+      this.stopQuiz(true);
+      this.peekLayers = false;
+    } else {
+      this.hooks.clearSelection();
+      this.renderAll();
+    }
+    this.syncBodyClasses();
+    this.hooks.onStateChange();
+  }
+
+  toggleProjector(on?: boolean) {
+    this.projector = on ?? !this.projector;
+    this.syncBodyClasses();
+    this.renderAll();
+  }
+
+  togglePeekLayers(on?: boolean) {
+    this.peekLayers = on ?? !this.peekLayers;
+    this.syncBodyClasses();
+    this.renderAll();
+  }
+
+  private syncBodyClasses() {
+    document.body.classList.toggle('studio-stage-active', this.open && this.inStage);
+    document.body.classList.toggle('studio-projector', this.open && this.projector);
+    document.body.classList.toggle('studio-peek-rail', this.open && this.peekLayers);
+    document.body.classList.toggle('quiz-blind', this.hideAnswerLabels);
+    document.body.classList.toggle('quiz-active', this.quizActive);
+  }
+
+  private captureSnapshot() {
+    if (this.savedSnapshot) return;
+    const k = this.hooks;
+    this.savedSnapshot = {
+      sats: k.sats.visible,
+      quakes: k.quakes.visible,
+      tectonics: k.tectonics.visible,
+      events: k.events.visible,
+      clouds: k.getCloudsVisible(),
+      graticule: k.graticule.visible,
+      timezones: k.timezones.visible,
+      seasons: k.seasons.visible,
+      measure: k.measure.visible,
+      hydro: k.physio.hydro.visible,
+      landforms: k.physio.landforms.visible,
+      currents: k.physio.currents.visible,
+      interior: k.physio.interior.active && !k.physio.interior.closing,
+      koppen: k.climate.koppen.visible,
+      biomes: k.climate.biomes.visible,
+      winds: k.climate.winds.visible,
+      political: k.human.political.visible,
+      cities: k.human.cities.visible,
+      trade: k.human.trade.visible,
+      cables: k.human.cables.visible,
+      relief: relief.exaggeration,
+      wasLive: clock.live,
+      simTime: clock.now(),
+      simRate: clock.rate,
+    };
+  }
+
+  private async restoreSnapshot() {
+    const snap = this.savedSnapshot;
+    if (!snap) return;
+    this.savedSnapshot = null;
+    const seq = ++this.sceneSeq;
+    const k = this.hooks;
+    // Restore synchronous layers, relief & clock immediately so mode transitions never race
+    k.overlay.clearAll();
+    if (k.physio.interior.active && !snap.interior) k.setInterior(false);
+    k.sats.setVisible(snap.sats);
+    k.quakes.setVisible(snap.quakes);
+    k.tectonics.setVisible(snap.tectonics);
+    k.events.setVisible(snap.events);
+    k.setCloudsVisible(snap.clouds);
+    k.graticule.setVisible(snap.graticule);
+    k.setGeoTool('timezones', snap.timezones, false);
+    k.setGeoTool('seasons', snap.seasons, false);
+    k.setGeoTool('measure', snap.measure, false);
+    relief.setExaggeration(snap.relief);
+    if (snap.wasLive) clock.goLive();
+    else {
+      clock.jumpTo(snap.simTime);
+      clock.setRate(snap.simRate);
+    }
+    k.human.selectCountry(null);
+    k.physio.select(null);
+    k.human.trade.select(null, null);
+
+    await Promise.allSettled([
+      k.setPhysioLayers({ hydro: snap.hydro, landforms: snap.landforms, currents: snap.currents }, false),
+      k.setClimateLayer('koppen', snap.koppen, false),
+      k.setClimateLayer('biomes', snap.biomes, false),
+      k.setClimateLayer('winds', snap.winds, false),
+      k.setHumanLayer('political', snap.political),
+      k.setHumanLayer('cities', snap.cities),
+      k.setHumanLayer('trade', snap.trade),
+      k.setHumanLayer('cables', snap.cables),
+    ]);
+    if (seq !== this.sceneSeq) return;
+    k.refreshRail();
+  }
+
+  // ============================================================================
+  // LESSON TOUR ENGINE
+  // ============================================================================
+  async startLesson(lessonId: string, startIndex = 0) {
+    const pack = LESSONS.find((l) => l.id === lessonId);
+    if (!pack) return;
+    if (this.quizActive) this.stopQuiz(false);
+    this.captureSnapshot();
+    this.activeLesson = pack;
+    this.lessonStep = Math.max(0, Math.min(pack.stops.length - 1, startIndex));
+    this.lessonCompleted = false;
+    this.stopAutoPlay();
+    this.hooks.clearSelection();
+    this.syncBodyClasses();
+    this.renderAll();
+    const ok = await this.applyLessonStop(pack.stops[this.lessonStep]);
+    if (!ok) return;
+    sound.select();
+    this.hooks.onStateChange();
+  }
+
+  stopLesson(restore = true) {
+    this.sceneSeq++;
+    this.stopAutoPlay();
+    if (!this.activeLesson) return;
+    this.activeLesson = null;
+    this.lessonCompleted = false;
+    this.hooks.overlay.clearAll();
+    if (restore) void this.restoreSnapshot();
+    this.syncBodyClasses();
+    this.renderAll();
+    this.hooks.onStateChange();
+  }
+
+  async goToLessonStep(idx: number) {
+    if (!this.activeLesson) return;
+    if (idx < 0) return;
+    if (idx >= this.activeLesson.stops.length) {
+      this.stopAutoPlay();
+      this.lessonCompleted = true;
+      sound.correct();
+      this.renderAll();
+      return;
+    }
+    this.lessonCompleted = false;
+    this.lessonStep = idx;
+    this.renderAll();
+    const ok = await this.applyLessonStop(this.activeLesson.stops[idx]);
+    if (!ok) return;
+    sound.tick();
+    if (this.lessonAutoPlay) this.scheduleAutoAdvance();
+  }
+
+  refocusCurrentStop() {
+    if (!this.activeLesson) return;
+    const stop = this.activeLesson.stops[this.lessonStep];
+    if (!stop) return;
+    this.hooks.rig.flyTo({ kind: 'globe', ...stop.view }, 1.8);
+    sound.tick();
+  }
+
+  toggleLessonAutoPlay() {
+    if (!this.activeLesson || this.lessonCompleted) return;
+    this.lessonAutoPlay = !this.lessonAutoPlay;
+    if (this.lessonAutoPlay) this.scheduleAutoAdvance();
+    else clearTimeout(this.lessonAutoTimer);
+    this.renderStage();
+  }
+
+  private stopAutoPlay() {
+    this.lessonAutoPlay = false;
+    clearTimeout(this.lessonAutoTimer);
+  }
+
+  private scheduleAutoAdvance() {
+    clearTimeout(this.lessonAutoTimer);
+    this.lessonAutoTimer = window.setTimeout(() => {
+      if (!this.lessonAutoPlay || !this.activeLesson) return;
+      if (this.lessonStep + 1 < this.activeLesson.stops.length) {
+        void this.goToLessonStep(this.lessonStep + 1);
+      } else {
+        this.lessonAutoPlay = false;
+        this.lessonCompleted = true;
+        this.renderStage();
+      }
+    }, 11_000);
+  }
+
+  private async applyLessonStop(stop: LessonStop): Promise<boolean> {
+    const seq = ++this.sceneSeq;
+    const k = this.hooks;
+    const L = stop.layers;
+
+    k.overlay.clearAll();
+    k.clearSelection();
+    k.human.selectCountry(null);
+    k.physio.select(null);
+    k.human.trade.select(null, null);
+
+    // 1. Astronomical time / sunlight
+    if (stop.dateUtc) {
+      clock.setRate(0);
+      clock.jumpTo(Date.parse(stop.dateUtc));
+    } else {
+      // Ensure the classroom target is crisply sunlit with dramatic morning/late-morning relief shading
+      const now = new Date();
+      const solarNoonUtcH = (((12 - stop.view.lon / 15) % 24) + 24) % 24;
+      const litH = (solarNoonUtcH - 1.5 + 24) % 24;
+      const hInt = Math.floor(litH);
+      const mInt = Math.round((litH - hInt) * 60);
+      const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hInt, mInt, 0));
+      clock.setRate(0);
+      clock.jumpTo(d.getTime());
+    }
+    // Keep rig earthAngle synced before flyTo so the camera flight has zero sidereal jump
+    k.rig.earthAngle = siderealAngle(clock.date());
+
+    // 2. Relief exaggeration
+    relief.setExaggeration(stop.relief ?? 1.8);
+
+    // 3. Interior cutaway toggle
+    if (L.interior) {
+      k.setInterior(true);
+    } else if (k.physio.interior.active) {
+      k.setInterior(false);
+    }
+
+    // 4. Core & live layers
+    k.sats.setVisible(false);
+    k.quakes.setVisible(!!L.quakes);
+    k.tectonics.setVisible(!!L.tectonics);
+    k.events.setVisible(!!L.events);
+    k.setCloudsVisible(!!L.clouds);
+    k.graticule.setVisible(!!L.graticule);
+    k.setGeoTool('timezones', !!L.timezones, false);
+    k.setGeoTool('seasons', !!L.seasons, false);
+    k.setGeoTool('measure', !!L.measure, !!L.measure);
+    if (!L.measure) k.measure.clear();
+
+    // 5. Async atlas layers (run in parallel)
+    const tasks: Promise<unknown>[] = [
+      k.setPhysioLayers({ hydro: !!L.hydro, landforms: !!L.landforms, currents: !!L.currents }, false),
+      k.setHumanLayer('political', !!L.political),
+      k.setHumanLayer('cities', !!L.cities),
+      k.setHumanLayer('trade', !!L.trade),
+      k.setHumanLayer('cables', !!L.cables),
+    ];
+
+    // Mutually exclusive surface climate rasters (koppen vs biomes)
+    if (L.koppen) {
+      tasks.push(k.setClimateLayer('koppen', true, false));
+    } else if (L.biomes) {
+      tasks.push(k.setClimateLayer('biomes', true, false));
+    } else {
+      tasks.push(k.setClimateLayer('koppen', false, false));
+      tasks.push(k.setClimateLayer('biomes', false, false));
+    }
+    tasks.push(k.setClimateLayer('winds', !!L.winds, false));
+
+    // Configure winds parameters cleanly
+    if (L.winds) {
+      if (L.windMonth != null) k.climate.winds.setMonth(L.windMonth);
+      k.climate.winds.showCells = L.windCells ?? false;
+      k.climate.winds.showMonsoon = L.windMonsoons ?? true;
+      k.climate.winds.showPressure = L.windPressure ?? true;
+      k.climate.winds.playing = false;
+      k.climate.winds.syncVisibility();
+    }
+
+    // Fly camera right away so the transition feels immediate while layers stream in
+    if (!L.interior) {
+      k.rig.flyTo({ kind: 'globe', lat: stop.view.lat, lon: stop.view.lon, dist: stop.view.dist, hdg: stop.view.hdg ?? 0 }, 2.2);
+    }
+
+    await Promise.allSettled(tasks);
+    if (seq !== this.sceneSeq) return false; // superseded by a newer step or exit
+
+    // Keep geo/climate bottom docks collapsed except when showing an ETOPO profile
+    if (!L.measure) k.collapseDocks();
+
+    // 6. Focus target highlight
+    this.applyLessonFocus(stop);
+    k.refreshRail();
+    return true;
+  }
+
+  private applyLessonFocus(stop: LessonStop) {
+    const k = this.hooks;
+    const lang = getLang();
+    const f = stop.focus;
+    if (f) {
+      if (f.kind === 'country') {
+        const c = k.human.byA3.get(f.a3);
+        if (c) k.human.selectCountry(c);
+      } else if (f.kind === 'river' && k.physio.data) {
+        const r = k.physio.data.rivers.find((x) => x.id === f.id);
+        if (r) k.physio.select(k.physio.hydro.riverPick(r));
+      } else if (f.kind === 'lake' && k.physio.data) {
+        const lk = k.physio.data.lakes.find((x) => x.id === f.id);
+        if (lk) k.physio.select(k.physio.hydro.lakePick(lk));
+      } else if (f.kind === 'landform' && k.physio.data) {
+        const lf = k.physio.data.features.find((x) => x.id === f.id);
+        if (lf) k.physio.select(k.physio.landforms.featurePick(lf));
+      } else if (f.kind === 'current' && k.physio.data) {
+        const cur = k.physio.data.currents.find((x) => x.id === f.id);
+        if (cur) k.physio.select(k.physio.currents.currentPick(cur));
+      } else if (f.kind === 'choke') {
+        k.human.trade.select('choke', f.id);
+      } else if (f.kind === 'corridor') {
+        k.human.trade.select('corridor', f.id);
+      } else if (f.kind === 'seasonCity') {
+        const city = SEASON_CITIES.find((c) => c.id === f.id);
+        if (city) k.seasons.setCity(city);
+      } else if (f.kind === 'tzPoint') {
+        k.timezones.selectPoint(f.lat, f.lon);
+      } else if (f.kind === 'measurePreset') {
+        const preset = PROFILE_PRESETS.find((p) => p.id === f.id);
+        if (preset) k.measure.setPoints(preset.points, !!preset.closed);
+      } else if (f.kind === 'koppenFilter') {
+        k.climate.setKoppenFilter(f.group, f.classId ?? null);
+      } else if (f.kind === 'beacon') {
+        k.overlay.setSpotlight({ lat: f.lat, lon: f.lon, label: f.label[lang], color: f.color ?? '#f2b45a' });
+      }
+    }
+    if (stop.beacon) {
+      k.overlay.setSpotlight({
+        lat: stop.beacon.lat,
+        lon: stop.beacon.lon,
+        label: stop.beacon.label[lang],
+        color: stop.beacon.color ?? '#f2b45a',
+      });
+    }
+  }
+
+  // ============================================================================
+  // 3D MAP QUIZ ENGINE
+  // ============================================================================
+  async startQuiz(category: QuizCategoryId = this.quizCategory, roundSize = this.quizRoundSize) {
+    if (this.activeLesson) this.stopLesson(false);
+    const seq = ++this.sceneSeq;
+    this.captureSnapshot();
+
+    this.quizCategory = category;
+    this.quizRoundSize = roundSize;
+    this.quizActive = true;
+    this.quizFinished = false;
+    this.quizAdvancing = false;
+    this.quizIndex = 0;
+    this.quizScore = 0;
+    this.quizStreak = 0;
+    this.quizBestStreakInRound = 0;
+    this.quizHintShown = false;
+    this.quizAnswered = null;
+    this.quizHistory = [];
+
+    const pool =
+      category === 'all' ? QUIZ_QUESTIONS : QUIZ_QUESTIONS.filter((q) => q.category === category);
+    this.quizQueue = shuffle(pool).slice(0, Math.min(roundSize, pool.length));
+
+    const k = this.hooks;
+    k.clearSelection();
+    k.collapseDocks();
+    k.overlay.clearAll();
+    if (k.physio.interior.active) k.setInterior(false);
+
+    // Clean, distraction-free 3D globe tailored for map quiz
+    k.sats.setVisible(false);
+    k.quakes.setVisible(false);
+    k.tectonics.setVisible(false);
+    k.events.setVisible(false);
+    k.setCloudsVisible(false);
+    k.graticule.setVisible(false);
+    k.setGeoTool('timezones', false, false);
+    k.setGeoTool('seasons', false, false);
+    k.setGeoTool('measure', false, false);
+    relief.setExaggeration(2.2);
+
+    // Set midday lighting over Europe/Africa/Asia so most of the globe is invitingly lit
+    const now = new Date();
+    clock.setRate(0);
+    clock.jumpTo(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 9, 30, 0));
+    k.rig.earthAngle = siderealAngle(clock.date());
+
+    // Start smooth flight out right away while countries/physio assets ensure in parallel
+    k.rig.flyTo({ kind: 'globe', lat: 25, lon: 34, dist: 3.1 }, 1.5);
+    this.syncBodyClasses();
+    this.renderAll();
+
+    await Promise.allSettled([
+      k.setPhysioLayers({ hydro: false, landforms: false, currents: false }, false),
+      k.setClimateLayer('koppen', false, false),
+      k.setClimateLayer('biomes', false, false),
+      k.setClimateLayer('winds', false, false),
+      k.setHumanLayer('cities', false),
+      k.setHumanLayer('cables', false),
+      k.setHumanLayer('trade', false),
+      // Ensure countries & physio data are loaded in memory for exact polygon/river scoring!
+      k.human.ensureCountries(),
+      k.physio.ensure(),
+      k.setHumanLayer('political', this.quizShowBorders),
+    ]);
+    if (seq !== this.sceneSeq || !this.quizActive) return;
+
+    k.human.selectCountry(null);
+    k.refreshRail();
+    sound.select();
+    this.hooks.onStateChange();
+  }
+
+  stopQuiz(restore = true) {
+    this.sceneSeq++;
+    this.quizAdvancing = false;
+    if (!this.quizActive) return;
+    this.quizActive = false;
+    this.quizFinished = false;
+    this.quizAnswered = null;
+    this.hooks.overlay.clearAll();
+    this.hooks.human.selectCountry(null);
+    if (restore) void this.restoreSnapshot();
+    this.syncBodyClasses();
+    this.renderAll();
+    this.hooks.onStateChange();
+  }
+
+  async toggleQuizBorders() {
+    if (!this.quizActive) return;
+    const want = !this.quizShowBorders;
+    this.quizShowBorders = want;
+    this.renderQuizHud();
+    await this.hooks.setHumanLayer('political', want);
+    if (!this.quizActive) return;
+    // Re-sync in case toggled again while loading
+    if (this.quizShowBorders !== want) {
+      await this.hooks.setHumanLayer('political', this.quizShowBorders);
+    }
+    if (this.quizActive) this.renderQuizHud();
+  }
+
+  showQuizHint() {
+    if (!this.awaitingQuizClick) return;
+    this.quizHintShown = true;
+    sound.tick();
+    this.renderQuizHud();
+  }
+
+  /** Called by App when the user clicks the 3D Earth surface during an active quiz question. */
+  handleQuizClick(lat: number, lon: number): boolean {
+    if (!this.awaitingQuizClick) return false;
+    const q = this.quizQueue[this.quizIndex];
+    if (!q) return false;
+    this.evaluateGuess(q, lat, lon);
+    return true;
+  }
+
+  revealQuizAnswer() {
+    if (!this.awaitingQuizClick) return;
+    const q = this.quizQueue[this.quizIndex];
+    if (!q) return;
+    this.quizStreak = 0;
+    const rec: QuizAnswerRecord = {
+      question: q,
+      guessLat: null,
+      guessLon: null,
+      distKm: null,
+      insideCountry: false,
+      points: 0,
+      verdict: 'skipped',
+    };
+    this.quizAnswered = rec;
+    this.quizHistory.push(rec);
+    this.presentQuizReveal(rec);
+    sound.wrong();
+    this.syncBodyClasses();
+    this.renderQuizHud();
+  }
+
+  async nextQuizQuestion() {
+    if (!this.quizActive || !this.quizAnswered || this.quizAdvancing) return;
+    // Guard synchronously BEFORE any await so rapid double-Enter / double-click cannot skip questions
+    this.quizAdvancing = true;
+    const seq = ++this.sceneSeq;
+    const wasLast = this.quizIndex + 1 >= this.quizQueue.length;
+    this.quizAnswered = null;
+    this.quizHintShown = false;
+
+    const k = this.hooks;
+    k.overlay.clearAll();
+    k.human.selectCountry(null);
+    k.physio.select(null);
+
+    // Turn off any reveal-only overlays cleanly before next question
+    await Promise.allSettled([
+      k.setClimateLayer('koppen', false, false),
+      k.setClimateLayer('biomes', false, false),
+      k.setHumanLayer('trade', false),
+      k.setPhysioLayers({ hydro: false, landforms: false, currents: false }, false),
+      k.setHumanLayer('political', this.quizShowBorders),
+    ]);
+    this.quizAdvancing = false;
+    if (seq !== this.sceneSeq || !this.quizActive) return;
+
+    if (wasLast) {
+      this.quizFinished = true;
+      saveBestRecords(this.quizScore, this.quizBestStreakInRound);
+      sound.correct();
+      this.syncBodyClasses();
+      this.renderAll();
+      return;
+    }
+
+    this.quizIndex++;
+    // Gently pull back to global view so the student can orient themselves freely
+    const v = k.rig.view;
+    if (v.kind === 'globe' && v.dist < 2.55) {
+      k.rig.flyTo({ kind: 'globe', lat: v.lat * 0.65, lon: v.lon, dist: 2.95 }, 1.2);
+    }
+    sound.tick();
+    this.syncBodyClasses();
+    this.renderQuizHud();
+  }
+
+  private evaluateGuess(q: QuizQuestion, lat: number, lon: number) {
+    const k = this.hooks;
+    let insideCountry = false;
+    let distKm = haversineKm(lat, lon, q.lat, q.lon);
+    let anchorLat = q.lat;
+    let anchorLon = q.lon;
+
+    // 1. Exact country polygon hit test + nearest border vertex fallback
+    if (q.countryA3 && k.human.political.status === 'ready') {
+      const hitCountry = k.human.countryAt(lat, lon);
+      if (hitCountry && hitCountry.a3 === q.countryA3) {
+        insideCountry = true;
+        distKm = 0;
+      } else {
+        const target = k.human.byA3.get(q.countryA3);
+        if (target) {
+          let minD = distKm;
+          for (const ring of target.rings) {
+            for (const [rlon, rlat] of ring) {
+              const d = haversineKm(lat, lon, rlat, rlon);
+              if (d < minD) {
+                minD = d;
+                anchorLat = rlat;
+                anchorLon = rlon;
+              }
+            }
+          }
+          distKm = minD;
+        }
+      }
+    }
+
+    // 2. River polyline proximity test
+    if (q.riverId && k.physio.data) {
+      const river = k.physio.data.rivers.find((r) => r.id === q.riverId);
+      if (river) {
+        let minD = distKm;
+        for (const line of river.lines) {
+          for (const [rlon, rlat] of line) {
+            const d = haversineKm(lat, lon, rlat, rlon);
+            if (d < minD) {
+              minD = d;
+              anchorLat = rlat;
+              anchorLon = rlon;
+            }
+          }
+        }
+        distKm = minD;
+      }
+    }
+
+    // 3. Lake polygon / ring proximity test
+    if (q.lakeId && k.physio.data) {
+      const lakeHit = k.physio.hydro.lakeAt(lat, lon);
+      if (lakeHit && lakeHit.id === q.lakeId) {
+        distKm = 0;
+      } else {
+        const lake = k.physio.data.lakes.find((l) => l.id === q.lakeId);
+        if (lake) {
+          let minD = distKm;
+          for (const ring of lake.rings) {
+            for (const [rlon, rlat] of ring) {
+              const d = haversineKm(lat, lon, rlat, rlon);
+              if (d < minD) {
+                minD = d;
+                anchorLat = rlat;
+                anchorLon = rlon;
+              }
+            }
+          }
+          distKm = minD;
+        }
+      }
+    }
+
+    // Score & verdict
+    let points = 0;
+    let verdict: Verdict = 'miss';
+    if (insideCountry || distKm <= q.perfectKm) {
+      points = 1000;
+      verdict = 'perfect';
+      this.quizStreak++;
+    } else if (distKm <= q.goodKm) {
+      const t = (distKm - q.perfectKm) / Math.max(1, q.goodKm - q.perfectKm);
+      points = Math.round(980 - t * 330);
+      verdict = 'great';
+      this.quizStreak++;
+    } else if (distKm <= q.maxKm) {
+      const t = (distKm - q.goodKm) / Math.max(1, q.maxKm - q.goodKm);
+      points = Math.round(580 - t * 430);
+      verdict = 'close';
+      this.quizStreak = 0;
+    } else {
+      points = 0;
+      verdict = 'miss';
+      this.quizStreak = 0;
+    }
+
+    if (this.quizStreak > this.quizBestStreakInRound) {
+      this.quizBestStreakInRound = this.quizStreak;
+    }
+    this.quizScore += points;
+
+    const rec: QuizAnswerRecord = {
+      question: q,
+      guessLat: lat,
+      guessLon: lon,
+      distKm: Math.round(distKm),
+      insideCountry,
+      points,
+      verdict,
+    };
+    this.quizAnswered = rec;
+    this.quizHistory.push(rec);
+
+    this.presentQuizReveal(rec, anchorLat, anchorLon);
+    if (verdict === 'perfect' || verdict === 'great') sound.correct();
+    else sound.wrong();
+
+    this.syncBodyClasses();
+    this.renderQuizHud();
+  }
+
+  private presentQuizReveal(rec: QuizAnswerRecord, anchorLat?: number, anchorLon?: number) {
+    const k = this.hooks;
+    const s = trst();
+    const lang = getLang();
+    const q = rec.question;
+    const seq = this.sceneSeq;
+
+    // Highlight country outline if it's a country question
+    if (q.countryA3) {
+      const c = k.human.byA3.get(q.countryA3);
+      if (c) {
+        if (!k.human.political.visible) {
+          void k.setHumanLayer('political', true).then(() => {
+            if (seq !== this.sceneSeq || !this.quizActive) {
+              void k.setHumanLayer('political', this.quizShowBorders);
+            }
+          });
+        }
+        k.human.selectCountry(c);
+      }
+    }
+
+    // Optional educational overlay on reveal (guarded so rapid Next/Quit never leaks an overlay)
+    const guardedReveal = (p: Promise<unknown>, undo: () => Promise<unknown>) => {
+      void p.then(() => {
+        if (seq !== this.sceneSeq || !this.quizActive || this.quizAnswered !== rec) {
+          void undo();
+        }
+      });
+    };
+    if (q.revealOverlay === 'koppen') {
+      guardedReveal(k.setClimateLayer('koppen', true, false), () => k.setClimateLayer('koppen', false, false));
+    } else if (q.revealOverlay === 'biomes') {
+      guardedReveal(k.setClimateLayer('biomes', true, false), () => k.setClimateLayer('biomes', false, false));
+    } else if (q.revealOverlay === 'trade') {
+      guardedReveal(k.setHumanLayer('trade', true), () => k.setHumanLayer('trade', false));
+    } else if (q.revealOverlay === 'hydro') {
+      guardedReveal(k.setPhysioLayers({ hydro: true }, false), () => k.setPhysioLayers({ hydro: false }, false));
+    }
+
+    // 3D markers & great-circle error arc (arc lands on exact measured anchor point so distance & arc match)
+    const guessColor =
+      rec.verdict === 'perfect' || rec.verdict === 'great'
+        ? '#6ff0a8'
+        : rec.verdict === 'close'
+          ? '#f2b45a'
+          : '#ff6a5a';
+
+    const tLat = rec.insideCountry ? q.lat : (anchorLat ?? q.lat);
+    const tLon = rec.insideCountry ? q.lon : (anchorLon ?? q.lon);
+    const showArc = rec.guessLat != null && rec.guessLon != null && !rec.insideCountry && (rec.distKm ?? 0) > 25;
+
+    k.overlay.setQuizResult({
+      guess:
+        rec.guessLat != null && rec.guessLon != null && showArc
+          ? { lat: rec.guessLat, lon: rec.guessLon, label: s.quizYourGuess, color: guessColor }
+          : null,
+      target: {
+        lat: q.lat,
+        lon: q.lon,
+        label: q.targetName[lang],
+        color: '#6ff0a8',
+      },
+      arcEnd: { lat: tLat, lon: tLon },
+      arcLabel: showArc && rec.distKm != null ? `${nf0.format(rec.distKm)} km` : null,
+      guessColor,
+    });
+
+    // Always fly to the correct location when missed/close/skipped, or smoothly frame it when correct!
+    if (rec.verdict === 'miss' || rec.verdict === 'close' || rec.verdict === 'skipped') {
+      k.rig.flyTo({ kind: 'globe', lat: q.lat, lon: q.lon, dist: q.revealDist }, 2.0);
+    } else {
+      // Gentle framing zoom on correct hit
+      k.rig.flyTo({ kind: 'globe', lat: tLat, lon: tLon, dist: Math.min(2.2, Math.max(1.55, q.revealDist)) }, 1.4);
+    }
+  }
+
+  // ============================================================================
+  // KEYBOARD SHORTCUTS
+  // ============================================================================
+  handleKeydown(e: KeyboardEvent): boolean {
+    if (!this.open) return false;
+    const k = e.key.toLowerCase();
+
+    if (this.activeLesson) {
+      if (k === 'escape') {
+        this.stopLesson(true);
+        return true;
+      }
+      if (k === 'arrowright') {
+        e.preventDefault();
+        if (!this.lessonCompleted) void this.goToLessonStep(this.lessonStep + 1);
+        return true;
+      }
+      if (k === 'arrowleft') {
+        e.preventDefault();
+        if (this.lessonCompleted) void this.goToLessonStep(this.activeLesson.stops.length - 1);
+        else if (this.lessonStep > 0) void this.goToLessonStep(this.lessonStep - 1);
+        return true;
+      }
+      if (k === ' ') {
+        e.preventDefault();
+        this.toggleLessonAutoPlay();
+        return true;
+      }
+    }
+
+    if (this.quizActive) {
+      if (k === 'escape') {
+        this.stopQuiz(true);
+        return true;
+      }
+      if ((k === ' ' || k === 'enter') && this.quizAnswered && !this.quizFinished) {
+        e.preventDefault();
+        void this.nextQuizQuestion();
+        return true;
+      }
+      if (k === 'h' && this.awaitingQuizClick) {
+        e.preventDefault();
+        this.showQuizHint();
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  // ============================================================================
+  // RENDERERS
+  // ============================================================================
+  renderAll() {
+    if (!this.open) return;
+    this.hubEl.hidden = this.inStage;
+    this.stageEl.hidden = !this.activeLesson;
+    this.quizPromptEl.hidden = !this.quizActive || this.quizFinished;
+    this.quizFeedbackEl.hidden = !this.quizActive || this.quizFinished || !this.quizAnswered;
+    this.quizSummaryEl.hidden = !this.quizActive || !this.quizFinished;
+
+    if (!this.inStage) this.renderHub();
+    if (this.activeLesson) this.renderStage();
+    if (this.quizActive) this.renderQuizHud();
+  }
+
+  private renderHub() {
+    const s = trst();
+    const lang = getLang();
+
+    const header = h(
+      'div.st-head',
+      {},
+      h(
+        'div.st-head-copy',
+        {},
+        h('h2.st-title', {}, s.studioTitle),
+        h('p.st-sub', {}, s.studioSubtitle),
+      ),
+      h(
+        'div.st-head-ctls',
+        {},
+        h(
+          'button.st-pill',
+          {
+            type: 'button',
+            'aria-pressed': String(this.projector),
+            title: s.projectorTitle,
+            onclick: () => {
+              this.toggleProjector();
+              sound.tick();
+            },
+          },
+          s.projectorBtn,
+        ),
+        h(
+          'button.st-pill',
+          {
+            type: 'button',
+            'aria-pressed': String(this.peekLayers),
+            title: s.layersPeekTitle,
+            onclick: () => {
+              this.togglePeekLayers();
+              sound.tick();
+            },
+          },
+          svgIcon(ICONS.layers, 13),
+          s.layersPeekBtn,
+        ),
+      ),
+    );
+
+    const tabs = h(
+      'div.st-tabs',
+      { role: 'tablist' },
+      h(
+        'button.st-tab',
+        {
+          type: 'button',
+          role: 'tab',
+          'aria-selected': String(this.hubTab === 'lessons'),
+          onclick: () => {
+            this.hubTab = 'lessons';
+            sound.tick();
+            this.renderHub();
+          },
+        },
+        svgIcon(ICONS.book, 14),
+        s.tabLessons,
+      ),
+      h(
+        'button.st-tab',
+        {
+          type: 'button',
+          role: 'tab',
+          'aria-selected': String(this.hubTab === 'quiz'),
+          onclick: () => {
+            this.hubTab = 'quiz';
+            sound.tick();
+            this.renderHub();
+          },
+        },
+        svgIcon(ICONS.target, 14),
+        s.tabQuiz,
+      ),
+    );
+
+    const body = h('div.st-body');
+
+    if (this.hubTab === 'lessons') {
+      body.append(h('p.st-intro', {}, s.lessonsIntro));
+      const grid = h('div.st-lesson-grid');
+      for (const pack of LESSONS) {
+        const card = h(
+          'article.st-lesson-card',
+          { style: `--la:${pack.accent}`, 'data-lesson-id': pack.id },
+          h(
+            'div.st-lc-top',
+            {},
+            h('span.st-lc-sub', {}, pack.subtitle[lang]),
+            pack.featured ? h('span.st-lc-badge', {}, s.lessonFeaturedBadge) : '',
+          ),
+          h('h3.st-lc-title', {}, pack.title[lang]),
+          h('p.st-lc-desc', {}, pack.summary[lang]),
+          h(
+            'div.st-lc-tags',
+            {},
+            ...pack.tags.map((t) => h('span.st-tag', {}, t[lang])),
+          ),
+          h(
+            'div.st-lc-foot',
+            {},
+            h(
+              'span.st-lc-meta.num',
+              {},
+              `${s.lessonStepsCount(pack.stops.length)} · ${s.lessonMinutes(pack.minutes)}`,
+            ),
+            h(
+              'button.btn.primary.st-start-btn',
+              {
+                type: 'button',
+                'data-start-lesson': pack.id,
+                onclick: () => void this.startLesson(pack.id),
+              },
+              svgIcon(ICONS.play, 12),
+              s.lessonStart,
+            ),
+          ),
+        );
+        grid.append(card);
+      }
+      body.append(grid);
+    } else {
+      const best = loadBestRecords();
+      body.append(h('p.st-intro', {}, s.quizIntro));
+
+      const records = h(
+        'div.st-records',
+        {},
+        h(
+          'div.st-rec',
+          {},
+          h('span.st-rec-k', {}, s.quizBestScore),
+          h('b.st-rec-v.num', {}, best.score > 0 ? nf0.format(best.score) : s.quizNoRecord),
+        ),
+        h(
+          'div.st-rec',
+          {},
+          h('span.st-rec-k', {}, s.quizBestStreak),
+          h('b.st-rec-v.num', {}, best.streak > 0 ? `${best.streak}×` : s.quizNoRecord),
+        ),
+      );
+
+      const catIds: QuizCategoryId[] = [
+        'all',
+        'countries',
+        'capitals',
+        'mountains-rivers',
+        'straits-seas',
+        'climate-biomes',
+      ];
+      const catGrid = h('div.st-cat-grid');
+      for (const cid of catIds) {
+        const meta = s.quizCategories[cid];
+        const count =
+          cid === 'all' ? QUIZ_QUESTIONS.length : QUIZ_QUESTIONS.filter((q) => q.category === cid).length;
+        catGrid.append(
+          h(
+            'button.st-cat-btn',
+            {
+              type: 'button',
+              'data-quiz-cat': cid,
+              'aria-pressed': String(this.quizCategory === cid),
+              onclick: () => {
+                this.quizCategory = cid;
+                sound.tick();
+                this.renderHub();
+              },
+            },
+            h('div.st-cat-head', {}, h('b', {}, meta.label), h('span.num', {}, String(count))),
+            h('p', {}, meta.desc),
+          ),
+        );
+      }
+
+      const rounds = h(
+        'div.st-rounds',
+        {},
+        h('span.st-rounds-lbl', {}, s.quizRoundsLabel),
+        h(
+          'div.st-rounds-btns',
+          {},
+          ...[5, 8, 10].map((n) =>
+            h(
+              'button.st-pill',
+              {
+                type: 'button',
+                'aria-pressed': String(this.quizRoundSize === n),
+                onclick: () => {
+                  this.quizRoundSize = n;
+                  sound.tick();
+                  this.renderHub();
+                },
+              },
+              s.quizQuestionsUnit(n),
+            ),
+          ),
+        ),
+      );
+
+      const startBtn = h(
+        'button.btn.primary.st-quiz-launch',
+        {
+          type: 'button',
+          'data-start-quiz': '1',
+          onclick: () => void this.startQuiz(this.quizCategory, this.quizRoundSize),
+        },
+        svgIcon(ICONS.target, 15),
+        s.quizStartBtn,
+      );
+
+      body.append(records, h('div.st-sec-lbl', {}, s.quizCategoryLabel), catGrid, rounds, startBtn);
+    }
+
+    this.hubEl.replaceChildren(header, tabs, body);
+  }
+
+  private renderStage() {
+    const pack = this.activeLesson;
+    if (!pack) return;
+    const s = trst();
+    const lang = getLang();
+    this.stageEl.style.setProperty('--la', pack.accent);
+
+    if (this.lessonCompleted) {
+      this.stageEl.replaceChildren(
+        h(
+          'div.st-stage-top',
+          {},
+          h('span.st-stage-kicker', {}, pack.title[lang]),
+          h(
+            'button.st-pill',
+            {
+              type: 'button',
+              onclick: () => this.stopLesson(true),
+            },
+            svgIcon(ICONS.close, 13),
+            s.lessonExit,
+          ),
+        ),
+        h('h2.st-stage-title', {}, s.lessonCompletedTitle),
+        h('p.st-stage-body', {}, s.lessonCompletedBody(pack.title[lang])),
+        h(
+          'div.st-stage-actions',
+          {},
+          h(
+            'button.btn.primary',
+            {
+              type: 'button',
+              onclick: () => void this.startQuiz(pack.quizCategory, 5),
+            },
+            svgIcon(ICONS.target, 14),
+            s.lessonTryQuiz,
+          ),
+          h(
+            'button.btn',
+            {
+              type: 'button',
+              onclick: () => void this.goToLessonStep(0),
+            },
+            svgIcon(ICONS.refresh, 13),
+            s.lessonRestart,
+          ),
+          h(
+            'button.btn',
+            {
+              type: 'button',
+              onclick: () => this.stopLesson(true),
+            },
+            s.lessonBackToStudio,
+          ),
+        ),
+      );
+      return;
+    }
+
+    const stop = pack.stops[this.lessonStep];
+    const activeLayerKeys = layerBadgesFor(stop.layers);
+
+    // Step dots bar
+    const dots = h(
+      'div.st-dots',
+      { role: 'tablist' },
+      ...pack.stops.map((st, idx) =>
+        h(`button.st-dot${idx < this.lessonStep ? '.done' : ''}`, {
+          type: 'button',
+          title: `${idx + 1}. ${st.title[lang]}`,
+          'aria-label': `${idx + 1}. ${st.title[lang]}`,
+          'aria-selected': String(idx === this.lessonStep),
+          onclick: () => void this.goToLessonStep(idx),
+        }),
+      ),
+    );
+
+    const topBar = h(
+      'div.st-stage-top',
+      {},
+      h(
+        'div.st-stage-id',
+        {},
+        h('span.st-stage-dot'),
+        h('span.st-stage-pack', {}, pack.title[lang]),
+        h('span.st-stage-count.num', {}, s.lessonStepOf(this.lessonStep + 1, pack.stops.length)),
+      ),
+      h(
+        'div.st-stage-mini',
+        {},
+        h(
+          'button.st-pill',
+          {
+            type: 'button',
+            'aria-pressed': String(this.projector),
+            title: s.projectorTitle,
+            onclick: () => {
+              this.toggleProjector();
+              sound.tick();
+            },
+          },
+          s.projectorBtn,
+        ),
+        h(
+          'button.st-pill',
+          {
+            type: 'button',
+            title: s.lessonRefocus,
+            onclick: () => this.refocusCurrentStop(),
+          },
+          svgIcon(ICONS.refresh, 12),
+        ),
+        h(
+          'button.st-pill',
+          {
+            type: 'button',
+            'data-exit-lesson': '1',
+            onclick: () => this.stopLesson(true),
+          },
+          svgIcon(ICONS.close, 12),
+          s.lessonExit,
+        ),
+      ),
+    );
+
+    const factsRow = stop.facts.length
+      ? h(
+          'div.st-facts',
+          {},
+          ...stop.facts.map((f) =>
+            h('div.st-fact', {}, h('span.st-fk', {}, f.label[lang]), h('b.st-fv.num', {}, f.value[lang])),
+          ),
+        )
+      : null;
+
+    const takeaway = h(
+      'div.st-takeaway',
+      {},
+      h('span.st-tk-lbl', {}, s.lessonTakeaway),
+      h('p', {}, stop.takeaway[lang]),
+    );
+
+    const layerRow = activeLayerKeys.length
+      ? h(
+          'div.st-layers-strip',
+          {},
+          h('span.st-ls-lbl', {}, `${s.lessonActiveLayers}:`),
+          ...activeLayerKeys.map((k) => h('span.st-lbadge', {}, s.layerNames[k] ?? k)),
+        )
+      : null;
+
+    const isLast = this.lessonStep >= pack.stops.length - 1;
+    const nav = h(
+      'div.st-stage-nav',
+      {},
+      h(
+        'button.btn',
+        {
+          type: 'button',
+          disabled: this.lessonStep === 0,
+          'data-lesson-prev': '1',
+          onclick: () => void this.goToLessonStep(this.lessonStep - 1),
+        },
+        svgIcon(ICONS.prev, 13),
+        s.lessonPrev,
+      ),
+      h(
+        'button.btn',
+        {
+          type: 'button',
+          'aria-pressed': String(this.lessonAutoPlay),
+          onclick: () => this.toggleLessonAutoPlay(),
+        },
+        svgIcon(this.lessonAutoPlay ? ICONS.pause : ICONS.play, 12),
+        this.lessonAutoPlay ? s.lessonPause : s.lessonAutoPlay,
+      ),
+      h('span.st-keyhint', {}, s.lessonKeyHint),
+      h(
+        'button.btn.primary',
+        {
+          type: 'button',
+          'data-lesson-next': '1',
+          onclick: () => void this.goToLessonStep(this.lessonStep + 1),
+        },
+        isLast ? s.lessonFinish : s.lessonNext,
+        svgIcon(ICONS.next, 13),
+      ),
+    );
+
+    this.stageEl.replaceChildren(
+      topBar,
+      dots,
+      h('h2.st-stage-title', { 'aria-live': 'polite' }, stop.title[lang]),
+      h('p.st-stage-body', {}, stop.body[lang]),
+      factsRow ?? '',
+      takeaway,
+      layerRow ?? '',
+      nav,
+    );
+  }
+
+  private renderQuizHud() {
+    if (!this.quizActive) return;
+    const s = trst();
+    const lang = getLang();
+
+    if (this.quizFinished) {
+      this.quizPromptEl.hidden = true;
+      this.quizFeedbackEl.hidden = true;
+      this.quizSummaryEl.hidden = false;
+      this.renderQuizSummary();
+      return;
+    }
+
+    const q = this.quizQueue[this.quizIndex];
+    if (!q) return;
+
+    this.quizSummaryEl.hidden = true;
+    this.quizPromptEl.hidden = false;
+
+    const progressPct = ((this.quizIndex + (this.quizAnswered ? 1 : 0)) / Math.max(1, this.quizQueue.length)) * 100;
+
+    // Top compact floating prompt bar (keeps center of globe wide open for clicking!)
+    const topMeta = h(
+      'div.qp-top',
+      {},
+      h('span.qp-cat', {}, s.quizCategories[q.category].label),
+      h('span.qp-count.num', {}, s.quizQuestionOf(this.quizIndex + 1, this.quizQueue.length)),
+      h(
+        'div.qp-stats.num',
+        {},
+        h('span.qp-stat', {}, h('small', {}, s.quizScoreLabel), h('b', { 'data-quiz-score': '1' }, nf0.format(this.quizScore))),
+        h(
+          `span.qp-stat.streak${this.quizStreak >= 2 ? '.hot' : ''}`,
+          {},
+          h('small', {}, s.quizStreakLabel),
+          h('b', { 'data-quiz-streak': '1' }, `${this.quizStreak}×`),
+        ),
+      ),
+      h(
+        'div.qp-ctls',
+        {},
+        h(
+          'button.st-pill',
+          {
+            type: 'button',
+            'aria-pressed': String(this.quizShowBorders),
+            onclick: () => void this.toggleQuizBorders(),
+          },
+          s.quizShowBordersLabel,
+        ),
+        h(
+          'button.st-pill',
+          {
+            type: 'button',
+            'aria-pressed': String(this.projector),
+            title: s.projectorTitle,
+            onclick: () => {
+              this.toggleProjector();
+              sound.tick();
+            },
+          },
+          s.projectorBtn,
+        ),
+        h(
+          'button.st-pill',
+          {
+            type: 'button',
+            'data-exit-quiz': '1',
+            onclick: () => this.stopQuiz(true),
+          },
+          svgIcon(ICONS.close, 12),
+          s.quizExitBtn,
+        ),
+      ),
+    );
+
+    const promptActions = !this.quizAnswered
+      ? h(
+          'div.qp-actions',
+          {},
+          h('span.qp-sub', {}, s.quizClickGlobePrompt),
+          h(
+            'div.qp-btns',
+            {},
+            h(
+              'button.st-pill',
+              {
+                type: 'button',
+                disabled: this.quizHintShown,
+                'data-quiz-hint': '1',
+                onclick: () => this.showQuizHint(),
+              },
+              svgIcon(ICONS.hint, 13),
+              s.quizHintBtn,
+            ),
+            h(
+              'button.st-pill',
+              {
+                type: 'button',
+                'data-quiz-skip': '1',
+                onclick: () => this.revealQuizAnswer(),
+              },
+              s.quizSkipBtn,
+            ),
+          ),
+        )
+      : null;
+
+    const hintBox =
+      this.quizHintShown && !this.quizAnswered ? h('div.qp-hint', {}, q.hint[lang]) : null;
+
+    this.quizPromptEl.replaceChildren(
+      topMeta,
+      h('h2.qp-question', { 'aria-live': 'polite', 'data-quiz-q-id': q.id }, q.prompt[lang]),
+      promptActions ?? '',
+      hintBox ?? '',
+      h('div.qp-bar', {}, h('i', { style: `width:${progressPct.toFixed(1)}%` })),
+    );
+
+    // Bottom feedback card after clicking or skipping
+    if (!this.quizAnswered) {
+      this.quizFeedbackEl.hidden = true;
+      return;
+    }
+
+    const rec = this.quizAnswered;
+    this.quizFeedbackEl.hidden = false;
+    this.quizFeedbackEl.dataset.verdict = rec.verdict;
+
+    const verdictText =
+      rec.verdict === 'perfect'
+        ? s.verdictPerfect
+        : rec.verdict === 'great'
+          ? s.verdictGreat
+          : rec.verdict === 'close'
+            ? s.verdictClose
+            : rec.verdict === 'skipped'
+              ? s.verdictSkipped
+              : s.verdictMiss;
+
+    const distText = rec.insideCountry
+      ? s.quizDistanceInside
+      : rec.distKm === 0
+        ? s.quizDistanceExact
+        : rec.distKm != null
+          ? s.quizDistanceOff(nf0.format(rec.distKm))
+          : '';
+
+    const isLast = this.quizIndex + 1 >= this.quizQueue.length;
+
+    this.quizFeedbackEl.replaceChildren(
+      h(
+        'div.qf-head',
+        {},
+        h(
+          'div.qf-verdict',
+          {},
+          h('span.qf-badge', {}, verdictText),
+          h('strong.qf-target', {}, q.targetName[lang]),
+        ),
+        h(
+          'div.qf-score.num',
+          {},
+          distText ? h('span.qf-dist', {}, distText) : '',
+          h('span.qf-pts', {}, s.quizPointsEarned(rec.points)),
+        ),
+      ),
+      h(
+        'div.qf-note',
+        {},
+        h('span.qf-note-lbl', {}, s.quizDidYouKnow),
+        h('p', {}, q.note[lang]),
+      ),
+      h(
+        'div.qf-foot',
+        {},
+        rec.verdict === 'miss' || rec.verdict === 'close' || rec.verdict === 'skipped'
+          ? h('span.qf-fly-tag', {}, svgIcon(ICONS.pin, 12), s.quizFlyingToAnswer)
+          : h('span'),
+        h(
+          'button.btn.primary',
+          {
+            type: 'button',
+            'data-quiz-next': '1',
+            onclick: () => void this.nextQuizQuestion(),
+          },
+          isLast ? s.quizFinishBtn : s.quizNextBtn,
+          svgIcon(ICONS.next, 13),
+        ),
+      ),
+    );
+  }
+
+  private renderQuizSummary() {
+    const s = trst();
+    const lang = getLang();
+    const total = this.quizHistory.length || 1;
+    const correctCount = this.quizHistory.filter((r) => r.verdict === 'perfect' || r.verdict === 'great').length;
+    const accPct = Math.round((correctCount / total) * 100);
+    const measured = this.quizHistory.filter((r) => r.distKm != null);
+    const avgErr = measured.length
+      ? Math.round(measured.reduce((acc, r) => acc + (r.distKm ?? 0), 0) / measured.length)
+      : null;
+    const maxPossible = total * 1000;
+    const ratio = this.quizScore / maxPossible;
+    const grade = ratio >= 0.85 ? s.quizGrades.s : ratio >= 0.65 ? s.quizGrades.a : ratio >= 0.4 ? s.quizGrades.b : s.quizGrades.c;
+
+    const rows = h('ul.qs-list');
+    for (const r of this.quizHistory) {
+      const dist = r.insideCountry ? '0 km' : r.distKm != null ? `${nf0.format(r.distKm)} km` : '—';
+      rows.append(
+        h(
+          'li',
+          {},
+          h(
+            'button.qs-row',
+            {
+              type: 'button',
+              'data-verdict': r.verdict,
+              onclick: () => {
+                this.hooks.rig.flyTo(
+                  { kind: 'globe', lat: r.question.lat, lon: r.question.lon, dist: r.question.revealDist },
+                  1.8,
+                );
+                this.hooks.overlay.setSpotlight({
+                  lat: r.question.lat,
+                  lon: r.question.lon,
+                  label: r.question.targetName[lang],
+                  color: '#6ff0a8',
+                });
+                sound.tick();
+              },
+            },
+            h('span.qs-dot'),
+            h('span.qs-name', {}, r.question.targetName[lang]),
+            h('span.qs-dist.num', {}, dist),
+            h('span.qs-pts.num', {}, `+${r.points}`),
+          ),
+        ),
+      );
+    }
+
+    this.quizSummaryEl.replaceChildren(
+      h(
+        'div.qs-head',
+        {},
+        h('div.qs-trophy', {}, svgIcon(ICONS.trophy, 22)),
+        h('div', {}, h('h2.qs-title', {}, s.quizSummaryTitle), h('p.qs-grade', {}, grade)),
+      ),
+      h(
+        'div.qs-metrics.num',
+        {},
+        h('div.qs-m', {}, h('span', {}, s.quizSummaryScore), h('b', {}, nf0.format(this.quizScore))),
+        h('div.qs-m', {}, h('span', {}, s.quizSummaryAccuracy), h('b', {}, `${accPct}% (${correctCount}/${total})`)),
+        h('div.qs-m', {}, h('span', {}, s.quizSummaryBestStreak), h('b', {}, `${this.quizBestStreakInRound}×`)),
+        h('div.qs-m', {}, h('span', {}, s.quizSummaryAvgError), h('b', {}, avgErr != null ? `${nf0.format(avgErr)} km` : '—')),
+      ),
+      h('div.qs-list-lbl', {}, s.quizSummaryBreakdown),
+      rows,
+      h(
+        'div.qs-actions',
+        {},
+        h(
+          'button.btn.primary',
+          {
+            type: 'button',
+            'data-quiz-replay': '1',
+            onclick: () => void this.startQuiz(this.quizCategory, this.quizRoundSize),
+          },
+          svgIcon(ICONS.refresh, 13),
+          s.quizPlayAgain,
+        ),
+        h(
+          'button.btn',
+          {
+            type: 'button',
+            onclick: () => {
+              this.hubTab = 'quiz';
+              this.stopQuiz(true);
+            },
+          },
+          s.quizChangeCategory,
+        ),
+      ),
+    );
+  }
+}
+
+function layerBadgesFor(L: LessonLayerPreset): string[] {
+  const out: string[] = [];
+  if (L.interior) out.push('interior');
+  if (L.graticule) out.push('graticule');
+  if (L.seasons) out.push('seasons');
+  if (L.timezones) out.push('timezones');
+  if (L.measure) out.push('measure');
+  if (L.tectonics) out.push('tectonics');
+  if (L.quakes) out.push('quakes');
+  if (L.events) out.push('events');
+  if (L.hydro) out.push('hydro');
+  if (L.landforms) out.push('landforms');
+  if (L.currents) out.push('currents');
+  if (L.koppen) out.push('koppen');
+  if (L.biomes) out.push('biomes');
+  if (L.winds) out.push('winds');
+  if (L.political) out.push('political');
+  if (L.cities) out.push('cities');
+  if (L.trade) out.push('trade');
+  if (L.cables) out.push('cables');
+  return out;
+}

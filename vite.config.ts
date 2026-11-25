@@ -17,6 +17,7 @@ export default defineConfig({
             { name: 'three', test: /node_modules[\\/]three[\\/]build[\\/]/, priority: 30 },
             { name: 'three-fx', test: /node_modules[\\/]three[\\/]examples[\\/]jsm[\\/](postprocessing|shaders|lines)[\\/]/, priority: 20 },
             { name: 'astro', test: /node_modules[\\/](astronomy-engine|satellite\.js)[\\/]/, priority: 20 },
+            { name: 'studio', test: /src[\\/]studio[\\/]/, priority: 15 },
           ],
         },
       },

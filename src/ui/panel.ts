@@ -106,6 +106,19 @@ export class Panel {
     this.render();
   }
 
+  /** Restrict visible briefing tabs to match the active top workspace mode (Space vs Geography). */
+  setAllowedTabs(allowed: Tab[]) {
+    for (const b of this.tabsEl.querySelectorAll<HTMLButtonElement>('button')) {
+      const id = b.dataset.tab as Tab;
+      b.hidden = !allowed.includes(id);
+    }
+    if (!allowed.includes(this.tab) && allowed.length) {
+      this.tab = allowed[0];
+      for (const b of this.tabsEl.querySelectorAll('button')) b.setAttribute('aria-selected', String((b as HTMLElement).dataset.tab === this.tab));
+      if (!this.selection) this.render();
+    }
+  }
+
   show(p: Pick | null) {
     this.selection = p;
     this.render();

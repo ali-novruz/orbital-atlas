@@ -110,6 +110,17 @@ export class Sound {
     this.blip(1320, 0.03, 0.18, 'sine', 0.05);
   }
 
+  correct() {
+    this.blip(659.25, 0.055, 0.14, 'triangle');
+    this.blip(880, 0.055, 0.18, 'sine', 0.07);
+    this.blip(1174.66, 0.04, 0.24, 'sine', 0.14);
+  }
+
+  wrong() {
+    this.blip(340, 0.05, 0.16, 'triangle');
+    this.blip(255, 0.055, 0.24, 'sine', 0.09);
+  }
+
   /** Sonar ping for an earthquake: lower and longer for larger magnitudes. */
   quake(mag: number) {
     const f = 660 / Math.pow(1.35, Math.max(0, mag - 2.5));

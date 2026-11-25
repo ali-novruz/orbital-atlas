@@ -61,6 +61,9 @@ import { CislunarLayer, LD_RINGS, type CraftEntry, type FlybyEntry, type LPointI
 import { LD_KM, trackScene } from './space/ephem';
 import { flybyDossier, lpointDossier, probeDossier, weekSection, type DeepHooks } from './ui/deep-panel';
 import { trd } from './ui/i18n-deep';
+import { StudioOverlayLayer } from './layers/quiz-marker';
+import { StudioController } from './studio/controller';
+import { trst, type AppMode, type QuizCategoryId } from './ui/i18n-studio';
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -104,12 +107,18 @@ export class App {
   launches = new LaunchLayer();
   sats = new SatelliteLayer();
   aircraft = new AircraftLayer();
+  studioOverlay = new StudioOverlayLayer();
   layers: Layer[] = [];
   panel!: Panel;
   geoDock!: GeoDock;
   climateDock!: ClimateDock;
   human!: HumanAtlas;
   humanUi!: HumanUiHooks;
+  studio!: StudioController;
+  mode: AppMode = 'space';
+  private modeSwitchEl!: HTMLElement;
+  private modeBtns = new Map<AppMode, HTMLButtonElement>();
+  private savedSpaceLayers: { sats: boolean; aurora: boolean; launches: boolean; aircraft: boolean; constellations: boolean; cis: boolean } | null = null;
   timeline = new Timeline();
   selection: Pick | null = null;
   following: Pick | null = null;
@@ -263,13 +272,15 @@ export class App {
       this.aurora.group,
       this.launches.group,
       this.aircraft.group,
+      this.studioOverlay.group,
     );
     this.sats.earthGroup = this.earth.group;
     this.R.scene.add(this.sky.group, this.sun.mesh, this.earth.group, this.atmosphere.mesh, this.moon.group, this.sats.group, this.spacecraft.group, this.cis.group);
-    this.layers = [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, ...this.physio.layers, ...this.climate.layers, ...this.human.layers, this.events, this.aurora, this.launches, this.aircraft, this.sats];
+    this.layers = [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, ...this.physio.layers, ...this.climate.layers, ...this.human.layers, this.studioOverlay, this.events, this.aurora, this.launches, this.aircraft, this.sats];
     relief.onElevationChange = () => {
       if (this.measure.points.length) this.measure.rebuild();
       this.human.onReliefChange();
+      this.studioOverlay.rebuild();
     };
     this.watch = new SkyWatch(this.sats, () => clock.now());
     this.watch.onChange = () => this.onWatchChange();
@@ -414,6 +425,29 @@ export class App {
       const stopId = params.get('stop') ?? undefined;
       const delay = intro ? 2600 : 120;
       setTimeout(() => this.startBroadcast(stopId).catch(() => {}), delay); // failure reported by chunkFailed
+    }
+    // Deep links for Top Mode Switcher & Geography Studio (?mode=space|geo|studio, ?lesson=<id>, ?quiz=<cat>)
+    const modeParam = params.get('mode')?.toLowerCase();
+    const lessonParam = params.get('lesson');
+    const quizParam = params.get('quiz');
+    const hasGeoDeepLink =
+      geoParam !== null ||
+      physioParam !== null ||
+      climateParam !== null ||
+      humanParam !== null ||
+      countryParam !== null ||
+      compareParam !== null ||
+      probeParam !== null;
+    if (lessonParam || quizParam !== null || modeParam === 'studio') {
+      this.setMode('studio', true);
+      if (lessonParam) void this.studio.startLesson(lessonParam);
+      else if (quizParam !== null) {
+        const validCats: QuizCategoryId[] = ['all', 'countries', 'capitals', 'mountains-rivers', 'straits-seas', 'climate-biomes'];
+        const cat = validCats.includes(quizParam as QuizCategoryId) ? (quizParam as QuizCategoryId) : 'all';
+        void this.studio.startQuiz(cat);
+      }
+    } else if (modeParam === 'geo' || (!modeParam && hasGeoDeepLink)) {
+      this.setMode('geo', true, false);
     }
   }
 
@@ -769,10 +803,43 @@ export class App {
     });
     const langSwitch = h('div.lang-switch', { role: 'group' }, ...langBtns.map(([, b]) => b));
 
+    const modeSpecs: { id: AppMode; icon: string }[] = [
+      { id: 'space', icon: ICONS.orbit },
+      { id: 'geo', icon: ICONS.globe },
+      { id: 'studio', icon: ICONS.studio },
+    ];
+    this.modeSwitchEl = h('nav.mode-switch.glass', { role: 'group' });
+    for (const m of modeSpecs) {
+      const btn = h(
+        'button.mode-btn',
+        {
+          type: 'button',
+          'data-mode-btn': m.id,
+          'aria-pressed': String(this.mode === m.id),
+          onclick: () => {
+            this.setMode(m.id);
+            sound.tick();
+          },
+        },
+        svgIcon(m.icon, 14),
+        h('span.mode-lbl'),
+      ) as HTMLButtonElement;
+      this.modeBtns.set(m.id, btn);
+      this.modeSwitchEl.append(btn);
+    }
+
     const brandSub = h('p');
     const applyLocale = () => {
       const s = tr();
+      const sst = trst();
       brandSub.textContent = s.brandSubtitle;
+      this.modeSwitchEl.setAttribute('aria-label', sst.modeSwitcherAria);
+      for (const [id, b] of this.modeBtns) {
+        b.setAttribute('aria-pressed', String(this.mode === id));
+        b.title = sst.modeHints[id];
+        const lbl = b.querySelector('.mode-lbl');
+        if (lbl) lbl.textContent = sst.modes[id];
+      }
       input.placeholder = s.searchPlaceholder;
       input.setAttribute('aria-label', s.searchAria);
       this.soundBtn.setAttribute('aria-label', s.btnSoundAria);
@@ -809,6 +876,7 @@ export class App {
       'header.topbar',
       {},
       h('div.mark', {}, h('h1', {}, 'Orbital ', h('b', {}, 'Atlas')), brandSub),
+      this.modeSwitchEl,
       h('div.spacer'),
       search,
       layersBtn,
@@ -933,6 +1001,48 @@ export class App {
       onRailSync: () => this.refreshRail(),
       onTickSound: () => sound.tick(),
     });
+    this.studio = new StudioController({
+      rig: this.rig,
+      overlay: this.studioOverlay,
+      sats: this.sats,
+      quakes: this.quakes,
+      tectonics: this.tectonics,
+      events: this.events,
+      graticule: this.graticule,
+      timezones: this.timezones,
+      seasons: this.seasons,
+      measure: this.measure,
+      physio: this.physio,
+      climate: this.climate,
+      human: this.human,
+      setCloudsVisible: (on) => {
+        this.cloudsUserOff = !on;
+        this.earth.setCloudsVisible(on);
+      },
+      getCloudsVisible: () => this.earth.cloudsOn,
+      setInterior: (on) => this.toggleInterior(on),
+      setGeoTool: (tab, on, showDock = true) => this.toggleGeoTool(tab, on, showDock),
+      setClimateLayer: (tab, on, showDock = true) => this.toggleClimateLayer(tab, on, showDock),
+      setPhysioLayers: (on, openTab = false) => this.setPhysioLayers(on, openTab),
+      setHumanLayer: (k, on) => this.toggleHumanLayer(k, on),
+      collapseDocks: () => {
+        if (this.geoDock && !this.geoDock.el.hidden) {
+          this.geoDock.collapsed = true;
+          this.geoDock.render();
+        }
+        if (this.climateDock && !this.climateDock.el.hidden) {
+          this.climateDock.collapsed = true;
+          this.climateDock.render();
+        }
+      },
+      clearSelection: () => this.select(null, false),
+      selectPick: (p, fly = false) => this.select(p, fly),
+      refreshRail: () => this.refreshRail(),
+      onStateChange: () => {
+        this.R.renderer.domElement.classList.toggle('quiz-aim', this.studio.awaitingQuizClick);
+        this.refreshRail();
+      },
+    });
     this.deepHud.append(this.deepBtn, this.scaleBar);
     this.ui.append(
       top,
@@ -947,7 +1057,9 @@ export class App {
       this.deepHud,
       this.geoDock.el,
       this.climateDock.el,
+      this.studio.el,
     );
+    this.setMode(this.mode, true, false);
     this.watchUiBlockers([this.rail, this.panel.el, this.timeline.el]);
     this.skyNext.onclick = () => {
       const p = this.watch.upcoming()[0];
@@ -973,10 +1085,66 @@ export class App {
     satsOpen: false,
   };
 
+  /** Switch top workspace mode: Space | Geography | Lessons & Quiz (Studio). */
+  setMode(next: AppMode, silent = false, cleanLayers = true) {
+    const prev = this.mode;
+    this.mode = next;
+    document.body.dataset.mode = next;
+    for (const [id, b] of this.modeBtns) b.setAttribute('aria-pressed', String(id === next));
+
+    if (next === 'studio') {
+      if (this.broadcast?.active) this.broadcast.stop();
+      if (this.skyMode) this.exitSky(false);
+      this.stopTour();
+    } else if (prev === 'studio' && this.studio) {
+      // Close Studio first so its synchronous layer snapshot restores before Space/Geo mode overrides apply
+      this.studio.setOpen(false);
+    }
+
+    // Keep Space clutter out of Geography mode and restore Space toggles cleanly when returning
+    if (cleanLayers && prev === 'space' && next === 'geo') {
+      this.savedSpaceLayers = {
+        sats: this.sats.visible,
+        aurora: this.aurora.visible,
+        launches: this.launches.visible,
+        aircraft: this.aircraft.visible,
+        constellations: this.constellationsOn,
+        cis: this.cis.visible,
+      };
+      this.sats.setVisible(false);
+      this.aurora.setVisible(false);
+      this.launches.setVisible(false);
+      this.aircraft.setVisible(false);
+      this.cis.setVisible(false);
+      this.constellationsOn = false;
+      this.sky.constellations.visible = false;
+    } else if (cleanLayers && next === 'space' && this.savedSpaceLayers) {
+      const sv = this.savedSpaceLayers;
+      this.savedSpaceLayers = null;
+      this.sats.setVisible(sv.sats);
+      this.aurora.setVisible(sv.aurora);
+      this.launches.setVisible(sv.launches);
+      this.aircraft.setVisible(sv.aircraft);
+      this.cis.setVisible(sv.cis);
+      this.constellationsOn = sv.constellations;
+      this.sky.constellations.visible = sv.constellations || this.skyMode;
+    }
+
+    if (this.panel) {
+      if (next === 'space') this.panel.setAllowedTabs(['now', 'sun', 'launches', 'news']);
+      else this.panel.setAllowedTabs(['world', 'atlas']);
+    }
+
+    if (this.studio && next === 'studio') this.studio.setOpen(true);
+    if (!silent) document.body.classList.remove('show-rail');
+    this.refreshRail();
+  }
+
   refreshRail() {
     if (!this.panel) return;
     const s = tr();
-    const rows: HTMLElement[] = [h('h2', {}, s.layersHeading)];
+    const isSpace = this.mode === 'space';
+    const rows: HTMLElement[] = [];
     const layerRow = (opts: {
       label: string;
       color: string;
@@ -1003,190 +1171,217 @@ export class App {
       return b;
     };
     const st = (n: keyof typeof feeds) => (feeds[n].data ? null : feeds[n].status.error);
-
-    const satCount = this.sats.metas.length;
-    rows.push(
-      layerRow({
-        label: s.layerSatellites,
-        color: '#a9d8ff',
-        on: this.sats.visible,
-        meta: satCount ? nf0.format(satCount) : '…',
-        err: st('tle'),
-        key: '1',
-        toggle: () => this.sats.setVisible(!this.sats.visible),
-      }),
-    );
-    if (satCount) {
-      const sub = h(`div.sub${this.railState.satsOpen ? '.open' : ''}`);
-      SAT_GROUPS.forEach((g, i) => {
-        if (!this.sats.counts[i]) return;
-        const b = h(
-          'button.layer',
-          { 'aria-pressed': String(this.sats.groupVisible[i]), style: `--c:${g.color}` },
-          h('span.sw'),
-          h('span.name', {}, satGroupLabel(g.id, g.label)),
-          h('span.meta.num', {}, nf0.format(this.sats.counts[i])),
-        );
-        b.onclick = () => {
-          this.sats.setGroupVisible(i, !this.sats.groupVisible[i]);
-          this.refreshRail();
-        };
-        sub.append(b);
-      });
-      const more = h('button', { style: 'margin:0 0 4px 36px;color:var(--ink-3);font-size:12px', 'aria-expanded': String(this.railState.satsOpen) }, this.railState.satsOpen ? s.hideGroups : s.showGroups);
-      more.onclick = () => {
-        this.railState.satsOpen = !this.railState.satsOpen;
-        this.refreshRail();
-      };
-      rows.push(more, sub);
-    }
     const qn = this.quakes.quakes.length;
-    rows.push(
-      layerRow({ label: s.layerQuakes, color: '#ff6a3d', on: this.quakes.visible, meta: qn ? nf0.format(qn) : '…', err: st('quakes'), key: '2', toggle: () => this.quakes.setVisible(!this.quakes.visible) }),
-    );
-    rows.push(
-      layerRow({
-        label: s.layerTectonics,
-        color: '#ff7a4d',
-        on: this.tectonics.visible,
-        meta: this.tectonics.plateCount ? String(this.tectonics.plateCount) : 'PB2002',
-        key: '3',
-        toggle: () => this.tectonics.setVisible(!this.tectonics.visible),
-      }),
-    );
-    if (this.tectonics.visible) {
-      const sub = h('div.sub.open');
-      TECTONIC_TYPES.forEach((tt, i) => {
-        const b = h(
-          'button.layer',
-          { 'aria-pressed': String(this.tectonics.typeVisible[i]), style: `--c:${tt.color}` },
-          h('span.sw'),
-          h('span.name', {}, s.tectonicTypes[tt.id] ?? tt.id),
-          h('span.meta'),
-        );
-        b.onclick = () => {
-          this.tectonics.setTypeVisible(i, !this.tectonics.typeVisible[i]);
-          sound.tick();
+    const en = this.events.events.length;
+
+    const addTectonicsRows = (target: HTMLElement[], key?: string) => {
+      target.push(
+        layerRow({
+          label: s.layerTectonics,
+          color: '#ff7a4d',
+          on: this.tectonics.visible,
+          meta: this.tectonics.plateCount ? String(this.tectonics.plateCount) : 'PB2002',
+          key,
+          toggle: () => this.tectonics.setVisible(!this.tectonics.visible),
+        }),
+      );
+      if (this.tectonics.visible) {
+        const sub = h('div.sub.open');
+        TECTONIC_TYPES.forEach((tt, i) => {
+          const b = h(
+            'button.layer',
+            { 'aria-pressed': String(this.tectonics.typeVisible[i]), style: `--c:${tt.color}` },
+            h('span.sw'),
+            h('span.name', {}, s.tectonicTypes[tt.id] ?? tt.id),
+            h('span.meta'),
+          );
+          b.onclick = () => {
+            this.tectonics.setTypeVisible(i, !this.tectonics.typeVisible[i]);
+            sound.tick();
+            this.refreshRail();
+          };
+          sub.append(b);
+        });
+        target.push(sub);
+      }
+    };
+
+    if (isSpace) {
+      rows.push(h('h2', {}, s.layersHeading));
+      const satCount = this.sats.metas.length;
+      rows.push(
+        layerRow({
+          label: s.layerSatellites,
+          color: '#a9d8ff',
+          on: this.sats.visible,
+          meta: satCount ? nf0.format(satCount) : '…',
+          err: st('tle'),
+          key: '1',
+          toggle: () => this.sats.setVisible(!this.sats.visible),
+        }),
+      );
+      if (satCount) {
+        const sub = h(`div.sub${this.railState.satsOpen ? '.open' : ''}`);
+        SAT_GROUPS.forEach((g, i) => {
+          if (!this.sats.counts[i]) return;
+          const b = h(
+            'button.layer',
+            { 'aria-pressed': String(this.sats.groupVisible[i]), style: `--c:${g.color}` },
+            h('span.sw'),
+            h('span.name', {}, satGroupLabel(g.id, g.label)),
+            h('span.meta.num', {}, nf0.format(this.sats.counts[i])),
+          );
+          b.onclick = () => {
+            this.sats.setGroupVisible(i, !this.sats.groupVisible[i]);
+            this.refreshRail();
+          };
+          sub.append(b);
+        });
+        const more = h('button', { style: 'margin:0 0 4px 36px;color:var(--ink-3);font-size:12px', 'aria-expanded': String(this.railState.satsOpen) }, this.railState.satsOpen ? s.hideGroups : s.showGroups);
+        more.onclick = () => {
+          this.railState.satsOpen = !this.railState.satsOpen;
           this.refreshRail();
         };
-        sub.append(b);
-      });
-      rows.push(sub);
-    }
-    const en = this.events.events.length;
-    rows.push(
-      layerRow({ label: s.layerEvents, color: '#ff8a3d', on: this.events.visible, meta: en ? nf0.format(en) : '…', err: st('events'), key: '4', toggle: () => this.events.setVisible(!this.events.visible) }),
-    );
-    rows.push(
-      layerRow({
-        label: s.layerAurora,
-        color: '#6ff0a8',
-        on: this.aurora.visible,
-        meta: this.aurora.data ? s.metaMaxPct(Math.max(this.aurora.maxNorth, this.aurora.maxSouth)) : '…',
-        err: st('aurora'),
-        key: '5',
-        toggle: () => this.aurora.setVisible(!this.aurora.visible),
-      }),
-    );
-    rows.push(
-      layerRow({ label: s.layerLaunches, color: '#f2b45a', on: this.launches.visible, meta: this.launches.pads.length ? String(this.launches.pads.length) : '…', err: st('launches'), key: '6', toggle: () => this.launches.setVisible(!this.launches.visible) }),
-    );
-    rows.push(
-      layerRow({
-        label: s.layerAircraft,
-        color: '#8ff0d8',
-        on: this.aircraft.visible,
-        meta: this.aircraft.rows.length ? nf0.format(this.aircraft.rows.length) : feeds.aircraft.status.loading ? s.metaLoading : s.metaOff,
-        err: this.aircraft.visible ? st('aircraft') : null,
-        key: '7',
-        toggle: () => {
-          const v = !this.aircraft.visible;
-          this.aircraft.setVisible(v);
-          if (v && !feeds.aircraft.data) feeds.aircraft.start();
-        },
-      }),
-    );
-    rows.push(
-      layerRow({
-        label: s.layerClouds,
-        color: '#e6eef8',
-        on: this.earth.cloudsOn,
-        meta: s.metaLive,
-        key: '8',
-        toggle: () => {
-          this.cloudsUserOff = this.earth.cloudsOn;
-          this.earth.setCloudsVisible(!this.earth.cloudsOn);
-        },
-      }),
-    );
-    rows.push(
-      layerRow({
-        label: s.layerConstellations,
-        color: '#7f9ccc',
-        on: this.constellationsOn,
-        meta: '88',
-        key: '9',
-        toggle: () => {
-          this.constellationsOn = !this.constellationsOn;
-          this.sky.constellations.visible = this.constellationsOn;
-        },
-      }),
-    );
-    rows.push(
-      layerRow({
-        label: trd().layer,
-        color: '#ffb45a',
-        on: this.cis.visible,
-        meta: this.cis.flybys.length ? `${this.cis.flybys.length} NEO` : feeds.flybys.status.loading ? s.metaLoading : '…',
-        err: st('flybys'),
-        key: '0',
-        toggle: () => this.cis.setVisible(!this.cis.visible),
-      }),
-    );
+        rows.push(more, sub);
+      }
+      rows.push(
+        layerRow({ label: s.layerQuakes, color: '#ff6a3d', on: this.quakes.visible, meta: qn ? nf0.format(qn) : '…', err: st('quakes'), key: '2', toggle: () => this.quakes.setVisible(!this.quakes.visible) }),
+      );
+      addTectonicsRows(rows, '3');
+      rows.push(
+        layerRow({ label: s.layerEvents, color: '#ff8a3d', on: this.events.visible, meta: en ? nf0.format(en) : '…', err: st('events'), key: '4', toggle: () => this.events.setVisible(!this.events.visible) }),
+      );
+      rows.push(
+        layerRow({
+          label: s.layerAurora,
+          color: '#6ff0a8',
+          on: this.aurora.visible,
+          meta: this.aurora.data ? s.metaMaxPct(Math.max(this.aurora.maxNorth, this.aurora.maxSouth)) : '…',
+          err: st('aurora'),
+          key: '5',
+          toggle: () => this.aurora.setVisible(!this.aurora.visible),
+        }),
+      );
+      rows.push(
+        layerRow({ label: s.layerLaunches, color: '#f2b45a', on: this.launches.visible, meta: this.launches.pads.length ? String(this.launches.pads.length) : '…', err: st('launches'), key: '6', toggle: () => this.launches.setVisible(!this.launches.visible) }),
+      );
+      rows.push(
+        layerRow({
+          label: s.layerAircraft,
+          color: '#8ff0d8',
+          on: this.aircraft.visible,
+          meta: this.aircraft.rows.length ? nf0.format(this.aircraft.rows.length) : feeds.aircraft.status.loading ? s.metaLoading : s.metaOff,
+          err: this.aircraft.visible ? st('aircraft') : null,
+          key: '7',
+          toggle: () => {
+            const v = !this.aircraft.visible;
+            this.aircraft.setVisible(v);
+            if (v && !feeds.aircraft.data) feeds.aircraft.start();
+          },
+        }),
+      );
+      rows.push(
+        layerRow({
+          label: s.layerClouds,
+          color: '#e6eef8',
+          on: this.earth.cloudsOn,
+          meta: s.metaLive,
+          key: '8',
+          toggle: () => {
+            this.cloudsUserOff = this.earth.cloudsOn;
+            this.earth.setCloudsVisible(!this.earth.cloudsOn);
+          },
+        }),
+      );
+      rows.push(
+        layerRow({
+          label: s.layerConstellations,
+          color: '#7f9ccc',
+          on: this.constellationsOn,
+          meta: '88',
+          key: '9',
+          toggle: () => {
+            this.constellationsOn = !this.constellationsOn;
+            this.sky.constellations.visible = this.constellationsOn;
+          },
+        }),
+      );
+      rows.push(
+        layerRow({
+          label: trd().layer,
+          color: '#ffb45a',
+          on: this.cis.visible,
+          meta: this.cis.flybys.length ? `${this.cis.flybys.length} NEO` : feeds.flybys.status.loading ? s.metaLoading : '…',
+          err: st('flybys'),
+          key: '0',
+          toggle: () => this.cis.setVisible(!this.cis.visible),
+        }),
+      );
+    } else {
+      // Geography & Studio modes: surface every geography layer cleanly without space-traffic clutter
+      const sg = trg();
+      const geoGroup = h(
+        'div.rail-group.first',
+        { 'data-group': 'geography' },
+        h('h2', {}, sg.sectionTitle),
+        layerRow({
+          label: sg.layerGrid,
+          color: '#f5c15d',
+          on: this.graticule.visible,
+          meta: sg.metaGrid,
+          toggle: () => this.graticule.setVisible(!this.graticule.visible),
+        }),
+        layerRow({
+          label: sg.layerTimezones,
+          color: '#7ec8ff',
+          on: this.timezones.visible,
+          meta: this.timezones.loading ? s.metaLoading : sg.metaTz,
+          toggle: () => this.toggleGeoTool('timezones', !this.timezones.visible),
+        }),
+        layerRow({
+          label: sg.layerSeasons,
+          color: '#ffab5e',
+          on: this.seasons.visible,
+          meta: sg.metaSeasons,
+          toggle: () => this.toggleGeoTool('seasons', !this.seasons.visible),
+        }),
+        layerRow({
+          label: sg.layerMeasure,
+          color: '#6ff0a8',
+          on: this.measure.visible,
+          meta: this.measure.points.length ? sg.metaMeasurePts(this.measure.points.length) : this.measure.visible ? '0' : sg.metaMeasureOff,
+          toggle: () => this.toggleGeoTool('measure', !this.measure.visible),
+        }),
+      );
+      rows.push(geoGroup);
+      rows.push(this.physioRailGroup(layerRow));
+      rows.push(this.climateRailGroup(layerRow));
+      rows.push(this.humanRailGroup(layerRow));
 
-    // Cleanly grouped Cartography & Mathematical Geography layers/tools
-    const sg = trg();
-    const geoGroup = h(
-      'div.rail-group',
-      { 'data-group': 'geography' },
-      h('h2', {}, sg.sectionTitle),
-      layerRow({
-        label: sg.layerGrid,
-        color: '#f5c15d',
-        on: this.graticule.visible,
-        meta: sg.metaGrid,
-        toggle: () => this.graticule.setVisible(!this.graticule.visible),
-      }),
-      layerRow({
-        label: sg.layerTimezones,
-        color: '#7ec8ff',
-        on: this.timezones.visible,
-        meta: this.timezones.loading ? s.metaLoading : sg.metaTz,
-        toggle: () => this.toggleGeoTool('timezones', !this.timezones.visible),
-      }),
-      layerRow({
-        label: sg.layerSeasons,
-        color: '#ffab5e',
-        on: this.seasons.visible,
-        meta: sg.metaSeasons,
-        toggle: () => this.toggleGeoTool('seasons', !this.seasons.visible),
-      }),
-      layerRow({
-        label: sg.layerMeasure,
-        color: '#6ff0a8',
-        on: this.measure.visible,
-        meta: this.measure.points.length ? sg.metaMeasurePts(this.measure.points.length) : this.measure.visible ? '0' : sg.metaMeasureOff,
-        toggle: () => this.toggleGeoTool('measure', !this.measure.visible),
-      }),
-    );
-    rows.push(geoGroup);
-    rows.push(this.physioRailGroup(layerRow));
-    rows.push(this.climateRailGroup(layerRow));
-    rows.push(this.humanRailGroup(layerRow));
+      const dynamicChildren: HTMLElement[] = [h('h2', {}, s.layersHeading)];
+      addTectonicsRows(dynamicChildren);
+      dynamicChildren.push(
+        layerRow({ label: s.layerQuakes, color: '#ff6a3d', on: this.quakes.visible, meta: qn ? nf0.format(qn) : '…', err: st('quakes'), toggle: () => this.quakes.setVisible(!this.quakes.visible) }),
+        layerRow({ label: s.layerEvents, color: '#ff8a3d', on: this.events.visible, meta: en ? nf0.format(en) : '…', err: st('events'), toggle: () => this.events.setVisible(!this.events.visible) }),
+        layerRow({
+          label: s.layerClouds,
+          color: '#e6eef8',
+          on: this.earth.cloudsOn,
+          meta: s.metaLive,
+          toggle: () => {
+            this.cloudsUserOff = this.earth.cloudsOn;
+            this.earth.setCloudsVisible(!this.earth.cloudsOn);
+          },
+        }),
+      );
+      rows.push(h('div.rail-group', { 'data-group': 'earth-live' }, ...dynamicChildren));
+    }
+
     rows.push(this.reliefRow());
     this.rail.replaceChildren(...rows);
     this.R.renderer.domElement.classList.toggle('measuring', this.measure.visible);
     this.R.renderer.domElement.classList.toggle('probing', this.climate.probeMode);
+    this.R.renderer.domElement.classList.toggle('quiz-aim', !!this.studio?.awaitingQuizClick);
   }
 
   // ------------------------------------------------------ physical geography ----
@@ -1221,7 +1416,7 @@ export class App {
   };
 
   /** Turn physical-geography layers on/off (loads the atlas on first use). */
-  private async setPhysioLayers(on: { hydro?: boolean; landforms?: boolean; currents?: boolean }) {
+  private async setPhysioLayers(on: { hydro?: boolean; landforms?: boolean; currents?: boolean }, openTab = true) {
     const want = Object.values(on).some(Boolean);
     if (want) {
       try {
@@ -1235,7 +1430,7 @@ export class App {
     if (on.landforms !== undefined) this.physio.landforms.setVisible(on.landforms);
     if (on.currents !== undefined) this.physio.currents.setVisible(on.currents);
     if (this.skyMode || this.physio.interior.active) for (const g of [this.physio.hydro.group, this.physio.currents.group, this.physio.landforms.group]) g.visible = false;
-    if (want && !this.panel.current && this.panel.currentTab !== 'atlas') this.panel.setTab('atlas');
+    if (openTab && want && !this.panel.current && this.panel.currentTab !== 'atlas') this.panel.setTab('atlas');
     else if (!this.panel.current && this.panel.currentTab === 'atlas') this.panel.refresh();
     this.refreshRail();
   }
@@ -1345,7 +1540,7 @@ export class App {
     );
   }
 
-  async toggleClimateLayer(tab: ClimateDockTab, on: boolean) {
+  async toggleClimateLayer(tab: ClimateDockTab, on: boolean, showDock = true) {
     try {
       if (tab === 'koppen') await this.climate.setKoppenVisible(on);
       else if (tab === 'biomes') await this.climate.setBiomesVisible(on);
@@ -1358,13 +1553,13 @@ export class App {
     if (this.skyMode || this.physio.interior.active) {
       for (const g of [this.climate.koppen.group, this.climate.biomes.group, this.climate.winds.group]) g.visible = false;
     }
-    if (on) {
+    if (on && showDock) {
       if (this.geoDock && !this.geoDock.el.hidden) {
         this.geoDock.collapsed = true;
         this.geoDock.render();
       }
       this.climateDock.focusTab(tab);
-    } else {
+    } else if (!on) {
       this.climateDock.syncVisibility();
     }
     this.refreshRail();
@@ -1646,8 +1841,10 @@ export class App {
       this.hideForCut(true);
       this.rig.flyTo({ kind: 'globe', lat: 30, lon: nadir.lon, dist: 4.1 }, 2.6);
       this.select(this.physio.interiorPick(null), false);
-      const sp = trp();
-      this.toast(sp.interiorToast, sp.interiorToastSub);
+      if (!this.studio?.inStage) {
+        const sp = trp();
+        this.toast(sp.interiorToast, sp.interiorToastSub);
+      }
     } else if (iv.active) {
       iv.close();
       if (this.selection?.kind === 'interior') this.select(null, false);
@@ -1679,6 +1876,7 @@ export class App {
       this.human.trade,
       this.climate.biomes,
       this.climate.winds,
+      this.studioOverlay,
       this.events,
       this.aurora,
       this.launches,
@@ -1696,7 +1894,7 @@ export class App {
     }
   }
 
-  private toggleGeoTool(tab: GeoToolTab, on: boolean) {
+  private toggleGeoTool(tab: GeoToolTab, on: boolean, showDock = true) {
     if (tab === 'timezones') {
       this.timezones.setVisible(on);
       if (!on) this.timezones.clearSelection();
@@ -1704,19 +1902,19 @@ export class App {
       this.seasons.setVisible(on);
     } else if (tab === 'measure') {
       this.measure.setVisible(on);
-      if (on && !this.measure.points.length) {
+      if (on && showDock && !this.measure.points.length && !this.studio?.inStage) {
         const sg = trg();
         this.toast(sg.measureModeActiveToast, sg.measureModeActiveSub);
       }
     }
     this.R.renderer.domElement.classList.toggle('measuring', this.measure.visible);
-    if (on) {
+    if (on && showDock) {
       if (this.climateDock && !this.climateDock.el.hidden) {
         this.climateDock.collapsed = true;
         this.climateDock.render();
       }
       this.geoDock.focusTab(tab);
-    } else this.geoDock.syncVisibility();
+    } else if (!on) this.geoDock.syncVisibility();
     this.refreshRail();
   }
 
@@ -2613,6 +2811,12 @@ export class App {
         if (hit?.kind === 'satellite') this.select(hit, false);
         return;
       }
+      // 3D Map Quiz captures globe surface clicks directly so nothing steals or spoils answers
+      if (this.studio?.awaitingQuizClick) {
+        const ll = this.surfaceAt(x, y);
+        if (ll) this.studio.handleQuizClick(ll.lat, ll.lon);
+        return;
+      }
       // Interior cutaway: the cut faces take the click first.
       if (this.physio.interior.active) {
         const ih = this.physio.interior.pick(this.rayAt(x, y), this.ctx.earthMatrix);
@@ -2716,6 +2920,12 @@ export class App {
     };
     this.rig.onHover = (x, y) => {
       if (this.broadcast?.active) return;
+      if (this.studio?.hideAnswerLabels) {
+        this.human.political.setHover(0);
+        this.tooltip.classList.remove('on');
+        canvas.classList.remove('pointing');
+        return;
+      }
       const now = performance.now();
       if (now - this.lastHover < 40) return;
       this.lastHover = now;
@@ -2757,6 +2967,7 @@ export class App {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const tag = (e.target as HTMLElement).tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (!this.broadcast?.active && this.studio?.handleKeydown(e)) return;
       const k = e.key.toLowerCase();
       if (k === '/') {
         if (this.broadcast?.active) return;
@@ -2943,6 +3154,19 @@ export class App {
       used.add(key);
     };
     if (this.skyMode) return this.updateSkyLabels(used, place);
+    // During an unanswered 3D Map Quiz question, hide globe place/country labels so answers aren't given away
+    if (this.studio?.hideAnswerLabels) {
+      for (const item of this.studioOverlay.getLabels(this.ctx)) {
+        place(item.key, item.cls, item.world, () => [item.text]);
+        const el = this.labelPool.get(item.key);
+        if (el) {
+          setText(el, item.text);
+          if (item.color) el.style.color = item.color;
+        }
+      }
+      this.pruneLabels(used);
+      return;
+    }
     // Crewed stations (hide label when riding right alongside the 3D station)
     const camPos = this.R.camera.position;
     if (this.sats.visible && this.sats.ready && this.sats.groupVisible[0] && !this.physio.interior.active) {
@@ -3048,6 +3272,7 @@ export class App {
       ...this.timezones.getLabels(camPos, this.ctx.earthMatrix, this.rig.earthAngle),
       ...this.seasons.getLabels(camPos, this.ctx.earthMatrix),
       ...this.measure.getLabels(camPos, this.ctx.earthMatrix),
+      ...this.studioOverlay.getLabels(this.ctx),
     ];
     // Physical geography: landform / sea labels, and the selected river / lake / current
     if (!this.physio.interior.active) {
@@ -3257,7 +3482,7 @@ export class App {
     if (on) this.earth.setCloudsVisible(false);
     else {
       this.earth.setCloudsVisible(!this.cloudsUserOff);
-      for (const l of [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, ...this.physio.layers, ...this.climate.layers, this.human.political, ...this.human.layers, this.events, this.aurora, this.launches, this.aircraft])
+      for (const l of [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, ...this.physio.layers, ...this.climate.layers, this.human.political, ...this.human.layers, this.studioOverlay, this.events, this.aurora, this.launches, this.aircraft])
         l.setVisible(l.visible);
       this.human.arc.group.visible = this.human.arc.active;
       if (this.climate.probe) this.climate.pinGroup.visible = true;
@@ -3279,8 +3504,8 @@ export class App {
   /** Per-frame: hide globe-only layers while standing on the ground; ground shader lighting. */
   private updateSkyScene(t: number) {
     const w = this.watch;
-    // Keep a chosen sky-watch point (pin + pass arcs) in view: no idle drift while its panel is open.
-    this.rig.autoRotate = !(w.place && this.selection?.kind === 'place');
+    // Keep a chosen sky-watch point or active Studio lesson/quiz steady: no idle drift while teaching or answering.
+    this.rig.autoRotate = !(w.place && this.selection?.kind === 'place') && !this.studio?.inStage;
     if (!w.place) {
       this.moon.setGround(false);
       return;
@@ -3292,7 +3517,7 @@ export class App {
     sc.local.visible = onGround;
     sc.globe.visible = !this.skyMode;
     if (this.skyMode) {
-      for (const g of [this.quakes.group, this.tectonics.group, this.graticule.group, this.timezones.group, this.seasons.group, this.measure.group, this.physio.hydro.group, this.physio.currents.group, this.physio.landforms.group, ...this.climate.groups, ...this.human.groups, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group])
+      for (const g of [this.quakes.group, this.tectonics.group, this.graticule.group, this.timezones.group, this.seasons.group, this.measure.group, this.physio.hydro.group, this.physio.currents.group, this.physio.landforms.group, ...this.climate.groups, ...this.human.groups, this.studioOverlay.group, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group])
         g.visible = false;
       this.planets.update(this.ctx.date);
     }

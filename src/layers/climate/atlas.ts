@@ -178,20 +178,29 @@ export class ClimateAtlas {
     this.winds.setHeightMap(tex);
   }
 
+  /** Desired visibility: a toggle whose load resolves after a newer toggle must not override it. */
+  readonly want = { koppen: false, biomes: false };
+
   async setKoppenVisible(on: boolean) {
+    this.want.koppen = on;
     if (on) {
       // Mutually exclusive thematic surface base so colors never overlap muddily
+      this.want.biomes = false;
       if (this.biomes.visible) this.biomes.setVisible(false);
       await this.koppen.ensure();
+      if (!this.want.koppen) return;
     }
     this.koppen.setVisible(on);
     this.onChange?.();
   }
 
   async setBiomesVisible(on: boolean) {
+    this.want.biomes = on;
     if (on) {
+      this.want.koppen = false;
       if (this.koppen.visible) this.koppen.setVisible(false);
       await this.biomes.ensure();
+      if (!this.want.biomes) return;
     }
     this.biomes.setVisible(on);
     this.onChange?.();

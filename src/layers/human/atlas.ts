@@ -208,7 +208,7 @@ export class HumanAtlas {
 
   // ------------------------------------------------------------------ layer toggles
   /** Desired visibility per layer: a toggle that resolves after a newer one must not override it. */
-  private want: Record<'political' | 'cities' | 'cables' | 'trade', boolean> = { political: false, cities: false, cables: false, trade: false };
+  readonly want: Record<'political' | 'cities' | 'cables' | 'trade', boolean> = { political: false, cities: false, cables: false, trade: false };
 
   private async toggle(k: 'political' | 'cities' | 'cables' | 'trade', on: boolean, ensure: () => Promise<void>, apply: (v: boolean) => void) {
     this.want[k] = on;

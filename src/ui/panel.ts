@@ -559,7 +559,7 @@ export class Panel {
       const sec = h('section');
       const cd = this.liveText(h('div.countdown.num'), () => launchClock(x));
       sec.append(
-        x.image ? h('img', { src: x.image, alt: '', style: 'width:100%;height:150px;object-fit:cover;border-radius:10px;margin-bottom:10px;background:#0b1220', loading: 'lazy' }) : '',
+        x.image ? h('img', { src: feedImage(x.image), alt: '', style: 'width:100%;height:150px;object-fit:cover;border-radius:10px;margin-bottom:10px;background:#0b1220', loading: 'lazy', onerror: (e: Event) => (e.target as HTMLElement).remove() }) : '',
         h('p.title.sm', {}, x.mission ?? x.name),
         h('p.kicker', {}, `${x.rocket} · ${x.provider}`),
         cd,
@@ -666,10 +666,14 @@ function kpChip(kp: number) {
   return h(`span.chip.${g ? 'hot' : kp >= 4 ? 'warn' : 'ok'}`, {}, label);
 }
 
+/** Feed pictures load through the gateway (same origin; see server/media.ts). */
+const feedImage = (u: string) => `/api/img?u=${encodeURIComponent(u)}`;
+
 function person(a: Astronaut) {
-  const img = a.image
-    ? h('img', { src: a.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' })
-    : h('span', { style: 'width:34px;height:34px;border-radius:50%;background:#0b1220;flex:none' });
+  const blank = () => h('span', { style: 'width:34px;height:34px;border-radius:50%;background:#0b1220;flex:none' });
+  const img: HTMLElement = a.image
+    ? h('img', { src: feedImage(a.image), alt: '', loading: 'lazy', onerror: () => img.replaceWith(blank()) })
+    : blank();
   return h('div.p', {}, img, h('div', { style: 'min-width:0' }, h('div.n', { title: a.name }, a.name), h('div.a', {}, [a.agency, a.nationality].filter(Boolean).join(' · '))));
 }
 
@@ -695,9 +699,10 @@ function estimateSize(H: number) {
 }
 
 function newsItem(a: Article) {
-  const img = h('img', { src: a.image, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) as HTMLImageElement;
-  // Some publishers block hot-linking; fall back to a quiet monogram tile instead of a broken image.
-  img.onerror = () => img.replaceWith(h('span.news-ph', { 'aria-hidden': 'true' }, a.site.replace(/[^A-Za-z]/g, '').slice(0, 2)));
+  const ph = () => h('span.news-ph', { 'aria-hidden': 'true' }, a.site.replace(/[^A-Za-z]/g, '').slice(0, 2));
+  // No picture, or the gateway could not get one (204: gone / hot-link protected / not an image): a quiet monogram tile.
+  const img = a.image ? (h('img', { src: feedImage(a.image), alt: '', loading: 'lazy' }) as HTMLImageElement) : ph();
+  if (a.image) (img as HTMLImageElement).onerror = () => img.replaceWith(ph());
   return h(
     'a.news-item',
     { href: a.url, target: '_blank', rel: 'noopener' },

@@ -27,7 +27,7 @@ import type { PhysioItem } from './layers/physio/data';
 import { ClimateAtlas } from './layers/climate/atlas';
 import { INTERIOR, type LayerId } from './globe/interior';
 import { SAT_GROUPS, SatelliteLayer, type SatState } from './layers/satellites';
-import type { FrameCtx, Layer, Pick } from './layers/types';
+import type { FrameCtx, GeoLayerState, Layer, Pick, PickKind } from './layers/types';
 import { toScreen } from './layers/types';
 import { Moon, Sun } from './space/bodies';
 import { Sky, type Constellation, type StarCatalog } from './space/sky';
@@ -62,7 +62,7 @@ import { LD_KM, trackScene } from './space/ephem';
 import { flybyDossier, lpointDossier, probeDossier, weekSection, type DeepHooks } from './ui/deep-panel';
 import { trd } from './ui/i18n-deep';
 import { StudioOverlayLayer } from './layers/quiz-marker';
-import { StudioController } from './studio/controller';
+import type { StudioController } from './studio/controller';
 import { trst, type AppMode, type QuizCategoryId } from './ui/i18n-studio';
 
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -114,7 +114,11 @@ export class App {
   climateDock!: ClimateDock;
   human!: HumanAtlas;
   humanUi!: HumanUiHooks;
-  studio!: StudioController;
+  /** Lessons & Quiz: its code (lesson tours, 55 quiz questions) is a separate chunk, fetched when Studio first opens. */
+  studio?: StudioController;
+  private studioP: Promise<StudioController> | null = null;
+  /** Geography layers that were on when the app last left for Space (put back when Geography / Studio opens). */
+  private savedGeoLayers: GeoLayerState | null = null;
   mode: AppMode = 'space';
   private modeSwitchEl!: HTMLElement;
   private modeBtns = new Map<AppMode, HTMLButtonElement>();
@@ -128,6 +132,8 @@ export class App {
   private moonPos = new Vector3();
   private ui = document.getElementById('ui')!;
   private labelsEl = h('div.labels');
+  /** Measured screen size of each label (by key and text) for decluttering. */
+  private labelSize = new Map<string, { text: string; w: number; h: number }>();
   private tooltip = h('div.tooltip.glass');
   private toasts = h('div.toasts', { 'aria-live': 'polite' });
   private clockT = h('span.num');
@@ -440,14 +446,17 @@ export class App {
       probeParam !== null;
     if (lessonParam || quizParam !== null || modeParam === 'studio') {
       this.setMode('studio', true);
-      if (lessonParam) void this.studio.startLesson(lessonParam);
-      else if (quizParam !== null) {
-        const validCats: QuizCategoryId[] = ['all', 'countries', 'capitals', 'mountains-rivers', 'straits-seas', 'climate-biomes'];
-        const cat = validCats.includes(quizParam as QuizCategoryId) ? (quizParam as QuizCategoryId) : 'all';
-        void this.studio.startQuiz(cat);
-      }
+      void this.ensureStudio().then((st) => {
+        if (this.mode !== 'studio') return;
+        if (lessonParam) void st.startLesson(lessonParam);
+        else if (quizParam !== null) {
+          const validCats: QuizCategoryId[] = ['all', 'countries', 'capitals', 'mountains-rivers', 'straits-seas', 'climate-biomes'];
+          const cat = validCats.includes(quizParam as QuizCategoryId) ? (quizParam as QuizCategoryId) : 'all';
+          void st.startQuiz(cat);
+        }
+      });
     } else if (modeParam === 'geo' || (!modeParam && hasGeoDeepLink)) {
-      this.setMode('geo', true, false);
+      this.setMode('geo', true);
     }
   }
 
@@ -1001,48 +1010,6 @@ export class App {
       onRailSync: () => this.refreshRail(),
       onTickSound: () => sound.tick(),
     });
-    this.studio = new StudioController({
-      rig: this.rig,
-      overlay: this.studioOverlay,
-      sats: this.sats,
-      quakes: this.quakes,
-      tectonics: this.tectonics,
-      events: this.events,
-      graticule: this.graticule,
-      timezones: this.timezones,
-      seasons: this.seasons,
-      measure: this.measure,
-      physio: this.physio,
-      climate: this.climate,
-      human: this.human,
-      setCloudsVisible: (on) => {
-        this.cloudsUserOff = !on;
-        this.earth.setCloudsVisible(on);
-      },
-      getCloudsVisible: () => this.earth.cloudsOn,
-      setInterior: (on) => this.toggleInterior(on),
-      setGeoTool: (tab, on, showDock = true) => this.toggleGeoTool(tab, on, showDock),
-      setClimateLayer: (tab, on, showDock = true) => this.toggleClimateLayer(tab, on, showDock),
-      setPhysioLayers: (on, openTab = false) => this.setPhysioLayers(on, openTab),
-      setHumanLayer: (k, on) => this.toggleHumanLayer(k, on),
-      collapseDocks: () => {
-        if (this.geoDock && !this.geoDock.el.hidden) {
-          this.geoDock.collapsed = true;
-          this.geoDock.render();
-        }
-        if (this.climateDock && !this.climateDock.el.hidden) {
-          this.climateDock.collapsed = true;
-          this.climateDock.render();
-        }
-      },
-      clearSelection: () => this.select(null, false),
-      selectPick: (p, fly = false) => this.select(p, fly),
-      refreshRail: () => this.refreshRail(),
-      onStateChange: () => {
-        this.R.renderer.domElement.classList.toggle('quiz-aim', this.studio.awaitingQuizClick);
-        this.refreshRail();
-      },
-    });
     this.deepHud.append(this.deepBtn, this.scaleBar);
     this.ui.append(
       top,
@@ -1057,10 +1024,9 @@ export class App {
       this.deepHud,
       this.geoDock.el,
       this.climateDock.el,
-      this.studio.el,
     );
-    this.setMode(this.mode, true, false);
-    this.watchUiBlockers([this.rail, this.panel.el, this.timeline.el]);
+    this.setMode(this.mode, true);
+    this.watchUiBlockers([top, search, this.rail, this.panel.el, this.timeline.el, this.geoDock.el, this.climateDock.el, this.deepHud, this.skyHud]);
     this.skyNext.onclick = () => {
       const p = this.watch.upcoming()[0];
       if (p) this.watchPass(p);
@@ -1085,24 +1051,31 @@ export class App {
     satsOpen: false,
   };
 
-  /** Switch top workspace mode: Space | Geography | Lessons & Quiz (Studio). */
-  setMode(next: AppMode, silent = false, cleanLayers = true) {
+  /**
+   * Switch top workspace mode: Space | Geography | Lessons & Quiz (Studio).
+   * Leaving Space hides its traffic (satellites, aurora, launches, aircraft, constellations, near space); leaving for
+   * Space switches every geography layer off, closes the cutaway / probe / docks / geography dossiers and keeps
+   * aside which layers were on, so each workspace comes back exactly as it was left and nothing from one is drawn,
+   * labelled or picked in the other.
+   */
+  setMode(next: AppMode, silent = false) {
     const prev = this.mode;
     this.mode = next;
     document.body.dataset.mode = next;
     for (const [id, b] of this.modeBtns) b.setAttribute('aria-pressed', String(id === next));
 
-    if (next === 'studio') {
+    let studioGeo: GeoLayerState | null = null;
+    if (prev === 'studio' && next !== 'studio' && this.studio) {
+      // Close Studio first so its synchronous layer snapshot restores before the Space / Geography state below.
+      // Its geography part only matters when Studio was entered from Geography (nothing stashed yet).
+      studioGeo = this.studio.setOpen(false, next !== 'space');
+    }
+
+    if (prev === 'space' && next !== 'space') {
+      // Sky view, Mission Broadcast and the guided tour are Space features.
       if (this.broadcast?.active) this.broadcast.stop();
       if (this.skyMode) this.exitSky(false);
       this.stopTour();
-    } else if (prev === 'studio' && this.studio) {
-      // Close Studio first so its synchronous layer snapshot restores before Space/Geo mode overrides apply
-      this.studio.setOpen(false);
-    }
-
-    // Keep Space clutter out of Geography mode and restore Space toggles cleanly when returning
-    if (cleanLayers && prev === 'space' && next === 'geo') {
       this.savedSpaceLayers = {
         sats: this.sats.visible,
         aurora: this.aurora.visible,
@@ -1118,16 +1091,28 @@ export class App {
       this.cis.setVisible(false);
       this.constellationsOn = false;
       this.sky.constellations.visible = false;
-    } else if (cleanLayers && next === 'space' && this.savedSpaceLayers) {
+      if (this.selection && SPACE_ONLY.has(this.selection.kind)) this.select(null, false);
+    } else if (next === 'space' && prev !== 'space') {
+      // Studio entered from Space: the stash is still the one taken when Geography was last left.
+      if (!this.savedGeoLayers) this.savedGeoLayers = studioGeo ?? this.geoLayerState();
+      this.clearGeography();
       const sv = this.savedSpaceLayers;
       this.savedSpaceLayers = null;
-      this.sats.setVisible(sv.sats);
-      this.aurora.setVisible(sv.aurora);
-      this.launches.setVisible(sv.launches);
-      this.aircraft.setVisible(sv.aircraft);
-      this.cis.setVisible(sv.cis);
-      this.constellationsOn = sv.constellations;
-      this.sky.constellations.visible = sv.constellations || this.skyMode;
+      if (sv) {
+        this.sats.setVisible(sv.sats);
+        this.aurora.setVisible(sv.aurora);
+        this.launches.setVisible(sv.launches);
+        this.aircraft.setVisible(sv.aircraft);
+        this.cis.setVisible(sv.cis);
+        this.constellationsOn = sv.constellations;
+        this.sky.constellations.visible = sv.constellations || this.skyMode;
+      }
+    }
+    // Geography itself opens: put back what was on when it was last left (Studio keeps its own lesson layers).
+    if (next === 'geo' && this.savedGeoLayers) {
+      const geo = this.savedGeoLayers;
+      this.savedGeoLayers = null;
+      this.applyGeoLayers(geo);
     }
 
     if (this.panel) {
@@ -1135,9 +1120,72 @@ export class App {
       else this.panel.setAllowedTabs(['world', 'atlas']);
     }
 
-    if (this.studio && next === 'studio') this.studio.setOpen(true);
+    if (next === 'studio')
+      this.ensureStudio().then(
+        (st) => this.mode === 'studio' && st.setOpen(true),
+        () => this.mode === 'studio' && this.setMode(prev === 'studio' ? 'space' : prev), // chunkFailed already said why
+      );
     if (!silent) document.body.classList.remove('show-rail');
     this.refreshRail();
+  }
+
+  /** What the user has asked for (a layer still loading counts as on), not just what is drawn right now. */
+  private geoLayerState(): GeoLayerState {
+    const hw = this.human.want;
+    const cw = this.climate.want;
+    const pw = this.physioWant;
+    return {
+      graticule: this.graticule.visible,
+      timezones: this.timezones.visible,
+      seasons: this.seasons.visible,
+      measure: this.measure.visible,
+      hydro: pw.hydro || this.physio.hydro.visible,
+      landforms: pw.landforms || this.physio.landforms.visible,
+      currents: pw.currents || this.physio.currents.visible,
+      koppen: cw.koppen || this.climate.koppen.visible,
+      biomes: cw.biomes || this.climate.biomes.visible,
+      winds: this.climate.winds.visible,
+      political: hw.political || this.human.political.visible,
+      cities: hw.cities || this.human.cities.visible,
+      trade: hw.trade || this.human.trade.visible,
+      cables: hw.cables || this.human.cables.visible,
+    };
+  }
+
+  /** A geography layer whose data arrived after the app left for Space: remember it as on for Geography. */
+  private stashLateGeo(k: keyof GeoLayerState) {
+    this.savedGeoLayers ??= { ...this.geoLayerState(), [k]: false };
+    this.savedGeoLayers[k] = true;
+  }
+
+  private applyGeoLayers(g: GeoLayerState) {
+    this.graticule.setVisible(g.graticule);
+    if (g.timezones) this.toggleGeoTool('timezones', true, false);
+    if (g.seasons) this.toggleGeoTool('seasons', true, false);
+    if (g.measure) this.toggleGeoTool('measure', true, false);
+    if (g.hydro || g.landforms || g.currents) void this.setPhysioLayers({ hydro: g.hydro, landforms: g.landforms, currents: g.currents }, false);
+    if (g.koppen) void this.toggleClimateLayer('koppen', true, false);
+    if (g.biomes) void this.toggleClimateLayer('biomes', true, false);
+    if (g.winds) void this.toggleClimateLayer('winds', true, false);
+    for (const k of ['political', 'cities', 'trade', 'cables'] as const) if (g[k]) void this.toggleHumanLayer(k, true);
+  }
+
+  /** Space mode: every geography layer, label, highlight, dock, probe and dossier off (state kept in savedGeoLayers). */
+  private clearGeography() {
+    if (this.physio.interior.active) this.toggleInterior(false);
+    if (this.selection && GEO_ONLY.has(this.selection.kind)) this.select(null, false);
+    this.climate.clearProbe();
+    this.climate.probeMode = false;
+    this.human.compare = { mode: this.human.compare.mode, a: null, b: null };
+    this.human.setCompareOpen(false);
+    this.human.selectCountry(null);
+    this.physio.select(null);
+    this.studioOverlay.clearAll();
+    this.graticule.setVisible(false);
+    for (const t of ['timezones', 'seasons', 'measure'] as const) this.toggleGeoTool(t, false, false);
+    void this.setPhysioLayers({ hydro: false, landforms: false, currents: false }, false);
+    for (const t of ['koppen', 'biomes', 'winds'] as const) void this.toggleClimateLayer(t, false, false);
+    for (const k of ['political', 'cities', 'trade', 'cables'] as const) void this.toggleHumanLayer(k, false);
   }
 
   refreshRail() {
@@ -1416,8 +1464,11 @@ export class App {
   };
 
   /** Turn physical-geography layers on/off (loads the atlas on first use). */
+  private physioWant = { hydro: false, landforms: false, currents: false };
   private async setPhysioLayers(on: { hydro?: boolean; landforms?: boolean; currents?: boolean }, openTab = true) {
-    const want = Object.values(on).some(Boolean);
+    const keys = (['hydro', 'landforms', 'currents'] as const).filter((k) => on[k] !== undefined);
+    for (const k of keys) this.physioWant[k] = on[k]!;
+    const want = keys.some((k) => on[k]);
     if (want) {
       try {
         await this.physio.ensure();
@@ -1426,9 +1477,12 @@ export class App {
         return;
       }
     }
-    if (on.hydro !== undefined) this.physio.hydro.setVisible(on.hydro);
-    if (on.landforms !== undefined) this.physio.landforms.setVisible(on.landforms);
-    if (on.currents !== undefined) this.physio.currents.setVisible(on.currents);
+    for (const k of keys) {
+      if (this.physioWant[k] !== on[k]) continue; // a newer toggle of this layer won
+      if (on[k] && this.mode === 'space') this.stashLateGeo(k);
+      else this.physio[k].setVisible(on[k]!);
+    }
+    if (want && this.mode === 'space') return void this.refreshRail();
     if (this.skyMode || this.physio.interior.active) for (const g of [this.physio.hydro.group, this.physio.currents.group, this.physio.landforms.group]) g.visible = false;
     if (openTab && want && !this.panel.current && this.panel.currentTab !== 'atlas') this.panel.setTab('atlas');
     else if (!this.panel.current && this.panel.currentTab === 'atlas') this.panel.refresh();
@@ -1550,6 +1604,15 @@ export class App {
       this.refreshRail();
       return;
     }
+    if (on && this.mode === 'space') {
+      // Its data arrived after the app left for Space. Still wanted (not superseded by a newer toggle, e.g. a
+      // lesson that ended): keep it for Geography instead of drawing it here.
+      if (tab === 'winds' || this.climate.want[tab]) {
+        this.stashLateGeo(tab);
+        void this.toggleClimateLayer(tab, false, false);
+      }
+      return;
+    }
     if (this.skyMode || this.physio.interior.active) {
       for (const g of [this.climate.koppen.group, this.climate.biomes.group, this.climate.winds.group]) g.visible = false;
     }
@@ -1652,6 +1715,13 @@ export class App {
     } catch (e) {
       this.toast(trh().loadError, String((e as Error)?.message ?? e));
     }
+    if (on && this.mode === 'space') {
+      if (a.want[k]) {
+        this.stashLateGeo(k);
+        void this.toggleHumanLayer(k, false);
+      }
+      return;
+    }
     if (this.skyMode || this.physio.interior.active) for (const g of a.groups) g.visible = false;
     this.refreshRail();
     this.refreshHumanPanel();
@@ -1681,14 +1751,33 @@ export class App {
     this.panel.refresh();
   }
   private humanRefreshPending = false;
-  /** Screen rects of the rail / panel / timeline (ResizeObserver-maintained, no per-frame layout reads). */
+  /**
+   * Screen rects of the UI chrome (top bar, rail, panel, timeline, docks, Studio cards…) that globe labels must not
+   * sit under. Maintained by ResizeObserver + layout-class changes on <body>, so no per-frame layout reads.
+   */
   private uiBlockers: DOMRect[] = [];
-  private watchUiBlockers(els: HTMLElement[]) {
-    const update = () => (this.uiBlockers = els.filter((e) => e.offsetParent !== null).map((e) => e.getBoundingClientRect()));
-    const ro = new ResizeObserver(update);
-    for (const e of els) ro.observe(e);
-    addEventListener('resize', update);
-    update();
+  private blockerEls: HTMLElement[] = [];
+  private blockerRO: ResizeObserver | null = null;
+  private updateUiBlockers = () => {
+    this.uiBlockers = this.blockerEls
+      .filter((e) => e.checkVisibility({ visibilityProperty: true }))
+      .map((e) => e.getBoundingClientRect())
+      .filter((r) => r.width > 0 && r.height > 0);
+  };
+  watchUiBlockers(els: HTMLElement[]) {
+    if (!this.blockerRO) {
+      this.blockerRO = new ResizeObserver(this.updateUiBlockers);
+      addEventListener('resize', this.updateUiBlockers);
+      new MutationObserver(() => requestAnimationFrame(this.updateUiBlockers)).observe(document.body, { attributes: true, attributeFilter: ['class', 'data-mode'] });
+      // Cards that slide / fade in move without resizing: re-read when their transition or animation ends.
+      document.addEventListener('transitionend', this.updateUiBlockers, true);
+      document.addEventListener('animationend', this.updateUiBlockers, true);
+    }
+    for (const e of els) {
+      this.blockerEls.push(e);
+      this.blockerRO.observe(e);
+    }
+    this.updateUiBlockers();
   }
 
   private makeHumanUi(): HumanUiHooks {
@@ -1789,6 +1878,8 @@ export class App {
     const td = p?.kind === 'trade' ? (p.data as { kind: 'corridor' | 'choke'; item: { id: string } }) : null;
     a.trade.select(td?.kind ?? null, td?.item.id ?? null);
     if (p?.kind === 'country') void a.ensureWorldBank();
+    // Selection highlights re-show the political group: keep it hidden under the sky view / interior cutaway.
+    if (this.skyMode || this.physio.interior.active) for (const g of a.groups) g.visible = false;
     if (prev?.kind === 'compare' && p?.kind !== 'compare') this.refreshRail();
   }
 
@@ -2092,6 +2183,10 @@ export class App {
   }
 
   select(p: Pick | null, fly = true) {
+    // A geography result picked from Space (global search) opens Geography, and a satellite / launch / near-space
+    // result picked in Geography goes back to Space, so a selection is never made on a layer that is hidden.
+    if (p && this.mode === 'space' && GEO_ONLY.has(p.kind)) this.setMode('geo', true);
+    else if (p && this.mode !== 'space' && SPACE_ONLY.has(p.kind)) this.setMode('space', true);
     const prev = this.selection;
     this.selection = p;
     const deep = isDeep(p);
@@ -2453,6 +2548,60 @@ export class App {
       this.toast(tr().fatalStart(`${what}: ${e.message}`), '');
       throw e;
     };
+  }
+
+  /** Load the Lessons & Quiz chunk on first use and mount its workspace. */
+  ensureStudio(): Promise<StudioController> {
+    this.studioP ??= import('./studio/controller').then(({ StudioController }) => {
+      const st = new StudioController({
+        rig: this.rig,
+        overlay: this.studioOverlay,
+        sats: this.sats,
+        quakes: this.quakes,
+        tectonics: this.tectonics,
+        events: this.events,
+        graticule: this.graticule,
+        timezones: this.timezones,
+        seasons: this.seasons,
+        measure: this.measure,
+        physio: this.physio,
+        climate: this.climate,
+        human: this.human,
+        setCloudsVisible: (on) => {
+          this.cloudsUserOff = !on;
+          this.earth.setCloudsVisible(on);
+        },
+        getCloudsVisible: () => this.earth.cloudsOn,
+        setInterior: (on) => this.toggleInterior(on),
+        setGeoTool: (tab, on, showDock = true) => this.toggleGeoTool(tab, on, showDock),
+        setClimateLayer: (tab, on, showDock = true) => this.toggleClimateLayer(tab, on, showDock),
+        setPhysioLayers: (on, openTab = false) => this.setPhysioLayers(on, openTab),
+        setHumanLayer: (k, on) => this.toggleHumanLayer(k, on),
+        geoState: () => this.geoLayerState(),
+      collapseDocks: () => {
+          if (this.geoDock && !this.geoDock.el.hidden) {
+            this.geoDock.collapsed = true;
+            this.geoDock.render();
+          }
+          if (this.climateDock && !this.climateDock.el.hidden) {
+            this.climateDock.collapsed = true;
+            this.climateDock.render();
+          }
+        },
+        clearSelection: () => this.select(null, false),
+        selectPick: (p, fly = false) => this.select(p, fly),
+        refreshRail: () => this.refreshRail(),
+        onStateChange: () => {
+          this.R.renderer.domElement.classList.toggle('quiz-aim', st.awaitingQuizClick);
+          this.refreshRail();
+        },
+      });
+      this.ui.append(st.el);
+      this.watchUiBlockers([...st.el.children] as HTMLElement[]);
+      this.studio = st;
+      return st;
+    }, this.chunkFailed('Lessons & Quiz', () => (this.studioP = null)));
+    return this.studioP;
   }
 
   private ensureBroadcast(): Promise<BroadcastDirector> {
@@ -3132,7 +3281,7 @@ export class App {
   private label(key: string, cls: string, html: () => (HTMLElement | string)[]) {
     let el = this.labelPool.get(key);
     if (!el) {
-      el = h(`div.label${cls}`);
+      el = h(`div.label${cls}`, { 'data-k': key });
       el.append(...html());
       this.labelsEl.append(el);
       this.labelPool.set(key, el);
@@ -3146,25 +3295,64 @@ export class App {
       this.pruneLabels(used);
       return;
     }
-    const place = (key: string, cls: string, world: Vector3, content: () => (HTMLElement | string)[]) => {
+    // Every placed label reserves its screen box. Geography labels come from several layers (countries, landforms,
+    // cities, chokepoints, grid, lessons…) that each declutter only among themselves: `declutter` drops one that
+    // would land on a label already placed, and any that would sit under the UI chrome (translucent panels).
+    type Box = { x0: number; y0: number; x1: number; y1: number };
+    const boxes: Box[] = [];
+    const overlaps = (a: Box, b: Box) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+    /** Placed labels in priority order (a box guessed from the text until the label has been measured). */
+    const placed: { key: string; el: HTMLElement; box: Box; sx: number; sy: number; declutter: boolean; fresh: boolean }[] = [];
+    const place = (key: string, cls: string, world: Vector3, content: () => (HTMLElement | string)[], text?: string, declutter = false) => {
       const s = toScreen(world, this.ctx);
       if (!s) return;
+      const sz = this.labelSize.get(key);
+      const known = sz && (text === undefined || sz.text === text);
+      const w = known ? sz.w : (text ?? '').length * 7 + 14;
+      const ht = known ? sz.h : 32; // one line + the default pin gap, until measured
+      const box = { x0: s.x - w / 2, y0: s.y - ht, x1: s.x + w / 2, y1: s.y };
+      if (this.uiBlockers.some((r) => box.x0 < r.right && box.x1 > r.left && box.y0 < r.bottom && box.y1 > r.top)) return;
+      if (declutter && boxes.some((q) => overlaps(q, box))) return;
+      boxes.push(box);
+      // A label re-created after being pruned may carry another class (e.g. `.sel`, larger type): measure it again.
+      const isNew = !this.labelPool.has(key);
       const el = this.label(key, cls, content);
       el.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, -100%)`;
       used.add(key);
+      placed.push({ key, el, box, sx: s.x, sy: s.y, declutter, fresh: !known || isNew });
+    };
+    const finish = () => {
+      // Measure new / re-texted labels once, after all writes (one layout read).
+      if (placed.some((p) => p.fresh)) {
+        for (const p of placed) {
+          if (!p.fresh) continue;
+          const w = p.el.offsetWidth;
+          const ht = p.el.offsetHeight;
+          this.labelSize.set(p.key, { text: p.el.textContent ?? '', w, h: ht });
+          p.box = { x0: p.sx - w / 2, y0: p.sy - ht, x1: p.sx + w / 2, y1: p.sy };
+        }
+        // A guessed size may have let a label through: re-check this frame with the real sizes, in priority order.
+        const kept: Box[] = [];
+        for (const p of placed) {
+          const blocked = this.uiBlockers.some((r) => p.box.x0 < r.right && p.box.x1 > r.left && p.box.y0 < r.bottom && p.box.y1 > r.top);
+          if ((p.declutter && kept.some((q) => overlaps(q, p.box))) || (p.fresh && blocked)) used.delete(p.key);
+          else kept.push(p.box);
+        }
+      }
+      this.pruneLabels(used);
     };
     if (this.skyMode) return this.updateSkyLabels(used, place);
     // During an unanswered 3D Map Quiz question, hide globe place/country labels so answers aren't given away
     if (this.studio?.hideAnswerLabels) {
       for (const item of this.studioOverlay.getLabels(this.ctx)) {
-        place(item.key, item.cls, item.world, () => [item.text]);
+        place(item.key, item.cls, item.world, () => [item.text], item.text);
         const el = this.labelPool.get(item.key);
         if (el) {
           setText(el, item.text);
           if (item.color) el.style.color = item.color;
         }
       }
-      this.pruneLabels(used);
+      finish();
       return;
     }
     // Crewed stations (hide label when riding right alongside the 3D station)
@@ -3298,15 +3486,30 @@ export class App {
         geoItems.push({ key: `psel-${sel.id}`, cls: '.sel.physio-lbl', world: sel.world(), text: it.item.name[getLang()] });
       }
     }
-    for (const item of geoItems) {
-      place(item.key, item.cls, item.world, () => [item.text]);
+    // Most important first: lesson / quiz, compare, measure / seasons / time-zone pins, then the selection, countries
+    // and big landforms, chokepoints and other landforms, cities, and the grid / time-zone ticks last.
+    const rank = (it: GeoLabelItem) =>
+      /^(st|cmp|msr|sea|tz-sel)-/.test(it.key)
+        ? 0
+        : it.cls.includes('.sel') || it.key.startsWith('psel-')
+          ? 1
+          : it.key.startsWith('ctry-') || it.cls.includes('.big')
+            ? 2
+            : it.key.startsWith('pf-') || it.key.startsWith('choke-')
+              ? 3
+              : it.key.startsWith('city-')
+                ? 4
+                : 5;
+    const ranked = geoItems.map((it, i) => ({ it, r: rank(it), i })).sort((a, b) => a.r - b.r || a.i - b.i);
+    for (const { it: item } of ranked) {
+      place(item.key, item.cls, item.world, () => [item.text], item.text, true);
       const el = this.labelPool.get(item.key);
-      if (el) {
+      if (el && used.has(item.key)) {
         setText(el, item.text);
         if (item.color) el.style.color = item.color;
       }
     }
-    this.pruneLabels(used);
+    finish();
   }
 
   private pruneLabels(used: Set<string>) {
@@ -3316,6 +3519,7 @@ export class App {
         this.labelPool.delete(k);
       }
     }
+    if (this.labelSize.size > 4000) this.labelSize.clear(); // sizes of labels seen once (all cities, all landforms…)
   }
 
 
@@ -3790,6 +3994,10 @@ export class App {
     setText(this.liveDot, live ? t.statusLive : clock.rate === 0 ? t.statusPaused : clock.rate !== 1 ? `${clock.rate}×` : clock.offset() > 0 ? t.statusAhead : t.statusReplay);
   };
 }
+
+/** Picks that only exist in one workspace: selecting one from the other switches mode first (see select). */
+const GEO_ONLY = new Set<PickKind>(['physio', 'interior', 'climate', 'country', 'city', 'cable', 'trade', 'compare']);
+const SPACE_ONLY = new Set<PickKind>(['satellite', 'launch', 'aircraft', 'jwst', 'asteroid', 'lpoint', 'probe']);
 
 function isDeep(p: Pick | null | undefined): boolean {
   return !!p && (p.kind === 'asteroid' || p.kind === 'lpoint' || p.kind === 'probe');

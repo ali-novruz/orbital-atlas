@@ -12,6 +12,7 @@ import { clock } from '../core/clock';
 import type { CameraRig } from '../core/rig';
 import { relief } from '../globe/relief';
 import type { ClimateAtlas } from '../layers/climate/atlas';
+import type { KoppenGroup } from '../layers/climate/catalog';
 import { PROFILE_PRESETS, SEASON_CITIES } from '../layers/geo/math';
 import type { GraticuleLayer } from '../layers/geo/graticule';
 import type { MeasureLayer } from '../layers/geo/measure';
@@ -25,7 +26,7 @@ import type { EventLayer } from '../layers/events';
 import type { QuakeLayer } from '../layers/quakes';
 import type { SatelliteLayer } from '../layers/satellites';
 import type { TectonicLayer } from '../layers/tectonics';
-import type { Pick } from '../layers/types';
+import type { GeoLayerState, Pick } from '../layers/types';
 import { h, ICONS, svgIcon } from '../ui/dom';
 import { nf0 } from '../ui/format';
 import { getLang, onLangChange } from '../ui/i18n';
@@ -55,6 +56,8 @@ export interface StudioHooks {
   setPhysioLayers(on: { hydro?: boolean; landforms?: boolean; currents?: boolean }, openTab?: boolean): Promise<void>;
   setHumanLayer(k: 'political' | 'cities' | 'cables' | 'trade', on: boolean): Promise<void>;
   collapseDocks(): void;
+  /** Geography layers the user has asked for (a layer still loading counts as on). */
+  geoState(): GeoLayerState;
   clearSelection(): void;
   selectPick(p: Pick | null, fly?: boolean): void;
   refreshRail(): void;
@@ -74,7 +77,9 @@ interface QuizAnswerRecord {
   verdict: Verdict;
 }
 
-interface SavedGlobeSnapshot {
+interface SavedGlobeSnapshot extends GeoLayerState {
+  koppenFilter: [KoppenGroup | null, number | null];
+  winds3d: { month: number; playing: boolean; showMonsoon: boolean; showPressure: boolean; showCells: boolean };
   sats: boolean;
   quakes: boolean;
   tectonics: boolean;
@@ -132,6 +137,11 @@ function saveBestRecords(score: number, streak: number) {
   }
 }
 
+function geoPart(s: SavedGlobeSnapshot): GeoLayerState {
+  const { graticule, timezones, seasons, measure, hydro, landforms, currents, koppen, biomes, winds, political, cities, trade, cables } = s;
+  return { graticule, timezones, seasons, measure, hydro, landforms, currents, koppen, biomes, winds, political, cities, trade, cables };
+}
+
 function shuffle<T>(arr: readonly T[]): T[] {
   const out = [...arr];
   for (let i = out.length - 1; i > 0; i--) {
@@ -181,6 +191,8 @@ export class StudioController {
   private quizHintShown = false;
   private quizAnswered: QuizAnswerRecord | null = null;
   private quizAdvancing = false;
+  /** startQuiz is still loading countries / rivers: a click now could not be scored against the real outline. */
+  private quizLoading = false;
   private quizHistory: QuizAnswerRecord[] = [];
   private quizFinished = false;
 
@@ -206,7 +218,7 @@ export class StudioController {
 
   /** True when the user is currently expected to click the 3D globe to answer a quiz question. */
   get awaitingQuizClick(): boolean {
-    return this.quizActive && !this.quizFinished && !this.quizAnswered;
+    return this.quizActive && !this.quizFinished && !this.quizAnswered && !this.quizAdvancing && !this.quizLoading;
   }
 
   /** True when geographic labels should be suppressed so quiz answers aren't given away. */
@@ -214,13 +226,25 @@ export class StudioController {
     return this.quizActive && !this.quizFinished && !this.quizAnswered;
   }
 
-  setOpen(on: boolean) {
-    if (this.open === on) return;
+  /**
+   * Open / close the Studio workspace. Closing ends a running lesson or quiz and puts back the globe it found.
+   * keepGeo = false (leaving for Space): only the space side (satellites, quakes, clouds, relief, clock…) is put
+   * back; the geography layers that were on before the lesson / quiz are returned instead of switched on, so the
+   * caller can keep them aside until Geography mode opens again. Returns null when nothing was saved.
+   */
+  setOpen(on: boolean, keepGeo = true): GeoLayerState | null {
+    if (this.open === on) return null;
     this.open = on;
     this.el.hidden = !on;
+    let geo: GeoLayerState | null = null;
     if (!on) {
-      this.stopLesson(true);
-      this.stopQuiz(true);
+      const snap = this.savedSnapshot;
+      this.stopLesson(false);
+      this.stopQuiz(false);
+      if (snap) {
+        if (!keepGeo) geo = geoPart(snap);
+        void this.restoreSnapshot(keepGeo);
+      }
       this.peekLayers = false;
     } else {
       this.hooks.clearSelection();
@@ -228,6 +252,7 @@ export class StudioController {
     }
     this.syncBodyClasses();
     this.hooks.onStateChange();
+    return geo;
   }
 
   toggleProjector(on?: boolean) {
@@ -253,27 +278,17 @@ export class StudioController {
   private captureSnapshot() {
     if (this.savedSnapshot) return;
     const k = this.hooks;
+    const w = k.climate.winds;
     this.savedSnapshot = {
+      ...k.geoState(),
+      koppenFilter: [k.climate.koppenGroupFilter, k.climate.koppenClassFilter],
+      winds3d: { month: w.month, playing: w.playing, showMonsoon: w.showMonsoon, showPressure: w.showPressure, showCells: w.showCells },
       sats: k.sats.visible,
       quakes: k.quakes.visible,
       tectonics: k.tectonics.visible,
       events: k.events.visible,
       clouds: k.getCloudsVisible(),
-      graticule: k.graticule.visible,
-      timezones: k.timezones.visible,
-      seasons: k.seasons.visible,
-      measure: k.measure.visible,
-      hydro: k.physio.hydro.visible,
-      landforms: k.physio.landforms.visible,
-      currents: k.physio.currents.visible,
       interior: k.physio.interior.active && !k.physio.interior.closing,
-      koppen: k.climate.koppen.visible,
-      biomes: k.climate.biomes.visible,
-      winds: k.climate.winds.visible,
-      political: k.human.political.visible,
-      cities: k.human.cities.visible,
-      trade: k.human.trade.visible,
-      cables: k.human.cables.visible,
       relief: relief.exaggeration,
       wasLive: clock.live,
       simTime: clock.now(),
@@ -281,7 +296,8 @@ export class StudioController {
     };
   }
 
-  private async restoreSnapshot() {
+  /** Put the pre-lesson / pre-quiz globe back; geo = false leaves every geography layer as it is (see setOpen). */
+  private async restoreSnapshot(geo = true) {
     const snap = this.savedSnapshot;
     if (!snap) return;
     this.savedSnapshot = null;
@@ -295,19 +311,31 @@ export class StudioController {
     k.tectonics.setVisible(snap.tectonics);
     k.events.setVisible(snap.events);
     k.setCloudsVisible(snap.clouds);
-    k.graticule.setVisible(snap.graticule);
-    k.setGeoTool('timezones', snap.timezones, false);
-    k.setGeoTool('seasons', snap.seasons, false);
-    k.setGeoTool('measure', snap.measure, false);
+    if (!snap.measure) k.measure.clear(); // a lesson's profile points must not reappear when Measure is opened later
+    k.climate.setKoppenFilter(...snap.koppenFilter);
+    Object.assign(k.climate.winds, snap.winds3d);
+    k.climate.winds.setMonth(snap.winds3d.month);
+    k.climate.winds.syncVisibility();
+    if (geo) {
+      k.graticule.setVisible(snap.graticule);
+      k.setGeoTool('timezones', snap.timezones, false);
+      k.setGeoTool('seasons', snap.seasons, false);
+      k.setGeoTool('measure', snap.measure, false);
+    }
     relief.setExaggeration(snap.relief);
     if (snap.wasLive) clock.goLive();
     else {
       clock.jumpTo(snap.simTime);
       clock.setRate(snap.simRate);
     }
+    k.rig.earthAngle = siderealAngle(clock.date()); // no sidereal camera jump after the lesson's clock
     k.human.selectCountry(null);
     k.physio.select(null);
     k.human.trade.select(null, null);
+    if (!geo) {
+      k.refreshRail();
+      return;
+    }
 
     await Promise.allSettled([
       k.setPhysioLayers({ hydro: snap.hydro, landforms: snap.landforms, currents: snap.currents }, false),
@@ -360,7 +388,10 @@ export class StudioController {
   async goToLessonStep(idx: number) {
     if (!this.activeLesson) return;
     if (idx < 0) return;
+    // A manual step re-arms auto-play only after its stop is applied: the old timer must not fire meanwhile.
+    clearTimeout(this.lessonAutoTimer);
     if (idx >= this.activeLesson.stops.length) {
+      this.sceneSeq++; // an in-flight last stop must not land on the completion card
       this.stopAutoPlay();
       this.lessonCompleted = true;
       sound.correct();
@@ -403,11 +434,7 @@ export class StudioController {
       if (!this.lessonAutoPlay || !this.activeLesson) return;
       if (this.lessonStep + 1 < this.activeLesson.stops.length) {
         void this.goToLessonStep(this.lessonStep + 1);
-      } else {
-        this.lessonAutoPlay = false;
-        this.lessonCompleted = true;
-        this.renderStage();
-      }
+      } else void this.goToLessonStep(this.activeLesson.stops.length); // same completion path as a manual "next"
     }, 11_000);
   }
 
@@ -570,6 +597,7 @@ export class StudioController {
     this.quizActive = true;
     this.quizFinished = false;
     this.quizAdvancing = false;
+    this.quizLoading = true;
     this.quizIndex = 0;
     this.quizScore = 0;
     this.quizStreak = 0;
@@ -625,6 +653,7 @@ export class StudioController {
       k.setHumanLayer('political', this.quizShowBorders),
     ]);
     if (seq !== this.sceneSeq || !this.quizActive) return;
+    this.quizLoading = false;
 
     k.human.selectCountry(null);
     k.refreshRail();
@@ -635,6 +664,7 @@ export class StudioController {
   stopQuiz(restore = true) {
     this.sceneSeq++;
     this.quizAdvancing = false;
+    this.quizLoading = false;
     if (!this.quizActive) return;
     this.quizActive = false;
     this.quizFinished = false;
@@ -649,16 +679,12 @@ export class StudioController {
 
   async toggleQuizBorders() {
     if (!this.quizActive) return;
-    const want = !this.quizShowBorders;
-    this.quizShowBorders = want;
+    const seq = this.sceneSeq;
+    this.quizShowBorders = !this.quizShowBorders;
     this.renderQuizHud();
-    await this.hooks.setHumanLayer('political', want);
-    if (!this.quizActive) return;
-    // Re-sync in case toggled again while loading
-    if (this.quizShowBorders !== want) {
-      await this.hooks.setHumanLayer('political', this.quizShowBorders);
-    }
-    if (this.quizActive) this.renderQuizHud();
+    // The human layer toggle is latest-wins, so rapid toggles settle on the last one.
+    await this.hooks.setHumanLayer('political', this.quizShowBorders);
+    if (seq === this.sceneSeq && this.quizActive) this.renderQuizHud();
   }
 
   showQuizHint() {
@@ -721,8 +747,8 @@ export class StudioController {
       k.setPhysioLayers({ hydro: false, landforms: false, currents: false }, false),
       k.setHumanLayer('political', this.quizShowBorders),
     ]);
+    if (seq !== this.sceneSeq || !this.quizActive) return; // stopQuiz / a newer round already reset the lock
     this.quizAdvancing = false;
-    if (seq !== this.sceneSeq || !this.quizActive) return;
 
     if (wasLast) {
       this.quizFinished = true;

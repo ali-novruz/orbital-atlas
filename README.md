@@ -1,8 +1,9 @@
 # Orbital Atlas
 
-A live 3D view of Earth and near space in the browser. Everything on screen comes from public, key-less
-scientific feeds or is computed from physics in your browser. Nothing is simulated or made up: when a
-feed is down the interface says so.
+A live 3D view of Earth and near space in the browser, plus a geography atlas and classroom studio on the same
+globe. Everything on screen comes from public, key-less scientific feeds, published reference datasets, or is
+computed from physics in your browser. Nothing is simulated or made up: when a feed is down the interface says so.
+English and Azerbaijani throughout (`AZ | EN` in the top bar, or `?lang=az`).
 
 ## Run
 
@@ -20,6 +21,23 @@ Development with hot reload: `npm run dev` (same port; the live-data gateway run
 Node 20+ is required. The first start downloads the satellite catalogue from CelesTrak and caches it in
 `.cache/`. CelesTrak allows one download per catalogue every two hours, so keep `.cache/` between runs.
 
+## Workspaces
+
+The switcher in the top bar (`Space | Geography | Lessons & Quiz`, AZ: `Kosmos | Coğrafiya | Dərs / Quiz`) keeps
+the two worlds apart on one globe:
+
+- **Space** — satellites, launches, aurora, aircraft, near space, sky watch, Broadcast.
+- **Geography** — cartography, physical, climate and political / human / economic geography. Space traffic is
+  hidden while you are here.
+- **Lessons & Quiz** — guided 3D lesson tours and a map quiz built on the geography layers.
+
+Switching is clean in both directions: leaving Geography switches every geography layer off (and closes its
+cutaway, probe, docks, highlights and dossiers) and remembers which ones were on; coming back restores exactly
+those, including layers that were still loading when you left. Space layers are stashed and restored the same
+way, and the sky view, Broadcast and the tour end when you leave Space. Picking a geography result from the search
+while in Space opens Geography (and a satellite picked elsewhere goes back to Space), so nothing is ever selected
+on a hidden layer.
+
 ## What you see
 
 | On screen | Source | Refresh |
@@ -27,7 +45,10 @@ Node 20+ is required. The first start downloads the satellite catalogue from Cel
 | Earth day side | NASA Blue Marble Next Generation (GIBS), 8K | static |
 | City lights | NASA Black Marble (VIIRS), warm emitters only | static |
 | 3D terrain + sea floor | NOAA NCEI ETOPO 2022 (3′ global, 1′ over Himalaya-Tibet, Caucasus, Alps, Andes), vertex-displaced, 1×–12× exaggeration | static |
-| Clouds | clouds.matteason.co.uk geostationary IR composite (updated every 3 h upstream) | polled hourly |
+| Clouds, day side | NASA GIBS VIIRS (NOAA-20) daily cloud optical thickness, decoded from NASA's palette | daily |
+| Clouds, night side | clouds.matteason.co.uk geostationary IR composite (updated every 3 h upstream) | polled hourly |
+| Tectonic plates | PB2002 (Bird 2003): 52 plates, 1,579 boundaries (subduction, ridge / rift, transform) | static |
+| 3D spacecraft & rockets | NASA 3D Resources GLBs + engineered PBR models, on live orbits / launches | on demand |
 | Sun position, terminator, Moon | astronomy-engine ephemeris (real time) | every frame |
 | Stars & Milky Way | NASA SVS Deep Star Maps 2020, HYG v4.1 catalogue | static |
 | 15,000+ satellites | CelesTrak GP elements, SGP4 in a Web Worker | 2 h |
@@ -42,7 +63,27 @@ Node 20+ is required. The first start downloads the satellite catalogue from Cel
 | SOHO, DSCOVR, JWST orbits | NASA JPL Horizons (within each published ephemeris window) | 12 h |
 | Moon's path, Sun–Earth L1/L2 | astronomy-engine ephemeris + restricted three-body solution | every frame |
 | Aircraft in flight (off by default) | OpenSky Network | 15 min |
-| News | Spaceflight News API | 5 min |
+| News | Spaceflight News API (pictures through the gateway, see Architecture) | 5 min |
+
+Geography (each dataset is fetched only when its layer is first switched on):
+
+| On screen | Source | Refresh |
+|---|---|---|
+| Graticule, 24 time zones, seasons / 23.5° tilt, distance & elevation profile | Natural Earth 1:10m time zones; astronomy-engine; NOAA ETOPO 2022 | static / live clock |
+| 33 rivers, 19 lakes | Natural Earth 1:10m; lengths / discharge from Wikidata (QIDs) + reference values | static |
+| 131 landforms & marine features (continents, oceans, seas, straits, canals, deserts, plains, plateaus, ranges, 22 summits, 12 trenches) | Natural Earth + Wikidata, ETOPO cell values | static |
+| 23 warm / cold ocean currents | NOAA Ocean Service + Tomczak & Godfrey schematics, checked offshore | static |
+| Earth's interior cutaway | PREM (Dziewonski & Anderson 1981) | static |
+| Köppen-Geiger climate zones (1991–2020, 30 classes) | Beck et al. 2023, *Scientific Data* 10:724 (CC BY 4.0) | static |
+| Biomes / natural zones | RESOLVE Ecoregions 2017 (Dinerstein et al.) | static |
+| Winds, pressure belts, monsoons, Hadley / Ferrel / polar cells, ITCZ | climatological model by month | static |
+| Live weather + 12-month climatogram at any point | Open-Meteo forecast + ERA5 archive 2015–2024 | 15 min / 24 h |
+| 242 countries (fill, borders, dossiers) | Natural Earth 1:50m; facts from mledoze/countries (ODbL); Azerbaijani names from Wikidata | static |
+| Population, GDP, GDP per person, growth, density, urban share, life expectancy | World Bank WDI (latest year per country) | 12 h |
+| 761 cities incl. 24 megacities and 54 Caucasus places | Natural Earth populated places + UN WUP 2018 | static |
+| 714 submarine cables, 1,929 landing stations | TeleGeography (CC BY-NC-SA 3.0); cable details live | 24 h |
+| Sea-trade corridors, Middle Corridor, 7 chokepoints | Eurostat SeaRoute network; EIA, SCA, ACP figures | static |
+| Flags | flagcdn.com through the gateway | 7 d |
 
 The **Data sources** button (top bar) shows every feed with its last fetch time and any error.
 
@@ -73,6 +114,52 @@ Deep links: `?near`, `?neo=2026 WD`, `?l1`, `?l2`, `?jwst`.
 Accuracy check: `npx tsx scripts/deepspace_probe.ts <out>` then `npx tsx scripts/verify_deepspace.ts <out>.flybys.json`
 — each Horizons trajectory's closest approach matches the JPL CAD distance to < 1 km and time to ≤ 2 s; L1/L2 match
 Horizons IDs 31/32 within 6 km; the Moon matches Horizons 301 within ~14 km.
+
+## 3D spacecraft & rockets
+
+Zoom close to a tracked craft and its real 3D model appears on its live SGP4 position with realistic attitude,
+sunlight, earthshine and eclipse lighting: 18 optimized NASA GLBs (ISS, Hubble, JWST at L2, GOES, Chandra, Fermi,
+SDO, Aqua, Aura, Landsat 8, Sentinel-6, Suomi NPP, GPM, ICESat-2, TDRS, CubeSat, Saturn V, Tiangong) and 8
+engineered PBR models matched to constellations and launch vehicles (Starlink, OneWeb / Kuiper, GPS / Galileo /
+GLONASS / BeiDou, Falcon 9, Soyuz 2.1b, Long March, Ariane 6 / Vega-C, Electron). Models and their decoders (GLTF /
+Draco / KTX2 / meshopt) load on demand with distance LOD; nothing 3D is fetched at start-up.
+
+## Geography
+
+### Cartography & mathematical geography
+Graticule with the equator, tropics, polar circles, prime meridian and date line; the 24 real time zones (click one
+for its local time and offset); a seasons simulator for the 23.5° tilt (solstices, equinoxes, day length by
+latitude); and a measure tool — great-circle distance between clicked points with the ETOPO 2022 elevation profile.
+
+### Physical geography atlas
+Rivers (oriented downstream, widening toward the mouth) and lakes draped on the relief; 131 searchable landform and
+marine markers in 11 categories; 23 animated warm / cold ocean currents; and a true-scale cutaway of Earth's interior
+(click a layer for depth, density, pressure, temperature, Vp / Vs). Unknown values are shown as "—", never estimated.
+
+### Climatology & biogeography
+Köppen-Geiger zones and biomes as surface overlays with filters; 3D winds, pressure centres, monsoons and the three
+atmospheric cells by month; click anywhere for live weather and a 12-month climatogram (ERA5 normals).
+
+### Political, human & economic geography
+Click a country for its dossier (flag, capital and local time, area, World Bank indicators with their year, currency,
+languages, neighbours, live capital weather). Cities, submarine cables (live details), sea-trade corridors and
+chokepoints. **Compare** two countries or two cities side by side with a great-circle arc, distance and flight time.
+
+### Lessons & Quiz
+Six guided 3D lesson tours (37 stops): seasons & time zones; plate tectonics & the Ring of Fire; climate, winds &
+ocean currents; rivers, lakes & landforms; straits, canals & global trade; and **Azerbaijan & the Caucasus**. Each
+stop switches on the right layers, sets the date and lighting, relief and elevation profile, and flies the camera.
+The **map quiz** (55 questions in 5 categories + mixed) hides labels until you answer, scores country clicks by the
+real outline and rivers / lakes by distance to the line (clicks wait until those outlines are loaded), draws a
+great-circle arc from your guess to the answer and keeps best scores in `localStorage`. `A+` is a large-text
+projector mode for classrooms. Leaving a lesson or quiz puts the globe back as it was (layers, relief, clock, wind
+settings). The code is a separate chunk, fetched the first time the workspace opens.
+
+Deep links: `?mode=geo`, `?mode=studio`, `?lesson=azerbaijan-caucasus` (also `seasons-time`, `tectonics-fire`,
+`climate-oceans`, `rivers-landforms`, `trade-chokepoints`), `?quiz=countries|capitals|mountains-rivers|straits-seas|climate-biomes|all`,
+`?geo=grid,tz,seasons,measure`, `?physio=hydro,landforms,currents,interior`, `?climate=koppen|biomes,winds,probe&month=7`,
+`?probe=40.4,49.9`, `?human=political,cities,cables,trade`, `?country=AZE`, `?compare=AZE,JPN` or
+`?compare=city:Baku,city:London`.
 
 ## Look up from the ground (sky watch)
 
@@ -113,6 +200,9 @@ agree to 1–3 s and ≤ 0.5° (Baku, Istanbul, Reykjavik, Quito, 72 h).
 | `M` | Generative sound on/off |
 | `H` | Hide the interface |
 | `Esc` | Leave the ground sky view / clear selection / leave ride-along |
+| `←` / `→`, `Space` | Lessons: previous / next stop, auto-play |
+| `Space` / `Enter`, `H` | Quiz: next question, hint |
+| `Esc` in Lessons & Quiz | End the lesson or quiz; the globe returns to what it was before |
 | Double-click globe | Make that spot your sky-watch point |
 | Timeline | Drag to replay the last 7 days; quakes reappear in order |
 
@@ -128,19 +218,43 @@ Satellite dossier → **Ride along** follows the satellite in space.
   silhouettes into the limb), `relief.ts` lifts markers / tracks / clouds over the exaggerated mountains.
 - `src/layers/` — instanced GPU layers; satellites are propagated with SGP4 in a worker and extrapolated
   on the GPU with two-body gravity between updates.
-- `src/ui/` — panel, timeline, charts. `src/audio/` — WebAudio synthesis, no samples.
+- `src/layers/geo|physio|climate|human/` — geography layers; `src/studio/` — lesson tours and quiz (own chunk).
+- `server/human.ts`, `server/climate.ts`, `server/place.ts` — World Bank / cable / flag, Open-Meteo and geocoding
+  gateways (memory cache only, back-off, byte caps). `server/media.ts` — `/api/img`, the same-origin proxy for the
+  news / launch / crew pictures: only URLs from the current feeds; every redirect hop and the address actually
+  connected must be public (no SSRF, no DNS rebinding); real image bytes only, ≤ 8 MB, 6 downloads at a time,
+  64 MB LRU. A picture that can't be fetched is a 204 and the panel shows its "no picture" tile, so publishers'
+  hot-link protection and dead links no longer cause failed requests.
+- `src/ui/` — panel, timeline, charts, i18n (`i18n-*.ts` per feature). `src/audio/` — WebAudio synthesis, no samples.
+- Globe labels from all layers share one declutter pass (most important first: lesson / compare / measure pins,
+  selection, countries and big landforms, other landforms and chokepoints, cities, grid ticks) and never sit under
+  the UI panels. On phones each sheet (layers, briefing panel, tool dock, lesson card) has its own space below the
+  three-row top bar.
 - Loading: progressive boot (4K maps + 6′ elevation first, 8K / 3′ / 1′ patches stream in after the first frame),
   images decoded with `createImageBitmap` and elevation in `globe/height.worker.ts` (off the main thread), one GPU
   upload per frame, single-channel masks as R8/RG8, shaders linked in parallel (`Renderer.compileAsync`). Vendor
-  chunks (`three`, `three-fx`, `astro`); Broadcast, Snapshot, procedural craft and the GLTF/Draco/KTX2 loaders load
-  on demand. `server/serve.ts` serves brotli/gzip, immutable caching for hashed files, ETag revalidation.
+  chunks (`three`, `three-fx`, `astro`); Broadcast, Snapshot, Lessons & Quiz, procedural craft and the GLTF / Draco /
+  KTX2 loaders load on demand. Geography data (countries + index raster, cities, cables, trade, rivers / landforms,
+  time zones, Köppen, biomes) and 3D models are fetched only when their layer is first switched on.
+  `server/serve.ts` serves brotli/gzip, immutable caching for hashed files, ETag revalidation.
 - `scripts/perf/` — real-Chrome probes on the hardware GPU (they run the gateway on a temp copy of `.cache/`):
   `boot.mjs` (cold start), `load.mjs` (all layers + leak cycles, WebGL memory accounting), `jank.mjs`
   (dropped frames at display rate), `regress.mjs` (feature regression suite). Set `ATLAS_APP_ROOT` to probe another
-  checkout. Results land in `reports/perf/`.
+  checkout. Results land in `reports/perf/`. `modes.mjs` checks that start-up fetches no geography / 3D payload,
+  runs load races (layers still loading when you leave Geography; fast mode round trips), then cycles Space →
+  Geography (every layer, a dossier, a compare) → Lessons & Quiz → Space and records GPU geometries / textures /
+  programs, DOM nodes, labels, listeners and JS heap after GC — they must stay flat.
+- `scripts/qa_e2e.mjs` — end-to-end QA in real Chrome: EN + AZ × desktop + phone × all three workspaces (19 steps
+  each): console errors, failed / ≥ 400 requests, broken images, overlapping UI text, UI panels overlapping each
+  other, overlapping globe labels, labels under the UI, geography left over in Space.
+- `scripts/verify_studio.mjs`, `verify_human.mjs`, `verify_climate.mjs`, `verify_physio.mjs` — feature checks with
+  real pointer clicks. All probes run the gateway on a temp copy of `.cache/`.
 - `scripts/build_assets.py` — rebuilds `public/assets/` from the raw NASA/HYG sources (see header).
 - `scripts/build_terrain.py` — builds the elevation assets from NOAA ETOPO 2022 OPeNDAP blocks and checks them
   (Everest, Elbrus, Mont Blanc, Aconcagua, Mariana Trench, Baku).
 
 Texture credits: NASA Earth Observatory / GIBS, NASA SVS, NASA LRO, NOAA NCEI ETOPO 2022,
-HYG Database, d3-celestial (BSD-3).
+HYG Database, d3-celestial (BSD-3). Geography: Natural Earth (public domain), Wikidata (CC0), Beck et al. 2023
+(CC BY 4.0), RESOLVE Ecoregions 2017, PB2002 (Bird 2003), PREM, TeleGeography (CC BY-NC-SA 3.0), mledoze/countries
+(ODbL), World Bank WDI (CC BY 4.0), UN WUP 2018, Eurostat SeaRoute, Open-Meteo (CC BY 4.0), flagcdn. 3D models:
+NASA 3D Resources.

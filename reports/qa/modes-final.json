@@ -1,0 +1,349 @@
+{
+ "boot": {
+  "readyMs": 2533,
+  "marks": {
+   "atlas:assets": 756,
+   "atlas:scene": 899,
+   "atlas:ui": 962,
+   "atlas:compiled": 2131,
+   "atlas:first-frame": 2497,
+   "atlas:ready": 2513,
+   "atlas:shaders-warm": 2569,
+   "atlas:height-hi": 7068,
+   "atlas:patches": 7273,
+   "atlas:full-res": 7273
+  },
+  "lazyViolations": [],
+  "jsChunks": [
+   "/assets/index-DBpt_yNj.js",
+   "/assets/three-BgR9axIs.js",
+   "/assets/astro-DibLlI3I.js",
+   "/assets/format-q1A4PIdB.js",
+   "/assets/relief-bHFGSw7h.js",
+   "/assets/i18n-studio-BDq08yaE.js",
+   "/assets/three-fx-3mPKlwX2.js",
+   "/assets/spacecraft-DbtWXKsw.js",
+   "/assets/i18n-broadcast-pX380kDc.js",
+   "/assets/sat.worker-B0-Mirqs.js",
+   "/assets/height.worker-C3molWND.js",
+   "/assets/broadcast-DRivJ_zc.js",
+   "/assets/snapshot-CVtAdH1h.js"
+  ],
+  "jsBytes": 370945
+ },
+ "cycles": [
+  {
+   "label": "boot-space",
+   "heapMB": 12,
+   "listeners": {
+    "window": 20,
+    "document": 2,
+    "document.body": 0
+   },
+   "mode": "space",
+   "geometries": 16,
+   "textures": 25,
+   "programs": 55,
+   "objects": 131,
+   "dom": 529,
+   "labels": 4,
+   "geoVisible": [],
+   "geoLayersOn": [],
+   "selection": null,
+   "docks": []
+  },
+  {
+   "label": "c0-geo",
+   "heapMB": 24.7,
+   "listeners": {
+    "window": 20,
+    "document": 2,
+    "document.body": 0
+   },
+   "mode": "geo",
+   "geometries": 62,
+   "textures": 30,
+   "programs": 66,
+   "objects": 147,
+   "dom": 890,
+   "labels": 183,
+   "geoVisible": [
+    "graticule",
+    "timezones",
+    "seasons",
+    "physio0",
+    "physio1",
+    "physio2",
+    "climate0",
+    "climate2",
+    "human0",
+    "human1",
+    "human2",
+    "human3",
+    "human4"
+   ],
+   "geoLayersOn": [
+    "graticule",
+    "timezones",
+    "seasons",
+    "hydro",
+    "currents",
+    "landforms",
+    "koppen",
+    "winds",
+    "cities",
+    "trade",
+    "cables",
+    "political"
+   ],
+   "selection": "compare",
+   "docks": []
+  },
+  {
+   "label": "c0-studio",
+   "heapMB": 24,
+   "listeners": {
+    "window": 20,
+    "document": 2,
+    "document.body": 0
+   },
+   "mode": "studio",
+   "geometries": 79,
+   "textures": 30,
+   "programs": 67,
+   "objects": 160,
+   "dom": 1763,
+   "labels": 60,
+   "geoVisible": [
+    "human0",
+    "studioOverlay"
+   ],
+   "geoLayersOn": [
+    "political"
+   ],
+   "selection": null,
+   "docks": []
+  },
+  {
+   "label": "c0-space",
+   "heapMB": 23.5,
+   "listeners": {
+    "window": 20,
+    "document": 2,
+    "document.body": 0
+   },
+   "mode": "space",
+   "geometries": 70,
+   "textures": 30,
+   "programs": 67,
+   "objects": 145,
+   "dom": 808,
+   "labels": 2,
+   "geoVisible": [],
+   "geoLayersOn": [],
+   "selection": null,
+   "docks": []
+  },
+  {
+   "label": "c1-geo",
+   "heapMB": 24.2,
+   "listeners": {
+    "window": 20,
+    "document": 2,
+    "document.body": 0
+   },
+   "mode": "geo",
+   "geometries": 72,
+   "textures": 30,
+   "programs": 67,
+   "objects": 147,
+   "dom": 979,
+   "labels": 186,
+   "geoVisible": [
+    "graticule",
+    "timezones",
+    "seasons",
+    "physio0",
+    "physio1",
+    "physio2",
+    "climate0",
+    "climate2",
+    "human0",
+    "human1",
+    "human2",
+    "human3",
+    "human4"
+   ],
+   "geoLayersOn": [
+    "graticule",
+    "timezones",
+    "seasons",
+    "hydro",
+    "currents",
+    "landforms",
+    "koppen",
+    "winds",
+    "cities",
+    "trade",
+    "cables",
+    "political"
+   ],
+   "selection": "compare",
+   "docks": []
+  },
+  {
+   "label": "c1-studio",
+   "heapMB": 24.5,
+   "listeners": {
+    "window": 20,
+    "document": 2,
+    "document.body": 0
+   },
+   "mode": "studio",
+   "geometries": 76,
+   "textures": 30,
+   "programs": 67,
+   "objects": 159,
+   "dom": 1770,
+   "labels": 71,
+   "geoVisible": [
+    "human0",
+    "studioOverlay"
+   ],
+   "geoLayersOn": [
+    "political"
+   ],
+   "selection": null,
+   "docks": []
+  },
+  {
+   "label": "c1-space",
+   "heapMB": 23.6,
+   "listeners": {
+    "window": 20,
+    "document": 2,
+    "document.body": 0
+   },
+   "mode": "space",
+   "geometries": 70,
+   "textures": 30,
+   "programs": 67,
+   "objects": 145,
+   "dom": 809,
+   "labels": 4,
+   "geoVisible": [],
+   "geoLayersOn": [],
+   "selection": null,
+   "docks": []
+  },
+  {
+   "label": "c2-geo",
+   "heapMB": 24.4,
+   "listeners": {
+    "window": 20,
+    "document": 2,
+    "document.body": 0
+   },
+   "mode": "geo",
+   "geometries": 72,
+   "textures": 30,
+   "programs": 67,
+   "objects": 147,
+   "dom": 976,
+   "labels": 186,
+   "geoVisible": [
+    "graticule",
+    "timezones",
+    "seasons",
+    "physio0",
+    "physio1",
+    "physio2",
+    "climate0",
+    "climate2",
+    "human0",
+    "human1",
+    "human2",
+    "human3",
+    "human4"
+   ],
+   "geoLayersOn": [
+    "graticule",
+    "timezones",
+    "seasons",
+    "hydro",
+    "currents",
+    "landforms",
+    "koppen",
+    "winds",
+    "cities",
+    "trade",
+    "cables",
+    "political"
+   ],
+   "selection": "compare",
+   "docks": []
+  },
+  {
+   "label": "c2-studio",
+   "heapMB": 25,
+   "listeners": {
+    "window": 20,
+    "document": 2,
+    "document.body": 0
+   },
+   "mode": "studio",
+   "geometries": 79,
+   "textures": 30,
+   "programs": 67,
+   "objects": 160,
+   "dom": 1769,
+   "labels": 66,
+   "geoVisible": [
+    "human0",
+    "studioOverlay"
+   ],
+   "geoLayersOn": [
+    "political"
+   ],
+   "selection": null,
+   "docks": []
+  },
+  {
+   "label": "c2-space",
+   "heapMB": 24,
+   "listeners": {
+    "window": 20,
+    "document": 2,
+    "document.body": 0
+   },
+   "mode": "space",
+   "geometries": 70,
+   "textures": 30,
+   "programs": 67,
+   "objects": 145,
+   "dom": 808,
+   "labels": 2,
+   "geoVisible": [],
+   "geoLayersOn": [],
+   "selection": null,
+   "docks": []
+  }
+ ],
+ "errors": [],
+ "races": {
+  "raceSpace": [],
+  "raceGeo": [
+   "cables",
+   "hydro",
+   "koppen",
+   "political"
+  ],
+  "raceRound": [
+   "cables",
+   "hydro",
+   "koppen",
+   "political"
+  ],
+  "ok": true
+ }
+}

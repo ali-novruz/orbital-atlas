@@ -57,7 +57,7 @@ async function startIsolatedServer() {
   return { stop: () => proc.kill(), log: () => log };
 }
 
-const ready = (page) => page.waitForFunction(() => window.__atlas?.studio, null, { timeout: 60000 });
+const ready = (page) => page.waitForFunction(() => window.__atlas && (document.body.dataset.mode !== 'studio' || window.__atlas.studio), null, { timeout: 60000 });
 
 async function fps(page, ms = 1200) {
   return page.evaluate(
@@ -152,6 +152,8 @@ try {
 
     // Click Studio (Dərs / Quiz) mode button
     await page.click('[data-mode-btn="studio"]');
+    // Lessons & Quiz is its own chunk, fetched on first open.
+    await page.waitForFunction(() => window.__atlas.studio?.open, null, { timeout: 20000 });
     await wait(350);
     const studioHub = await page.evaluate(() => ({
       mode: document.body.dataset.mode,

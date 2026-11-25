@@ -17,6 +17,7 @@ import { endCompressed } from './compress';
 import { handlePlace } from './place';
 import { handleClimate } from './climate';
 import { handleHuman } from './human';
+import { handleImage } from './media';
 import { fetchVisibleDayClouds } from './clouds';
 import { fetchDeepCraft, fetchFlybys } from './deepspace';
 
@@ -441,6 +442,24 @@ async function get(name: string): Promise<{ entry: Entry; stale: boolean; error?
   }
 }
 
+/** Picture URLs in the news / launches / crew payloads we currently hold: the only ones /api/img will fetch. */
+const imageSets = new WeakMap<Entry, Set<string>>();
+async function feedImages(): Promise<(u: string) => boolean> {
+  const sets: Set<string>[] = [];
+  for (const n of ['news', 'launches', 'crew']) {
+    const e = memory.get(n) ?? (await readDisk(n, FEEDS[n].version));
+    if (!e) continue;
+    let set = imageSets.get(e);
+    if (!set) {
+      set = new Set<string>();
+      for (const row of JSON.parse(e.body.toString('utf8')) as { image?: string | null }[]) if (row.image) set.add(row.image);
+      imageSets.set(e, set);
+    }
+    sets.push(set);
+  }
+  return (u) => sets.some((s) => s.has(u));
+}
+
 export function feedNames() {
   return Object.keys(FEEDS);
 }
@@ -458,6 +477,10 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
   if (await handleClimate(name, url, res, req)) return true;
   if (await handleHuman(name, url, res, req)) return true;
 
+  if (name === 'img') {
+    await handleImage(url, res, await feedImages());
+    return true;
+  }
   if (name === 'status') {
     const status = Object.fromEntries(
       Object.keys(FEEDS).map((k) => [k, { fetchedAt: memory.get(k)?.fetchedAt ?? null, error: lastError.get(k) ?? null }]),

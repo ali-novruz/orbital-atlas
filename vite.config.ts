@@ -11,13 +11,12 @@ export default defineConfig({
     rolldownOptions: {
       output: {
         // Long-lived vendor chunks (cacheable across app deploys, fetched in parallel with the app code).
-        // Feature code (Broadcast, Snapshot, procedural craft, GLTF/Draco/KTX2 loaders) is split by dynamic import().
+        // Feature code (Broadcast, Snapshot, Lessons & Quiz, procedural craft, GLTF/Draco/KTX2 loaders) is split by dynamic import().
         codeSplitting: {
           groups: [
             { name: 'three', test: /node_modules[\\/]three[\\/]build[\\/]/, priority: 30 },
             { name: 'three-fx', test: /node_modules[\\/]three[\\/]examples[\\/]jsm[\\/](postprocessing|shaders|lines)[\\/]/, priority: 20 },
             { name: 'astro', test: /node_modules[\\/](astronomy-engine|satellite\.js)[\\/]/, priority: 20 },
-            { name: 'studio', test: /src[\\/]studio[\\/]/, priority: 15 },
           ],
         },
       },

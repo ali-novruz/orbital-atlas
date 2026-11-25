@@ -54,3 +54,21 @@ export function toScreen(world: Vector3, ctx: FrameCtx, out = { x: 0, y: 0 }) {
   out.y = (-_v.y * 0.5 + 0.5) * ctx.height;
   return out;
 }
+
+/** Which geography layers are on: stashed while the app sits in Space mode, put back when Geography opens again. */
+export interface GeoLayerState {
+  graticule: boolean;
+  timezones: boolean;
+  seasons: boolean;
+  measure: boolean;
+  hydro: boolean;
+  landforms: boolean;
+  currents: boolean;
+  koppen: boolean;
+  biomes: boolean;
+  winds: boolean;
+  political: boolean;
+  cities: boolean;
+  trade: boolean;
+  cables: boolean;
+}

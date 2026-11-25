@@ -2079,3 +2079,30 @@ body.studio-projector .st-lc-desc { font-size: 14.5px; }
   .quiz-feedback { left: 10px; right: 10px; bottom: 10px; transform: none; width: auto; padding: 12px 14px; }
   .qs-metrics { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* ---- Phones: one sheet at a time, nothing under the three-row top bar (brand · tools · mode switch, ~132 px) ---- */
+@media (max-width: 820px) {
+  .toasts { top: 142px; }
+  .show-rail .search { top: 140px; }
+  .show-rail .rail { top: 188px; max-height: calc(100vh - 198px); }
+  /* The layer sheet is opaque to what it covers: no translucent panel / dock / timeline text behind it. */
+  .show-rail .panel,
+  .show-rail .timeline,
+  .show-rail .geodock,
+  .show-rail .climatedock { visibility: hidden; }
+  body[data-mode='geo'] .rail,
+  body[data-mode='geo'].show-rail .rail { max-height: calc(100vh - 198px); }
+  body[data-mode='geo'] .panel { top: auto; bottom: 10px; max-height: 42vh; }
+  body[data-mode='geo'] .geodock,
+  body[data-mode='geo'] .climatedock { bottom: 10px; max-height: 40vh; }
+  /* A tool dock open at the bottom: the briefing panel moves up under the top bar and keeps the space in between. */
+  body[data-mode='geo']:has(.geodock:not([hidden])) .panel,
+  body[data-mode='geo']:has(.climatedock:not([hidden])) .panel { top: 142px; bottom: auto; max-height: calc(60vh - 162px); }
+  .studio-hub { top: 142px; }
+  .quiz-prompt { top: 142px; }
+  /* Lesson stop with an elevation profile / climate dock: dock under the top bar, lesson card at the bottom. */
+  body.studio-stage-active .geodock,
+  body.studio-stage-active .climatedock { top: 142px; left: 10px; right: 10px; bottom: auto; width: auto; max-height: calc(44vh - 152px); }
+  body.studio-stage-active:has(.geodock:not([hidden])) .studio-stage,
+  body.studio-stage-active:has(.climatedock:not([hidden])) .studio-stage { max-height: 54vh; }
+}

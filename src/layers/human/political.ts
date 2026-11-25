@@ -325,6 +325,11 @@ export class PoliticalLayer {
     this.paletteTex.needsUpdate = true;
     const lines = doc.countries.flatMap((c) => c.rings.map((pts) => ({ pts, id: c.i, closed: true })));
     const { geometry } = buildRibbons(lines, 1.0);
+    if (this.lines) {
+      // A retry after a failed raster load: drop the previous border mesh instead of stacking a second one.
+      this.group.remove(this.lines);
+      this.lines.geometry.dispose();
+    }
     this.lines = new Mesh(geometry, this.lineMat);
     this.lines.frustumCulled = false;
     this.lines.renderOrder = 8;
@@ -342,6 +347,7 @@ export class PoliticalLayer {
     tex.wrapT = ClampToEdgeWrapping;
     tex.generateMipmaps = false;
     tex.needsUpdate = true;
+    (this.fillMat.uniforms.uIndexMap.value as DataTexture).dispose(); // placeholder (or an earlier raster)
     this.fillMat.uniforms.uIndexMap.value = tex;
     (this.fillMat.uniforms.uTexel.value as Vector2).set(1 / w, 1 / h);
     this.status = 'ready';

@@ -35,6 +35,7 @@ import {
   WebGLRenderer,
 } from 'three';
 import { SCATTER_GLSL, TERRAIN_STENCIL } from './atmosphere';
+import { CUT_GLSL, cutUniforms } from './interior';
 import { LIFT_MAX_M, RELIEF_GLSL, relief, type HeightPatches } from './relief';
 
 /** Cloud deck radius (the IR cloud map has no heights; ~41 km keeps it clear of everything at 1×). */
@@ -183,6 +184,7 @@ const SURFACE_FRAG = /* glsl */ `
   #define ATM_LIGHT_STEPS 5
   ${RELIEF_GLSL}
   ${SCATTER_GLSL}
+  ${CUT_GLSL}
   uniform sampler2D dayMap;
   uniform sampler2D lightsMap;
   uniform sampler2D oceanMap;
@@ -286,6 +288,7 @@ const SURFACE_FRAG = /* glsl */ `
 
   void main() {
     vec3 n = normalize(vBody);
+    if (inCut(n)) discard; // interior cutaway wedge
     vec2 vUv = eqUv(n);
     gx = dFdx(vUv);
     gy = dFdy(vUv);
@@ -429,9 +432,11 @@ const CLOUD_VERT = /* glsl */ `
   varying vec2 vUv;
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
+  varying vec3 vBodyN;
   void main() {
     vUv = uv;
     vec3 n = normalize(position);
+    vBodyN = n;
     // Ride over the (dilated) mountains so the deck never cuts into exaggerated relief.
     vec4 wp = modelMatrix * vec4(n * (cloudBase + terrainLift(n)), 1.0);
     vWorldPos = wp.xyz;
@@ -449,10 +454,13 @@ const CLOUD_FRAG = /* glsl */ `
   uniform float hasDayClouds;
   uniform vec3 sunDir;
   uniform float opacity;
+  ${CUT_GLSL}
   varying vec2 vUv;
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
+  varying vec3 vBodyN;
   void main() {
+    if (inCut(normalize(vBodyN))) discard;
     vec3 N = normalize(vWorldNormal);
     vec3 L = normalize(sunDir);
     vec3 V = normalize(cameraPosition - vWorldPos);
@@ -569,6 +577,7 @@ export class Earth {
         uThetaMax: new Uniform(1.5),
         uK: new Uniform(1),
         uExpK1: new Uniform(Math.E - 1),
+        ...cutUniforms,
       },
     });
     this.surface = new Mesh(buildGrid(), this.material);
@@ -592,6 +601,7 @@ export class Earth {
         hasDayClouds: new Uniform(0),
         sunDir: new Uniform(new Vector3(1, 0, 0)),
         opacity: new Uniform(0.95),
+        ...cutUniforms,
       },
     });
     // ~78 km vertex spacing: below the lift map's ~120 km dilation, so the flat triangles between vertices stay

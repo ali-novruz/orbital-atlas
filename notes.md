@@ -47,3 +47,11 @@ Tarayıcıda çalışan, canlı gerçek veriyle beslenen 3D Dünya / uzay / kür
 - Uydular: worker tüm uyduları sürekli yayar → pozisyon+hız Float32Array; vertex shader p + v·dt + ½a·dt² ile ara kareleri doldurur.
 - Atmosfer: tek saçılmalı (Rayleigh+Mie) raymarch kabuk shader'ı.
 - Postfx: bloom + ACES/AgX + vinyet/grain.
+
+## Fiziki coğrafiya atlası (2026-11-25)
+- Geometri: Natural Earth 1:10m (rivers_lake_centerlines, lakes, geography_marine/regions polys, elevation_points, land) — public domain.
+- Sayılar: Wikidata (her öğede QID) + kanonik referans (Wikipedia / USGS / ICPDR / NOAA ETOPO1 / Five Deeps). Betik her QID'i çekip >%5 sapmaları listeler; bilinmeyen → null.
+- Akıntı yolları: NOAA Ocean Service + Tomczak & Godfrey şemalarına göre ara noktalar; ≤50 km yoğunlaştırılıp ne_10m_land'e karşı denizde olduğu doğrulanır (aksi halde build hatası).
+- İç yapı: PREM (Dziewonski & Anderson 1981) yoğunluk / basınç / Vp / Vs; sınırlar 35/410/660 km kuralı; sıcaklıklar model tahmini (≈).
+- Üret: `python -P -E scripts/build_physio.py` (shapely, numpy; ham dosyalar %TEMP% altında). Doğrula: `node scripts/verify_physio.mjs <url> shots/physio <senaryo…>` (dev sunucuyu `ATLAS_CACHE_DIR` ile .cache kopyasında çalıştır).
+

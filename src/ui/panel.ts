@@ -15,6 +15,7 @@ import { h, ICONS, svgIcon } from './dom';
 import { ago, countdown, escapeHtml, flareClass, latLon, nf0, nf1, utcShortDate, utcStamp } from './format';
 import { eventCategoryLabel, feedInfo, launchStatusLabel, onLangChange, satGroupLabel, tr } from './i18n';
 import { trd } from './i18n-deep';
+import { trp } from './i18n-physio';
 
 export interface PanelHooks {
   flyToLatLon(lat: number, lon: number, dist?: number): void;
@@ -43,10 +44,14 @@ export interface PanelHooks {
   placeDossier(live: (fn: () => void) => void): HTMLElement;
   /** Small "watch the sky" block at the top of the Now tab. */
   skySection(live: (fn: () => void) => void): HTMLElement;
+  /** Physical-geography "Atlas" tab (search + filters). */
+  atlasTab(rerender: () => void): HTMLElement;
+  /** River / lake / landform / current dossier, or the Earth's-interior panel. */
+  physioDossier(p: Pick): HTMLElement;
 }
 
-type Tab = 'now' | 'sun' | 'launches' | 'news';
-const TAB_IDS: Tab[] = ['now', 'sun', 'launches', 'news'];
+export type Tab = 'now' | 'sun' | 'launches' | 'news' | 'atlas';
+const TAB_IDS: Tab[] = ['now', 'sun', 'launches', 'news', 'atlas'];
 const SDO_IDS = ['0193', '0171', '0304', '0131', 'HMIIC', 'HMIB'] as const;
 
 export class Panel {
@@ -82,7 +87,7 @@ export class Panel {
     this.tabsEl.setAttribute('aria-label', s.briefingAria);
     for (const b of this.tabsEl.querySelectorAll<HTMLButtonElement>('button')) {
       const id = b.dataset.tab as Tab;
-      b.textContent = s.tabs[id];
+      b.textContent = id === 'atlas' ? trp().tabAtlas : s.tabs[id];
     }
   }
 
@@ -110,6 +115,10 @@ export class Panel {
     return this.selection;
   }
 
+  get currentTab() {
+    return this.tab;
+  }
+
   private refreshIfRelevant(name: string) {
     if (this.selection) return;
     const deps: Record<Tab, string[]> = {
@@ -117,6 +126,7 @@ export class Panel {
       sun: ['xrays', 'kp', 'wind', 'mag', 'flares', 'scales'],
       launches: ['launches'],
       news: ['news'],
+      atlas: [],
     };
     if (deps[this.tab].includes(name)) this.render();
   }
@@ -135,7 +145,13 @@ export class Panel {
       this.body.append(this.dossier(this.selection));
       this.body.scrollTop = 0;
     } else {
-      const v = { now: () => this.now(), sun: () => this.sun(), launches: () => this.launches(), news: () => this.news() }[this.tab]();
+      const v = {
+        now: () => this.now(),
+        sun: () => this.sun(),
+        launches: () => this.launches(),
+        news: () => this.news(),
+        atlas: () => this.hooks.atlasTab(() => this.refresh()),
+      }[this.tab]();
       this.body.append(v);
       this.body.scrollTop = keepScroll;
     }
@@ -400,6 +416,7 @@ export class Panel {
     else if (p.kind === 'jwst') root.append(this.jwstDossier(p));
     else if (p.kind === 'asteroid' || p.kind === 'lpoint' || p.kind === 'probe') root.append(this.hooks.deepDossier(p, (fn) => this.live.push(fn)));
     else if (p.kind === 'place') root.append(this.hooks.placeDossier((fn) => this.live.push(fn)));
+    else if (p.kind === 'physio' || p.kind === 'interior') root.append(this.hooks.physioDossier(p));
     return root;
   }
 

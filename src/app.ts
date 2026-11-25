@@ -1,7 +1,7 @@
 /**
  * ORBITAL ATLAS application: wires renderer, sky, Earth, live layers, camera, UI and sound.
  */
-import { LineBasicMaterial, MathUtils, Matrix4, Quaternion, ShaderMaterial, Texture, TextureLoader, Timer, Vector3 } from 'three';
+import { LineBasicMaterial, MathUtils, Matrix4, Quaternion, Ray, ShaderMaterial, Texture, TextureLoader, Timer, Vector3 } from 'three';
 import { AU_KM, DEG, EARTH_RADIUS_KM, localToLatLon, nadirLatLonOf, moonState, precessionMatrix, siderealAngle, subSolarPoint, sunVector } from './astro/astro';
 import { sound } from './audio/sound';
 import { clock } from './core/clock';
@@ -22,6 +22,9 @@ import { GraticuleLayer, type GeoLabelItem } from './layers/geo/graticule';
 import { TimeZoneLayer } from './layers/geo/timezones';
 import { SeasonsLayer } from './layers/geo/seasons';
 import { MeasureLayer } from './layers/geo/measure';
+import { PhysioAtlas } from './layers/physio/atlas';
+import type { PhysioItem } from './layers/physio/data';
+import { INTERIOR, type LayerId } from './globe/interior';
 import { SAT_GROUPS, SatelliteLayer, type SatState } from './layers/satellites';
 import type { FrameCtx, Layer, Pick } from './layers/types';
 import { toScreen } from './layers/types';
@@ -33,6 +36,8 @@ import { ago, dur, latLon, nf0, utcClock, utcDate } from './ui/format';
 import { eventCategoryLabel, feedInfo, getLang, onLangChange, satGroupLabel, setLang, tr, type Lang } from './ui/i18n';
 import { trg } from './ui/i18n-geo';
 import { GeoDock, type GeoToolTab } from './ui/geo-panel';
+import { trp } from './ui/i18n-physio';
+import { atlasTab, headline, interiorDossier, kindLabel, physioDossier, searchPhysio, type PhysioUiHooks } from './ui/physio-panel';
 import { trb } from './ui/i18n-broadcast';
 import type { BroadcastDirector } from './ui/broadcast';
 import type { SnapshotController, SnapshotTelemetry } from './ui/snapshot';
@@ -84,6 +89,7 @@ export class App {
   timezones = new TimeZoneLayer();
   seasons = new SeasonsLayer();
   measure = new MeasureLayer();
+  physio!: PhysioAtlas;
   events = new EventLayer();
   aurora = new AuroraLayer();
   launches = new LaunchLayer();
@@ -208,6 +214,15 @@ export class App {
     this.moon = new Moon(moonTex);
     this.spacecraft = new SpacecraftManager(this.R.renderer);
     this.cis = new CislunarLayer(this.R.renderer.getPixelRatio());
+    this.physio = new PhysioAtlas(this.R.renderer.getPixelRatio());
+    this.physio.setHeightMap(height);
+    this.physio.onData = () => {
+      this.refreshRail();
+      if (!this.panel.current && this.panel.currentTab === 'atlas') this.panel.refresh();
+      if (this.physio.status === 'error') this.toast(trp().loadError, this.physio.error ?? '');
+    };
+    this.physio.interior.onClosed = () => this.onInteriorClosed();
+    this.earth.group.add(...this.physio.groups);
     this.earth.group.add(
       this.quakes.group,
       this.tectonics.group,
@@ -222,7 +237,7 @@ export class App {
     );
     this.sats.earthGroup = this.earth.group;
     this.R.scene.add(this.sky.group, this.sun.mesh, this.earth.group, this.atmosphere.mesh, this.moon.group, this.sats.group, this.spacecraft.group, this.cis.group);
-    this.layers = [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, this.events, this.aurora, this.launches, this.aircraft, this.sats];
+    this.layers = [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, ...this.physio.layers, this.events, this.aurora, this.launches, this.aircraft, this.sats];
     relief.onElevationChange = () => {
       if (this.measure.points.length) this.measure.rebuild();
     };
@@ -252,6 +267,15 @@ export class App {
     if (params.has('plates') || params.has('tectonics')) {
       this.tectonics.setVisible(true);
       this.refreshRail();
+    }
+    const physioParam = params.get('physio');
+    if (physioParam !== null) {
+      const tk = (physioParam || 'hydro,landforms,currents').split(',').map((x) => x.trim().toLowerCase());
+      void this.setPhysioLayers({
+        hydro: tk.includes('hydro') || tk.includes('rivers'),
+        landforms: tk.includes('landforms') || tk.includes('land'),
+        currents: tk.includes('currents'),
+      });
     }
     const geoParam = params.get('geo');
     if (geoParam) {
@@ -292,6 +316,8 @@ export class App {
         // Warm the code-split feature chunks while idle so Broadcast / Snapshot open instantly.
         requestIdleCallback(() => void Promise.all([import('./ui/broadcast'), import('./ui/snapshot')]));
       });
+    // Deep link: ?physio=…,interior opens the Earth's-interior cutaway.
+    if (params.get('physio')?.toLowerCase().includes('interior')) this.toggleInterior(true);
     // Deep link: ?jwst opens the James Webb Space Telescope at Sun-Earth L2.
     if (params.has('jwst')) {
       jwstPosition(clock.now(), sunVector(clock.date(), this.sunDir).dir, this.spacecraft.jwstPos);
@@ -372,6 +398,7 @@ export class App {
         hm.applyGround();
         this.earth.setHeight(hm.tex, R);
         this.tectonics.setHeightMap(hm.tex);
+        this.physio.setHeightMap(hm.tex);
         R.initTexture(hm.tex);
         performance.mark('atlas:height-hi');
       } catch (e) {
@@ -764,6 +791,17 @@ export class App {
           live,
         ),
       skySection: (live) => this.skySection(live),
+      atlasTab: (rerender) => {
+        if (this.physio.status === 'idle') void this.physio.ensure().catch(() => {});
+        return atlasTab(this.physioUi, rerender);
+      },
+      physioDossier: (p) =>
+        p.kind === 'interior'
+          ? interiorDossier((p.data as LayerId | null) ?? null, {
+              selectLayer: (id) => this.select(this.physio.interiorPick(id), false),
+              close: () => this.toggleInterior(false),
+            })
+          : physioDossier(p.data as PhysioItem, this.physioUi),
     });
 
     this.timeline.onPickQuake = (q) => this.selectQuake(q);
@@ -812,7 +850,7 @@ export class App {
       const p = this.watch.upcoming()[0];
       if (p) this.watchPass(p);
     };
-    document.body.append(this.labelsEl, this.tooltip);
+    document.body.append(this.labelsEl, this.physio.labelsEl, this.tooltip);
     applyLocale();
     onLangChange(applyLocale);
     setInterval(() => {
@@ -1039,9 +1077,178 @@ export class App {
       }),
     );
     rows.push(geoGroup);
+    rows.push(this.physioRailGroup(layerRow));
     rows.push(this.reliefRow());
     this.rail.replaceChildren(...rows);
     this.R.renderer.domElement.classList.toggle('measuring', this.measure.visible);
+  }
+
+  // ------------------------------------------------------ physical geography ----
+  private physioUi: PhysioUiHooks = {
+    data: () => this.physio.data,
+    status: () => this.physio.status,
+    select: (it) => this.selectPhysio(it),
+    flyTo: (lat, lon, dist) => this.rig.flyTo({ kind: 'globe', lat, lon, dist }, 2.4),
+    catOn: (c) => this.physio.landforms.catVisible[c],
+    setCat: (c, on) => {
+      this.physio.landforms.setCatVisible(c, on);
+      if (on && !this.physio.landforms.visible) void this.setPhysioLayers({ landforms: true });
+      this.refreshRail();
+    },
+    riversOn: () => this.physio.hydro.showRivers,
+    lakesOn: () => this.physio.hydro.showLakes,
+    setHydro: (r, l) => {
+      this.physio.hydro.setParts(r, l);
+      if ((r || l) && !this.physio.hydro.visible) void this.setPhysioLayers({ hydro: true });
+      this.refreshRail();
+    },
+    warmOn: () => this.physio.currents.showWarm,
+    coldOn: () => this.physio.currents.showCold,
+    setCurrents: (w, c) => {
+      this.physio.currents.setKinds(w, c);
+      if ((w || c) && !this.physio.currents.visible) void this.setPhysioLayers({ currents: true });
+      this.refreshRail();
+    },
+    layersOn: () => ({ hydro: this.physio.hydro.visible, landforms: this.physio.landforms.visible, currents: this.physio.currents.visible }),
+    showAll: () => void this.setPhysioLayers({ hydro: true, landforms: true, currents: true }),
+    elevationAt: (lat, lon) => (relief.hasElevation ? relief.elevationAt(lat, lon) : null),
+  };
+
+  /** Turn physical-geography layers on/off (loads the atlas on first use). */
+  private async setPhysioLayers(on: { hydro?: boolean; landforms?: boolean; currents?: boolean }) {
+    const want = Object.values(on).some(Boolean);
+    if (want) {
+      try {
+        await this.physio.ensure();
+      } catch {
+        this.refreshRail();
+        return;
+      }
+    }
+    if (on.hydro !== undefined) this.physio.hydro.setVisible(on.hydro);
+    if (on.landforms !== undefined) this.physio.landforms.setVisible(on.landforms);
+    if (on.currents !== undefined) this.physio.currents.setVisible(on.currents);
+    if (this.skyMode || this.physio.interior.active) for (const g of [this.physio.hydro.group, this.physio.currents.group, this.physio.landforms.group]) g.visible = false;
+    if (want && !this.panel.current && this.panel.currentTab !== 'atlas') this.panel.setTab('atlas');
+    else if (!this.panel.current && this.panel.currentTab === 'atlas') this.panel.refresh();
+    this.refreshRail();
+  }
+
+  private selectPhysio(it: PhysioItem) {
+    if (it.kind === 'river' || it.kind === 'lake') {
+      const hy = this.physio.hydro;
+      hy.setParts(it.kind === 'river' ? true : hy.showRivers, it.kind === 'lake' ? true : hy.showLakes);
+      if (!hy.visible) void this.setPhysioLayers({ hydro: true });
+    } else if (it.kind === 'current') {
+      const c = this.physio.currents;
+      c.setKinds(it.item.warm ? true : c.showWarm, it.item.warm ? c.showCold : true);
+      if (!c.visible) void this.setPhysioLayers({ currents: true });
+    } else {
+      this.physio.landforms.setCatVisible(it.item.cat, true);
+      if (!this.physio.landforms.visible) void this.setPhysioLayers({ landforms: true });
+    }
+    if (this.physio.interior.active) this.toggleInterior(false);
+    this.select(this.physio.pickOf(it));
+  }
+
+  private physioRailGroup(layerRow: (o: { label: string; color: string; on: boolean; meta: string; err?: string | null; toggle: () => void }) => HTMLElement) {
+    const sp = trp();
+    const d = this.physio.data;
+    const err = this.physio.status === 'error' ? this.physio.error : null;
+    const meta = (fn: () => string) => (d ? fn() : this.physio.status === 'loading' ? sp.metaLoading : '');
+    const iv = this.physio.interior;
+    const cutOn = iv.active && !iv.closing;
+    return h(
+      'div.rail-group',
+      { 'data-group': 'physio' },
+      h('h2', {}, sp.sectionTitle),
+      layerRow({
+        label: sp.layerHydro,
+        color: '#5ec8ff',
+        on: this.physio.hydro.visible,
+        meta: meta(() => sp.metaHydro(d!.rivers.length, d!.lakes.length)),
+        err,
+        toggle: () => void this.setPhysioLayers({ hydro: !this.physio.hydro.visible }),
+      }),
+      layerRow({
+        label: sp.layerLandforms,
+        color: '#e0b48f',
+        on: this.physio.landforms.visible,
+        meta: meta(() => sp.metaLandforms(d!.features.filter((f) => this.physio.landforms.catVisible[f.cat]).length)),
+        err,
+        toggle: () => void this.setPhysioLayers({ landforms: !this.physio.landforms.visible }),
+      }),
+      layerRow({
+        label: sp.layerCurrents,
+        color: '#ff8a4c',
+        on: this.physio.currents.visible,
+        meta: meta(() => sp.metaCurrents(d!.currents.filter((c) => c.warm).length, d!.currents.filter((c) => !c.warm).length)),
+        err,
+        toggle: () => void this.setPhysioLayers({ currents: !this.physio.currents.visible }),
+      }),
+      layerRow({
+        label: sp.layerInterior,
+        color: '#ff9a2e',
+        on: cutOn,
+        meta: cutOn ? sp.metaInteriorOn : sp.metaInterior,
+        toggle: () => this.toggleInterior(!cutOn),
+      }),
+    );
+  }
+
+  /** World-space pick ray through a screen point. */
+  private rayAt(x: number, y: number) {
+    const cam = this.R.camera;
+    const d = new Vector3((x / innerWidth) * 2 - 1, -(y / innerHeight) * 2 + 1, 0.5).unproject(cam).sub(cam.position).normalize();
+    return new Ray(cam.position.clone(), d);
+  }
+
+  /** Open / close the cinematic Earth's-interior cutaway. */
+  toggleInterior(on: boolean) {
+    const iv = this.physio.interior;
+    if (on) {
+      if (this.skyMode) this.exitSky();
+      this.stopTour();
+      const nadir = this.latLonOfWorld(this.R.camera.position.clone().normalize());
+      // Wedge centred a little west of the camera so the 3/4 view shows both meridional faces and the equatorial one.
+      iv.start(nadir.lon - 14);
+      this.hideForCut(true);
+      this.rig.flyTo({ kind: 'globe', lat: 30, lon: nadir.lon, dist: 4.1 }, 2.6);
+      this.select(this.physio.interiorPick(null), false);
+      const sp = trp();
+      this.toast(sp.interiorToast, sp.interiorToastSub);
+    } else if (iv.active) {
+      iv.close();
+      if (this.selection?.kind === 'interior') this.select(null, false);
+    }
+    this.refreshRail();
+  }
+
+  private onInteriorClosed() {
+    this.hideForCut(false);
+    this.refreshRail();
+  }
+
+  /** While the cutaway is open, surface overlays and satellites would float over the hole: hide them. */
+  private hideForCut(on: boolean) {
+    const overlays: { group: { visible: boolean }; visible: boolean; setVisible(v: boolean): void }[] = [
+      this.quakes,
+      this.tectonics,
+      this.graticule,
+      this.timezones,
+      this.seasons,
+      this.measure,
+      this.physio.hydro,
+      this.physio.currents,
+      this.physio.landforms,
+      this.events,
+      this.aurora,
+      this.launches,
+      this.aircraft,
+      this.sats,
+    ];
+    if (on) for (const l of overlays) l.group.visible = false;
+    else if (!this.skyMode) for (const l of overlays) l.setVisible(l.visible);
   }
 
   private toggleGeoTool(tab: GeoToolTab, on: boolean) {
@@ -1179,6 +1386,10 @@ export class App {
       if (out.length > 14) break;
       if (hit(e.title)) out.push({ label: e.title, kind: eventCategoryLabel(e.category), go: () => this.selectEvent(e) });
     }
+    if (this.physio.status === 'idle' && s.length >= 2) void this.physio.ensure().catch(() => {});
+    for (const it of searchPhysio(this.physio.data, s, 6)) {
+      out.push({ label: it.item.name[getLang()], kind: kindLabel(it), go: () => this.selectPhysio(it) });
+    }
     for (const p of this.launches.pads) {
       if (out.length > 16) break;
       const l = p.launches[0];
@@ -1231,6 +1442,7 @@ export class App {
     this.launches.select(p?.kind === 'launch' ? p.id : null);
     this.aircraft.select(p?.kind === 'aircraft' ? p.id : null);
     this.sats.select(p?.kind === 'satellite' ? (p.data as SatState).index : -1);
+    this.physio.select(p);
     if (this.following && (!p || p.id !== this.following.id)) this.following = null;
     this.panel.show(p);
     this.tooltip.classList.remove('on');
@@ -1254,6 +1466,11 @@ export class App {
       else this.rig.flyTo({ kind: 'globe', ...this.latLonOfWorld(w), dist: Math.max(1.6, 1 + alt * 6) });
     } else if (p.kind === 'moon') {
       this.rig.flyTo({ kind: 'target', get: () => this.moonPos, az: 0.4, el: -1.2, dist: 1.25, minDist: 0.4, maxDist: 20 }, 4.5);
+    } else if (p.kind === 'interior') {
+      return;
+    } else if (p.kind === 'physio') {
+      const v = this.physio.viewOf(p.data as PhysioItem);
+      this.rig.flyTo({ kind: 'globe', lat: v.lat, lon: v.lon, dist: v.dist }, 2.6);
     } else if (p.kind === 'asteroid' || p.kind === 'lpoint' || p.kind === 'probe') {
       this.rig.flyTo(this.deepView(p), 4.2);
     } else if (p.kind === 'jwst') {
@@ -1902,6 +2119,14 @@ export class App {
         if (hit?.kind === 'satellite') this.select(hit, false);
         return;
       }
+      // Interior cutaway: the cut faces take the click first.
+      if (this.physio.interior.active) {
+        const ih = this.physio.interior.pick(this.rayAt(x, y), this.ctx.earthMatrix);
+        if (ih) {
+          this.select(this.physio.interiorPick(ih.layer), false);
+          return;
+        }
+      }
       // Interactive Geography tools capture globe surface clicks directly so 15k satellites don't steal clicks
       if (!this.geoDock.el.hidden && !this.geoDock.collapsed) {
         const tab = this.geoDock.activeTab;
@@ -1947,6 +2172,13 @@ export class App {
         else this.select(hit);
         return;
       }
+      // Open water of a great lake
+      const wll = this.physio.hydro.visible ? this.surfaceAt(x, y) : null;
+      const lake = wll ? this.physio.hydro.lakeAt(wll.lat, wll.lon) : null;
+      if (lake) {
+        this.select(this.physio.hydro.lakePick(lake), false);
+        return;
+      }
       if (this.selection) this.select(null, false);
     };
     this.rig.onHover = (x, y) => {
@@ -1954,7 +2186,13 @@ export class App {
       const now = performance.now();
       if (now - this.lastHover < 40) return;
       this.lastHover = now;
-      const hit = this.pickAt(x, y, 10);
+      let hit = this.pickAt(x, y, 10);
+      if (this.physio.interior.active) {
+        const ih = this.physio.interior.pick(this.rayAt(x, y), this.ctx.earthMatrix);
+        this.physio.interior.hover(ih?.layer ?? null);
+        if (ih) hit = this.physio.interiorPick(ih.layer);
+      }
+      this.physio.hover(hit);
       this.sats.hover(hit?.kind === 'satellite' ? (hit.data as SatState).index : -1);
       this.cis.hoverId = hit?.kind === 'asteroid' ? hit.id : null;
       canvas.classList.toggle('pointing', !!hit);
@@ -1996,6 +2234,10 @@ export class App {
         this.stopTour();
         if (this.skyMode) {
           this.exitSky();
+          return;
+        }
+        if (this.physio.interior.active && !this.physio.interior.closing) {
+          this.toggleInterior(false);
           return;
         }
         if (this.following) this.toggleFollow(this.following);
@@ -2097,6 +2339,15 @@ export class App {
       return [h('div.tt', {}, row[1] || row[0]), h('div.dim.num', {}, `${row[2]} · ${nf0.format(row[5])} m · ${s.unitKmh(nf0.format(row[6] * 3.6))}`)];
     }
     if (p.kind === 'place') return [h('div.tt', {}, this.watch.label()), h('div.dim', {}, trs().observerPinTitle)];
+    if (p.kind === 'physio') {
+      const it = p.data as PhysioItem;
+      const hl = headline(it);
+      return [h('div.tt', {}, it.item.name[getLang()]), h('div.dim.num', {}, hl ? `${kindLabel(it)} · ${hl}` : kindLabel(it))];
+    }
+    if (p.kind === 'interior') {
+      const l = INTERIOR.find((x) => x.id === p.data)!;
+      return [h('div.tt', {}, l.name[getLang()]), h('div.dim.num', {}, `${l.top}–${l.bottom} km · ${l.state[getLang()]}`)];
+    }
     if (p.kind === 'moon') {
       const m = moonState(clock.date());
       return [h('div.tt', {}, s.theMoon), h('div.dim.num', {}, s.moonAway(nf0.format(m.distanceKm)))];
@@ -2148,7 +2399,7 @@ export class App {
     if (this.skyMode) return this.updateSkyLabels(used, place);
     // Crewed stations (hide label when riding right alongside the 3D station)
     const camPos = this.R.camera.position;
-    if (this.sats.visible && this.sats.ready && this.sats.groupVisible[0]) {
+    if (this.sats.visible && this.sats.ready && this.sats.groupVisible[0] && !this.physio.interior.active) {
       // The two crewed stations' indices, found once per catalogue (was a 15.8k-entry scan every frame).
       if (this.stationIdxFor !== this.sats.metas) {
         this.stationIdxFor = this.sats.metas;
@@ -2174,7 +2425,9 @@ export class App {
       sel.kind !== 'place' &&
       !(sel.kind === 'moon' && this.rig.view.kind === 'target') &&
       !(sel.kind === 'jwst' && this.rig.view.kind === 'target') &&
-      !isDeep(sel)
+      !isDeep(sel) &&
+      sel.kind !== 'physio' &&
+      sel.kind !== 'interior'
     ) {
       const title =
         sel.kind === 'quake'
@@ -2221,6 +2474,14 @@ export class App {
       ...this.seasons.getLabels(camPos, this.ctx.earthMatrix),
       ...this.measure.getLabels(camPos, this.ctx.earthMatrix),
     ];
+    // Physical geography: landform / sea labels, and the selected river / lake / current
+    if (!this.physio.interior.active) {
+      geoItems.push(...this.physio.landforms.getLabels(this.ctx));
+      if (sel?.kind === 'physio' && !sel.id.startsWith('landform:')) {
+        const it = sel.data as PhysioItem;
+        geoItems.push({ key: `psel-${sel.id}`, cls: '.sel.physio-lbl', world: sel.world(), text: it.item.name[getLang()] });
+      }
+    }
     for (const item of geoItems) {
       place(item.key, item.cls, item.world, () => [item.text]);
       const el = this.labelPool.get(item.key);
@@ -2367,6 +2628,7 @@ export class App {
   enterSky(azDeg?: number, elDeg?: number, duration = 4.5) {
     const w = this.watch;
     if (!w.place) return;
+    if (this.physio.interior.active) this.toggleInterior(false);
     clearTimeout(this.skyOffTimer);
     this.leavingSky = false;
     this.stopTour();
@@ -2404,7 +2666,7 @@ export class App {
     if (on) this.earth.setCloudsVisible(false);
     else {
       this.earth.setCloudsVisible(!this.cloudsUserOff);
-      for (const l of [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, this.events, this.aurora, this.launches, this.aircraft])
+      for (const l of [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, ...this.physio.layers, this.events, this.aurora, this.launches, this.aircraft])
         l.setVisible(l.visible);
     }
     this.tooltip.classList.remove('on');
@@ -2437,7 +2699,7 @@ export class App {
     sc.local.visible = onGround;
     sc.globe.visible = !this.skyMode;
     if (this.skyMode) {
-      for (const g of [this.quakes.group, this.tectonics.group, this.graticule.group, this.timezones.group, this.seasons.group, this.measure.group, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group])
+      for (const g of [this.quakes.group, this.tectonics.group, this.graticule.group, this.timezones.group, this.seasons.group, this.measure.group, this.physio.hydro.group, this.physio.currents.group, this.physio.landforms.group, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group])
         g.visible = false;
       this.planets.update(this.ctx.date);
     }
@@ -2657,6 +2919,7 @@ export class App {
     this.atmosphere.update(this.sunDir);
     this.moon.update(this.moonPos, this.sunDir);
     this.sky.update(ctx.t);
+    this.physio.update(ctx);
     for (const l of this.layers) l.update(ctx);
     this.cis.update(ctx, this.moonPos, this.skyMode);
     this.broadcast?.update(dt);
@@ -2693,6 +2956,7 @@ export class App {
     }
 
     this.updateLabels();
+    this.physio.updateCoreLabels(this.R.camera, ctx.width, ctx.height, !!this.broadcast?.active || this.skyMode);
     this.updateDeepHud();
     this.timeline.draw();
     // Only touch the DOM when the text changes: per-frame writes force style recalc every frame.

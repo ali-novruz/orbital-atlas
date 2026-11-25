@@ -15,6 +15,7 @@ import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { endCompressed } from './compress';
 import { handlePlace } from './place';
+import { handleClimate } from './climate';
 import { fetchVisibleDayClouds } from './clouds';
 import { fetchDeepCraft, fetchFlybys } from './deepspace';
 
@@ -453,6 +454,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
   if (!url.pathname.startsWith('/api/')) return false;
   const name = url.pathname.slice(5);
   if (await handlePlace(name, url, res, req)) return true;
+  if (await handleClimate(name, url, res, req)) return true;
 
   if (name === 'status') {
     const status = Object.fromEntries(

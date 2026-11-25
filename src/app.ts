@@ -24,6 +24,7 @@ import { SeasonsLayer } from './layers/geo/seasons';
 import { MeasureLayer } from './layers/geo/measure';
 import { PhysioAtlas } from './layers/physio/atlas';
 import type { PhysioItem } from './layers/physio/data';
+import { ClimateAtlas } from './layers/climate/atlas';
 import { INTERIOR, type LayerId } from './globe/interior';
 import { SAT_GROUPS, SatelliteLayer, type SatState } from './layers/satellites';
 import type { FrameCtx, Layer, Pick } from './layers/types';
@@ -38,6 +39,8 @@ import { trg } from './ui/i18n-geo';
 import { GeoDock, type GeoToolTab } from './ui/geo-panel';
 import { trp } from './ui/i18n-physio';
 import { atlasTab, headline, interiorDossier, kindLabel, physioDossier, searchPhysio, type PhysioUiHooks } from './ui/physio-panel';
+import { trc } from './ui/i18n-climate';
+import { ClimateDock, climateDossier, type ClimateDockTab } from './ui/climate-panel';
 import { trb } from './ui/i18n-broadcast';
 import type { BroadcastDirector } from './ui/broadcast';
 import type { SnapshotController, SnapshotTelemetry } from './ui/snapshot';
@@ -90,6 +93,7 @@ export class App {
   seasons = new SeasonsLayer();
   measure = new MeasureLayer();
   physio!: PhysioAtlas;
+  climate = new ClimateAtlas();
   events = new EventLayer();
   aurora = new AuroraLayer();
   launches = new LaunchLayer();
@@ -98,6 +102,7 @@ export class App {
   layers: Layer[] = [];
   panel!: Panel;
   geoDock!: GeoDock;
+  climateDock!: ClimateDock;
   timeline = new Timeline();
   selection: Pick | null = null;
   following: Pick | null = null;
@@ -222,7 +227,13 @@ export class App {
       if (this.physio.status === 'error') this.toast(trp().loadError, this.physio.error ?? '');
     };
     this.physio.interior.onClosed = () => this.onInteriorClosed();
-    this.earth.group.add(...this.physio.groups);
+    this.climate.setHeightMap(height);
+    this.climate.onChange = () => {
+      this.refreshRail();
+      this.climateDock?.render();
+      if (this.selection?.kind === 'climate') this.panel.refresh();
+    };
+    this.earth.group.add(...this.physio.groups, ...this.climate.groups);
     this.earth.group.add(
       this.quakes.group,
       this.tectonics.group,
@@ -237,7 +248,7 @@ export class App {
     );
     this.sats.earthGroup = this.earth.group;
     this.R.scene.add(this.sky.group, this.sun.mesh, this.earth.group, this.atmosphere.mesh, this.moon.group, this.sats.group, this.spacecraft.group, this.cis.group);
-    this.layers = [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, ...this.physio.layers, this.events, this.aurora, this.launches, this.aircraft, this.sats];
+    this.layers = [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, ...this.physio.layers, ...this.climate.layers, this.events, this.aurora, this.launches, this.aircraft, this.sats];
     relief.onElevationChange = () => {
       if (this.measure.points.length) this.measure.rebuild();
     };
@@ -285,6 +296,25 @@ export class App {
       if (tokens.includes('seasons')) this.toggleGeoTool('seasons', true);
       if (tokens.includes('measure')) this.toggleGeoTool('measure', true);
       this.refreshRail();
+    }
+    const climateParam = params.get('climate');
+    if (climateParam !== null) {
+      const tk = (climateParam || 'koppen').split(',').map((x) => x.trim().toLowerCase());
+      if (params.has('month')) {
+        const m = Number(params.get('month'));
+        if (Number.isFinite(m) && m >= 1 && m <= 12) this.climate.winds.setMonth(m);
+      }
+      if (tk.includes('koppen')) void this.toggleClimateLayer('koppen', true);
+      else if (tk.includes('biomes') || tk.includes('biome')) void this.toggleClimateLayer('biomes', true);
+      if (tk.includes('winds') || tk.includes('wind')) void this.toggleClimateLayer('winds', true);
+      if (tk.includes('probe')) this.toggleClimateProbe(true);
+    }
+    const probeParam = params.get('probe');
+    if (probeParam) {
+      const [pla, plo] = probeParam.split(',').map(Number);
+      if (isFinite(pla) && isFinite(plo)) {
+        void this.probeClimatePoint(pla, plo, undefined, false);
+      }
     }
     if (params.has('t')) clock.jumpTo(Date.parse(params.get('t')!));
     const ss = subSolarPoint(clock.date());
@@ -399,6 +429,7 @@ export class App {
         this.earth.setHeight(hm.tex, R);
         this.tectonics.setHeightMap(hm.tex);
         this.physio.setHeightMap(hm.tex);
+        this.climate.setHeightMap(hm.tex);
         R.initTexture(hm.tex);
         performance.mark('atlas:height-hi');
       } catch (e) {
@@ -802,6 +833,21 @@ export class App {
               close: () => this.toggleInterior(false),
             })
           : physioDossier(p.data as PhysioItem, this.physioUi),
+      climateDossier: () =>
+        climateDossier(this.climate, {
+          probePoint: (lat, lon, label) => void this.probeClimatePoint(lat, lon, label, false),
+          flyTo: (lat, lon, dist) => this.rig.flyTo({ kind: 'globe', lat, lon, dist: dist ?? 2.1 }, 2.2),
+          showKoppen: (classId) => {
+            void this.toggleClimateLayer('koppen', true).then(() => {
+              if (classId !== undefined) this.climate.setKoppenFilter(null, classId);
+            });
+          },
+          showBiomes: (biomeId) => {
+            void this.toggleClimateLayer('biomes', true).then(() => {
+              if (biomeId !== undefined) this.climate.setBiomeFilter(biomeId);
+            });
+          },
+        }),
     });
 
     this.timeline.onPickQuake = (q) => this.selectQuake(q);
@@ -832,6 +878,15 @@ export class App {
       onRailSync: () => this.refreshRail(),
       onTickSound: () => sound.tick(),
     });
+    this.climateDock = new ClimateDock({
+      atlas: this.climate,
+      onCloseTab: (tab) => {
+        void this.toggleClimateLayer(tab, false);
+        sound.tick();
+      },
+      onRailSync: () => this.refreshRail(),
+      onTickSound: () => sound.tick(),
+    });
     this.deepHud.append(this.deepBtn, this.scaleBar);
     this.ui.append(
       top,
@@ -845,6 +900,7 @@ export class App {
       this.skyNext,
       this.deepHud,
       this.geoDock.el,
+      this.climateDock.el,
     );
     this.skyNext.onclick = () => {
       const p = this.watch.upcoming()[0];
@@ -1078,9 +1134,11 @@ export class App {
     );
     rows.push(geoGroup);
     rows.push(this.physioRailGroup(layerRow));
+    rows.push(this.climateRailGroup(layerRow));
     rows.push(this.reliefRow());
     this.rail.replaceChildren(...rows);
     this.R.renderer.domElement.classList.toggle('measuring', this.measure.visible);
+    this.R.renderer.domElement.classList.toggle('probing', this.climate.probeMode);
   }
 
   // ------------------------------------------------------ physical geography ----
@@ -1196,6 +1254,99 @@ export class App {
     );
   }
 
+  // ------------------------------------------------------ climatology & biomes ----
+  private climateRailGroup(layerRow: (o: { label: string; color: string; on: boolean; meta: string; err?: string | null; toggle: () => void }) => HTMLElement) {
+    const sc = trc();
+    const k = this.climate.koppen;
+    const b = this.climate.biomes;
+    const w = this.climate.winds;
+    return h(
+      'div.rail-group',
+      { 'data-group': 'climate' },
+      h('h2', {}, sc.sectionTitle),
+      layerRow({
+        label: sc.layerKoppen,
+        color: '#4fa8ff',
+        on: k.visible,
+        meta: k.status === 'loading' ? sc.metaLoading : sc.metaKoppen,
+        err: k.status === 'error' ? k.error : null,
+        toggle: () => void this.toggleClimateLayer('koppen', !k.visible),
+      }),
+      layerRow({
+        label: sc.layerBiomes,
+        color: '#58c97a',
+        on: b.visible,
+        meta: b.status === 'loading' ? sc.metaLoading : sc.metaBiomes,
+        err: b.status === 'error' ? b.error : null,
+        toggle: () => void this.toggleClimateLayer('biomes', !b.visible),
+      }),
+      layerRow({
+        label: sc.layerWinds,
+        color: '#ffb95e',
+        on: w.visible,
+        meta: sc.metaWinds,
+        toggle: () => void this.toggleClimateLayer('winds', !w.visible),
+      }),
+      layerRow({
+        label: sc.layerProbe,
+        color: '#7ef5ff',
+        on: this.climate.probeMode,
+        meta: this.climate.probeMode ? sc.metaProbeOn : sc.metaProbe,
+        toggle: () => this.toggleClimateProbe(!this.climate.probeMode),
+      }),
+    );
+  }
+
+  async toggleClimateLayer(tab: ClimateDockTab, on: boolean) {
+    try {
+      if (tab === 'koppen') await this.climate.setKoppenVisible(on);
+      else if (tab === 'biomes') await this.climate.setBiomesVisible(on);
+      else this.climate.setWindsVisible(on);
+    } catch (e) {
+      this.toast(trc().metaError, String((e as Error)?.message ?? e));
+      this.refreshRail();
+      return;
+    }
+    if (this.skyMode || this.physio.interior.active) {
+      for (const g of [this.climate.koppen.group, this.climate.biomes.group, this.climate.winds.group]) g.visible = false;
+    }
+    if (on) {
+      if (this.geoDock && !this.geoDock.el.hidden) {
+        this.geoDock.collapsed = true;
+        this.geoDock.render();
+      }
+      this.climateDock.focusTab(tab);
+    } else {
+      this.climateDock.syncVisibility();
+    }
+    this.refreshRail();
+  }
+
+  toggleClimateProbe(on: boolean) {
+    this.climate.probeMode = on;
+    if (on) {
+      const sc = trc();
+      this.toast(sc.probeToastTitle, sc.probeToastSub);
+      if (!this.climate.probe) {
+        this.select({ kind: 'climate', id: 'climate:idle', data: null, world: () => new Vector3(1, 0, 0) }, false);
+      } else {
+        const pk = this.climate.probePick();
+        if (pk) this.select(pk, false);
+      }
+    } else if (this.selection?.kind === 'climate' && !this.climate.probe) {
+      this.select(null, false);
+    }
+    this.refreshRail();
+  }
+
+  async probeClimatePoint(lat: number, lon: number, label?: { name: string; sub?: string }, fly = false) {
+    if (this.physio.interior.active) this.toggleInterior(false);
+    const p = this.climate.probePoint(lat, lon, label);
+    const pk = this.climate.probePick();
+    if (pk) this.select(pk, fly);
+    return p;
+  }
+
   /** World-space pick ray through a screen point. */
   private rayAt(x: number, y: number) {
     const cam = this.R.camera;
@@ -1241,14 +1392,22 @@ export class App {
       this.physio.hydro,
       this.physio.currents,
       this.physio.landforms,
+      this.climate.koppen,
+      this.climate.biomes,
+      this.climate.winds,
       this.events,
       this.aurora,
       this.launches,
       this.aircraft,
       this.sats,
     ];
-    if (on) for (const l of overlays) l.group.visible = false;
-    else if (!this.skyMode) for (const l of overlays) l.setVisible(l.visible);
+    if (on) {
+      for (const l of overlays) l.group.visible = false;
+      this.climate.pinGroup.visible = false;
+    } else if (!this.skyMode) {
+      for (const l of overlays) l.setVisible(l.visible);
+      if (this.climate.probe) this.climate.pinGroup.visible = true;
+    }
   }
 
   private toggleGeoTool(tab: GeoToolTab, on: boolean) {
@@ -1265,8 +1424,13 @@ export class App {
       }
     }
     this.R.renderer.domElement.classList.toggle('measuring', this.measure.visible);
-    if (on) this.geoDock.focusTab(tab);
-    else this.geoDock.syncVisibility();
+    if (on) {
+      if (this.climateDock && !this.climateDock.el.hidden) {
+        this.climateDock.collapsed = true;
+        this.climateDock.render();
+      }
+      this.geoDock.focusTab(tab);
+    } else this.geoDock.syncVisibility();
     this.refreshRail();
   }
 
@@ -1443,6 +1607,11 @@ export class App {
     this.aircraft.select(p?.kind === 'aircraft' ? p.id : null);
     this.sats.select(p?.kind === 'satellite' ? (p.data as SatState).index : -1);
     this.physio.select(p);
+    if (!p && prev?.kind === 'climate') {
+      this.climate.clearProbe();
+      this.climate.probeMode = false;
+      this.refreshRail();
+    }
     if (this.following && (!p || p.id !== this.following.id)) this.following = null;
     this.panel.show(p);
     this.tooltip.classList.remove('on');
@@ -1466,7 +1635,10 @@ export class App {
       else this.rig.flyTo({ kind: 'globe', ...this.latLonOfWorld(w), dist: Math.max(1.6, 1 + alt * 6) });
     } else if (p.kind === 'moon') {
       this.rig.flyTo({ kind: 'target', get: () => this.moonPos, az: 0.4, el: -1.2, dist: 1.25, minDist: 0.4, maxDist: 20 }, 4.5);
-    } else if (p.kind === 'interior') {
+    } else if (p.kind === 'interior' || p.kind === 'climate') {
+      if (p.kind === 'climate' && this.climate.probe) {
+        this.rig.flyTo({ kind: 'globe', lat: this.climate.probe.lat, lon: this.climate.probe.lon, dist: 2.2 }, 2.2);
+      }
       return;
     } else if (p.kind === 'physio') {
       const v = this.physio.viewOf(p.data as PhysioItem);
@@ -1579,7 +1751,8 @@ export class App {
     const cam = this.R.camera;
     const camD = cam.position.length();
     const geoOpen = this.geoDock && !this.geoDock.el.hidden;
-    const show = !this.skyMode && !geoOpen && this.cis.visible && (camD > 5 || isDeep(this.selection));
+    const climateOpen = this.climateDock && !this.climateDock.el.hidden;
+    const show = !this.skyMode && !geoOpen && !climateOpen && this.cis.visible && (camD > 5 || isDeep(this.selection));
     const d = trd();
     const far = camD > 40;
     const key = `${show}|${far}|${d.layer}`;
@@ -2060,6 +2233,20 @@ export class App {
           slug: 'observer',
         };
       }
+      if (sel.kind === 'climate' && this.climate.probe) {
+        const cp = this.climate.probe;
+        const tC = cp.api?.current?.temperatureC;
+        return {
+          title: cp.placeName || latLon(cp.lat, cp.lon),
+          coords: latLon(cp.lat, cp.lon),
+          metric: [cp.koppen?.code, tC != null ? `${tC.toFixed(1)}°C` : null].filter(Boolean).join(' · ') || undefined,
+          source: 'OPEN-METEO · BECK 2023 · RESOLVE 2017',
+          timestampMs: now,
+          statusTag,
+          live,
+          slug: 'climate',
+        };
+      }
       if (sel.kind === 'aircraft') {
         const { row } = sel.data as { row: any[] };
         return {
@@ -2156,6 +2343,14 @@ export class App {
           }
         }
       }
+      // Explicit Climate Probe mode or open Climate Dock captures globe clicks directly so 15k satellites don't steal clicks
+      if (this.climate.probeMode || (this.climateDock && !this.climateDock.el.hidden && !this.climateDock.collapsed)) {
+        const ll = this.surfaceAt(x, y);
+        if (ll) {
+          void this.probeClimatePoint(ll.lat, ll.lon, undefined, false);
+          return;
+        }
+      }
       const now = performance.now();
       const dbl = now - this.lastClick.t < 400 && Math.hypot(x - this.lastClick.x, y - this.lastClick.y) < 16;
       this.lastClick = { t: dbl ? 0 : now, x, y };
@@ -2177,6 +2372,12 @@ export class App {
       const lake = wll ? this.physio.hydro.lakeAt(wll.lat, wll.lon) : null;
       if (lake) {
         this.select(this.physio.hydro.lakePick(lake), false);
+        return;
+      }
+      // Single click anywhere on Earth probes live weather + 12-month climatogram when idle, probing, or viewing climate layers
+      const cll = this.surfaceAt(x, y);
+      if (cll && (!this.selection || this.selection.kind === 'climate' || this.climate.anyOverlayVisible)) {
+        void this.probeClimatePoint(cll.lat, cll.lon, undefined, false);
         return;
       }
       if (this.selection) this.select(null, false);
@@ -2427,7 +2628,8 @@ export class App {
       !(sel.kind === 'jwst' && this.rig.view.kind === 'target') &&
       !isDeep(sel) &&
       sel.kind !== 'physio' &&
-      sel.kind !== 'interior'
+      sel.kind !== 'interior' &&
+      sel.kind !== 'climate'
     ) {
       const title =
         sel.kind === 'quake'
@@ -2453,6 +2655,26 @@ export class App {
     }
     // Sky-watch pin
     if (this.watch.place) place(`obs-${this.watch.label()}`, '.obs', this.placePick().world(), () => [h('span.lt', {}, this.watch.label())]);
+    // Climate probe pin label
+    if (this.climate.probe && !this.physio.interior.active && camPos.length() < 12) {
+      const cp = this.climate.probe;
+      const pk = this.climate.probePick();
+      if (pk) {
+        const tC = cp.api?.current?.temperatureC;
+        const lbl = [cp.placeName || latLon(cp.lat, cp.lon), tC != null ? `${tC.toFixed(1)}°C` : null, cp.koppen?.code].filter(Boolean).join(' · ');
+        place(`clim-pin-${lbl}`, '.obs', pk.world(), () => [h('span.lt', {}, lbl)]);
+      }
+    }
+    // Global Winds pressure centers (H / L), clipped cleanly clear of top bar & bottom timeline
+    if (this.climate.winds.visible && this.climate.winds.showPressure && !this.physio.interior.active && camPos.length() < 10) {
+      const pLabels = trc().pressureLabels;
+      for (const b of this.climate.winds.pressureBadges()) {
+        const w = latLonWorld(b.lat, b.lon, 1.016, this.ctx.earthMatrix);
+        const sc = toScreen(w, this.ctx);
+        if (!sc || sc.y < 68 || sc.y > this.ctx.height - 110) continue;
+        place(`pres-${b.key}-${b.kind}`, b.isLow ? '.pres-l' : '.pres-h', w, () => [h('span.lt', {}, pLabels[b.kind])]);
+      }
+    }
     this.deepLabels(place);
     // Moon & JWST labels when far away
     if (this.rig.view.kind === 'globe' || isDeep(sel)) {
@@ -2666,8 +2888,9 @@ export class App {
     if (on) this.earth.setCloudsVisible(false);
     else {
       this.earth.setCloudsVisible(!this.cloudsUserOff);
-      for (const l of [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, ...this.physio.layers, this.events, this.aurora, this.launches, this.aircraft])
+      for (const l of [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, ...this.physio.layers, ...this.climate.layers, this.events, this.aurora, this.launches, this.aircraft])
         l.setVisible(l.visible);
+      if (this.climate.probe) this.climate.pinGroup.visible = true;
     }
     this.tooltip.classList.remove('on');
     this.updateSkyHud();
@@ -2699,7 +2922,7 @@ export class App {
     sc.local.visible = onGround;
     sc.globe.visible = !this.skyMode;
     if (this.skyMode) {
-      for (const g of [this.quakes.group, this.tectonics.group, this.graticule.group, this.timezones.group, this.seasons.group, this.measure.group, this.physio.hydro.group, this.physio.currents.group, this.physio.landforms.group, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group])
+      for (const g of [this.quakes.group, this.tectonics.group, this.graticule.group, this.timezones.group, this.seasons.group, this.measure.group, this.physio.hydro.group, this.physio.currents.group, this.physio.landforms.group, ...this.climate.groups, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group])
         g.visible = false;
       this.planets.update(this.ctx.date);
     }
@@ -2920,6 +3143,8 @@ export class App {
     this.moon.update(this.moonPos, this.sunDir);
     this.sky.update(ctx.t);
     this.physio.update(ctx);
+    this.climate.update(ctx);
+    this.climateDock?.syncPlayingMonth();
     for (const l of this.layers) l.update(ctx);
     this.cis.update(ctx, this.moonPos, this.skyMode);
     this.broadcast?.update(dt);

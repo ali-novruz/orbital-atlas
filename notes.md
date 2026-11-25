@@ -55,3 +55,10 @@ Tarayıcıda çalışan, canlı gerçek veriyle beslenen 3D Dünya / uzay / kür
 - İç yapı: PREM (Dziewonski & Anderson 1981) yoğunluk / basınç / Vp / Vs; sınırlar 35/410/660 km kuralı; sıcaklıklar model tahmini (≈).
 - Üret: `python -P -E scripts/build_physio.py` (shapely, numpy; ham dosyalar %TEMP% altında). Doğrula: `node scripts/verify_physio.mjs <url> shots/physio <senaryo…>` (dev sunucuyu `ATLAS_CACHE_DIR` ile .cache kopyasında çalıştır).
 
+## Klimatoloji, Atmosfer ve Biyocoğrafya (2026-11-25)
+- Köppen-Geiger (1991–2020): Beck et al. (2023) *Scientific Data* 10:724 (0.1°, 30 sınıf, CC BY 4.0) → `public/assets/koppen_1991_2020.png` (3600×1800 indeksli 8-bit PNG).
+- Doğal Bölgeler / Biyomlar: Dinerstein et al. (2017) RESOLVE Ecoregions / WWF 14 karasal biyom + Qütb buzlağı → `public/assets/biomes_2017.png` (1800×900 indeksli 8-bit PNG); her biyomda toprak tipi, flora ve fauna bilgisi.
+- Canlı Hava + 12 Aylık Klimatogram: `/api/climate?lat=..&lon=..` (`server/climate.ts`) — Open-Meteo Forecast (anlık, 15 dk bellek cache) + Open-Meteo ERA5 Archive 2015–2024 (12 aylık normal, 24 saat bellek cache; `.cache/` klasörüne yazmaz).
+- Küresel Rüzgâr & Basınç + 3D Hücreler: Alizeler, Batı rüzgârları, Kutup rüzgârları, Jet akımları, mevsimsel yön değiştiren Muson akışları, hareketli ITCZ + basınç merkezleri ve 3D Hadley/Ferrel/Kutup atmosfer hücreleri.
+- Üret: `python -P -E scripts/build_climate.py` (ham zip dosyaları `%TEMP%\orbital_climate_raw` altında). Doğrula: `node scripts/verify_climate.mjs`.
+

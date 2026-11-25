@@ -48,6 +48,8 @@ export interface PanelHooks {
   atlasTab(rerender: () => void): HTMLElement;
   /** River / lake / landform / current dossier, or the Earth's-interior panel. */
   physioDossier(p: Pick): HTMLElement;
+  /** Climatology & Biogeography live weather + 12-month climatogram dossier. */
+  climateDossier(): HTMLElement;
 }
 
 export type Tab = 'now' | 'sun' | 'launches' | 'news' | 'atlas';
@@ -417,6 +419,7 @@ export class Panel {
     else if (p.kind === 'asteroid' || p.kind === 'lpoint' || p.kind === 'probe') root.append(this.hooks.deepDossier(p, (fn) => this.live.push(fn)));
     else if (p.kind === 'place') root.append(this.hooks.placeDossier((fn) => this.live.push(fn)));
     else if (p.kind === 'physio' || p.kind === 'interior') root.append(this.hooks.physioDossier(p));
+    else if (p.kind === 'climate') root.append(this.hooks.climateDossier());
     return root;
   }
 

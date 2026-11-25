@@ -22,6 +22,8 @@
 
 - Near space (2026-11-24): true-scale cislunar scene on zoom-out — Moon's real path, LD rings, Sun–Earth L1/L2 (CR3BP, ±6 km vs Horizons), SOHO/DSCOVR/JWST on JPL Horizons ephemerides (halo orbits in the rotating frame; JWST 3D model now on its real position), this week's JPL CAD flybys on real Horizons trajectories (CA matches CAD < 1 km, ≤ 2 s on 33/33), click-to-focus flights (log-radius, gaze slerp), dossiers, scale bar, inertial camera far out, EN/AZ. Math audited by Antigravity (Gemini 4 Neon); its `CAP;NOFRAG` suggestion broke asteroid lookups and was restricted to comet designations.
 
+- Mission Broadcast / Ambient Mode & Snapshot / Poster PNG (2026-11-25): full-screen-friendly ambient space broadcast (`B`, `?ambient` / `?broadcast`) hiding all chrome except a refined lower-left mission telemetry card with slow cinematic camera glides across real live events (ISS orbital pass/sunrise, sunlit 1′ ETOPO 2022 3D mountain ridges, latest major USGS earthquake, active NASA EONET cyclone & volcano, NOAA OVATION night-side aurora peak, and live 3D Sun + Earth crescent limb with NASA SDO AIA 193 Å inset), live AZ/EN switching and controls (`←`/`→`/`Space`/`F`/`Esc`); plus high-res up-to-4K synchronous PNG capture (`P` / `Shift+P` and popover from topbar or broadcast bar) in Pure 3D or Telemetry Poster mode (date, UTC clock, focus subject, coordinates, source). Audited with `claude_code` MCP and verified in real Chromium (AZ & EN, zero console/page errors).
+
 ## Remaining / ideas
 - Near space: asteroid markers are fixed-size glyphs (real bodies are 3–50 m); no 3D rock models.
 - Near space: DSCOVR/SOHO Horizons predicts end ~2–3 weeks ahead; past that their markers hide and the dossier shows the coverage window.

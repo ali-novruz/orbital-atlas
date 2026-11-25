@@ -114,4 +114,65 @@ export class Renderer {
     this.grade.uniforms.time.value = time;
     this.composer.render();
   }
+
+  /** Compute clamped high-resolution capture pixel ratio and exact pixel dimensions (<= 3840 max edge). */
+  captureDimensions(scale = 2) {
+    const w = Math.max(window.innerWidth, 1);
+    const h = Math.max(window.innerHeight, 1);
+    const prevPr = this.renderer.getPixelRatio();
+    const maxEdge = Math.min(3840, this.maxTexture || 4096);
+    const targetPr = Math.min(Math.max(prevPr, scale), maxEdge / w, maxEdge / h, 3);
+    return {
+      targetPr,
+      prevPr,
+      width: Math.round(w * targetPr),
+      height: Math.round(h * targetPr),
+    };
+  }
+
+  /**
+   * Synchronously renders a high-resolution frame and copies it to a detached 2D canvas
+   * before the WebGL drawing buffer is cleared. Restores normal viewport resolution afterward.
+   */
+  captureFrame(
+    time: number,
+    scale = 2,
+    onScaleChange?: (pixelRatio: number) => void,
+  ): HTMLCanvasElement {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const { targetPr, prevPr } = this.captureDimensions(scale);
+    const changed = Math.abs(targetPr - prevPr) > 0.01;
+
+    if (changed) {
+      this.renderer.setPixelRatio(targetPr);
+      this.renderer.setSize(w, h);
+      this.composer.setPixelRatio(targetPr);
+      this.composer.setSize(w, h);
+      this.grade.uniforms.resolution.value.set(w * targetPr, h * targetPr);
+      onScaleChange?.(targetPr);
+    }
+
+    this.grade.uniforms.time.value = time;
+    this.composer.render();
+
+    const src = this.renderer.domElement;
+    const out = document.createElement('canvas');
+    out.width = src.width;
+    out.height = src.height;
+    const ctx2d = out.getContext('2d')!;
+    ctx2d.drawImage(src, 0, 0, out.width, out.height);
+
+    if (changed) {
+      this.renderer.setPixelRatio(prevPr);
+      this.renderer.setSize(w, h);
+      this.composer.setPixelRatio(prevPr);
+      this.composer.setSize(w, h);
+      this.grade.uniforms.resolution.value.set(w * prevPr, h * prevPr);
+      onScaleChange?.(prevPr);
+      this.composer.render();
+    }
+
+    return out;
+  }
 }

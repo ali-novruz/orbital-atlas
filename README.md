@@ -104,6 +104,9 @@ agree to 1–3 s and ≤ 0.5° (Baku, Istanbul, Reykjavik, Quito, 72 h).
 | Click | Select a satellite, quake, event, launch site, aircraft or the Moon |
 | `/` | Search satellites, places, events, launches |
 | `T` | Guided tour of what is happening right now |
+| `B` | Mission Broadcast / Ambient mode (panels hidden, cinematic rotation across live events, `?ambient` / `?broadcast`) |
+| `P` / `Shift+P` | High-res PNG Snapshot / Poster (`P`: telemetry poster, `Shift+P`: pure 3D frame) |
+| `←` / `→` / `F` | Previous / next stop and fullscreen while in Broadcast mode |
 | `1`–`8` | Toggle layers |
 | `Space` | Pause / resume time |
 | `L` | Back to live time |

@@ -37,7 +37,26 @@ export type GroundView = {
   fov: number;
   dist: number;
 };
-export type View = GlobeView | TargetView | GroundView;
+/** Free cinematic camera defined by world-space position, look target and up vector (used for solar limb shots). */
+export type FreeView = {
+  kind: 'free';
+  get: () => { pos: Vector3; look: Vector3; up: Vector3 };
+  dist: number;
+};
+export type View = GlobeView | TargetView | GroundView | FreeView;
+
+export interface CinematicDrift {
+  /** Globe longitude drift (deg/s). */
+  lon?: number;
+  /** Globe heading slow pan (deg/s). */
+  hdg?: number;
+  /** Target azimuth slow orbit (rad/s). */
+  az?: number;
+  /** Target elevation gentle wave amplitude (rad) & speed (rad/s). */
+  elWave?: { base: number; amp: number; speed: number; t: number };
+  /** Subtle zoom breathing multiplier per second (e.g. -0.004 gently pushes in). */
+  zoom?: number;
+}
 
 const Y = new Vector3(0, 1, 0);
 const tmpA = new Vector3();
@@ -84,6 +103,8 @@ export class CameraRig {
   private lookNow = new Vector3();
   private upNow = new Vector3(0, 1, 0);
   autoRotate = true;
+  /** Optional slow cinematic drift applied when active (Broadcast / Ambient mode). */
+  cinematicDrift: CinematicDrift | null = null;
   onClick: (x: number, y: number) => void = () => {};
   onHover: (x: number, y: number) => void = () => {};
   onUserInput: () => void = () => {};
@@ -155,6 +176,7 @@ export class CameraRig {
 
   zoomBy(factor: number) {
     const v = this.view;
+    if (v.kind === 'free') return;
     if (v.kind === 'ground') {
       this.fovTarget = MathUtils.clamp(this.fovTarget * factor, 12, 110);
       return;
@@ -242,7 +264,7 @@ export class CameraRig {
 
   private applyDrag(dx: number, dy: number) {
     const v = this.view;
-    if (this.transition) return;
+    if (this.transition || v.kind === 'free') return;
     if (v.kind === 'ground') {
       const k = (this.camera.fov * DEG) / Math.max(this.dom.clientHeight, 1);
       v.az = (v.az - dx * k) % (Math.PI * 2);
@@ -287,6 +309,9 @@ export class CameraRig {
   }
 
   private desired(view: View): { pos: Vector3; look: Vector3; up: Vector3; quat?: Quaternion } {
+    if (view.kind === 'free') {
+      return view.get();
+    }
     if (view.kind === 'ground') {
       const rot = this.earthAngle;
       const pos = view.pos.clone().applyAxisAngle(Y, rot);
@@ -364,8 +389,27 @@ export class CameraRig {
       if (w > 0) v.lon -= (dA / DEG) * w;
     }
     this.lastEarthAngle = this.earthAngle;
-    // Idle drift
-    if (this.autoRotate && v.kind === 'globe' && !this.transition && this.idleSeconds > 12) {
+    // Cinematic broadcast drift or standard idle drift
+    if (this.cinematicDrift && !this.transition && this.pointers.size === 0) {
+      const cd = this.cinematicDrift;
+      if (v.kind === 'globe') {
+        if (cd.lon) v.lon += dt * cd.lon;
+        if (cd.hdg) v.hdg = ((((v.hdg ?? 0) + dt * cd.hdg) % 360) + 360) % 360;
+        if (cd.zoom) {
+          const alt = Math.max(this.distTarget - 1, 1e-4) * Math.exp(cd.zoom * dt);
+          this.distTarget = MathUtils.clamp(1 + alt, GLOBE_MIN, GLOBE_MAX);
+        }
+      } else if (v.kind === 'target') {
+        if (cd.az) v.az += dt * cd.az;
+        if (cd.elWave) {
+          cd.elWave.t += dt;
+          v.el = MathUtils.clamp(cd.elWave.base + Math.sin(cd.elWave.t * cd.elWave.speed) * cd.elWave.amp, -1.35, 1.35);
+        }
+        if (cd.zoom) {
+          this.distTarget = MathUtils.clamp(this.distTarget * Math.exp(cd.zoom * dt), v.minDist, v.maxDist);
+        }
+      }
+    } else if (this.autoRotate && v.kind === 'globe' && !this.transition && this.idleSeconds > 12) {
       const ramp = MathUtils.smoothstep(this.idleSeconds, 12, 18);
       // Same apparent drift on screen at any height (2.2°/s at the default distance would be ~250 km/s low down);
       // slower in near space so labels stay readable.

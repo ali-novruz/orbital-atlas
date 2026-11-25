@@ -1,7 +1,7 @@
 /**
  * ORBITAL ATLAS application: wires renderer, sky, Earth, live layers, camera, UI and sound.
  */
-import { LineBasicMaterial, MathUtils, Matrix4, Quaternion, Texture, TextureLoader, Timer, Vector3 } from 'three';
+import { LineBasicMaterial, MathUtils, Matrix4, Quaternion, ShaderMaterial, Texture, TextureLoader, Timer, Vector3 } from 'three';
 import { AU_KM, DEG, EARTH_RADIUS_KM, localToLatLon, moonState, precessionMatrix, siderealAngle, subSolarPoint, sunVector } from './astro/astro';
 import { sound } from './audio/sound';
 import { clock } from './core/clock';
@@ -24,8 +24,11 @@ import { Moon, Sun } from './space/bodies';
 import { Sky, type Constellation, type StarCatalog } from './space/sky';
 import { jwstPosition, MODEL_SPECS, modelForSatellite, NORAD_CHANDRA, NORAD_FERMI, NORAD_HUBBLE, NORAD_TIANGONG, SpacecraftManager } from './space/spacecraft';
 import { h, ICONS, svgIcon } from './ui/dom';
-import { ago, dur, nf0, utcClock, utcDate } from './ui/format';
+import { ago, dur, latLon, nf0, utcClock, utcDate } from './ui/format';
 import { eventCategoryLabel, feedInfo, getLang, onLangChange, satGroupLabel, setLang, tr, type Lang } from './ui/i18n';
+import { trb } from './ui/i18n-broadcast';
+import { BroadcastDirector, nadirLatLonOf } from './ui/broadcast';
+import { SnapshotController, type SnapshotTelemetry } from './ui/snapshot';
 import { Panel, titleCase } from './ui/panel';
 import { Timeline } from './ui/timeline';
 import { Planets, PLANETS } from './sky/planets';
@@ -102,7 +105,13 @@ export class App {
   private touring = false;
   private tourTimer = 0;
   private tourBtn!: HTMLButtonElement;
+  private broadcastBtn!: HTMLButtonElement;
+  private snapBtn!: HTMLButtonElement;
   private soundBtn!: HTMLButtonElement;
+  private broadcastSatIndex = -1;
+  private chromeWasHidden = false;
+  broadcast!: BroadcastDirector;
+  snapshot!: SnapshotController;
   private currentNewsItem: { title: string; site: string; published: string; url: string } | null = null;
   private bootEl!: HTMLElement;
   private bootSub!: HTMLElement;
@@ -235,6 +244,12 @@ export class App {
         this.setPlace({ name: null, sub: null, lat: la, lon: lo, elevM: 0, timezone: null, source: 'click' }, !params.has('sky'));
         if (params.has('sky')) this.enterSky(params.has('az') ? Number(params.get('az')) : undefined, params.has('el') ? Number(params.get('el')) : undefined, params.has('nointro') ? 0.01 : 4.5);
       }
+    }
+    // Deep link: ?ambient or ?broadcast enters Mission Broadcast / Ambient Mode (optional &stop=<id>).
+    if (params.has('ambient') || params.has('broadcast')) {
+      const stopId = params.get('stop') ?? undefined;
+      const delay = intro ? 2600 : 120;
+      setTimeout(() => this.startBroadcast(stopId), delay);
     }
   }
 
@@ -474,19 +489,79 @@ export class App {
     const search = h('div.search', {}, svgIcon(ICONS.search), input, h('kbd', {}, '/'), results);
 
     this.soundBtn = h('button.iconbtn', { 'aria-pressed': 'false' }, svgIcon(ICONS.mute, 16)) as HTMLButtonElement;
-    this.soundBtn.onclick = async () => {
+    const toggleSound = async () => {
       const on = await sound.toggle();
       this.soundBtn.setAttribute('aria-pressed', String(on));
       this.soundBtn.replaceChildren(svgIcon(on ? ICONS.sound : ICONS.mute, 16));
+      this.broadcast?.syncSoundButton();
+      return on;
     };
+    this.soundBtn.onclick = () => void toggleSound();
     this.tourBtn = h('button.iconbtn', { 'aria-pressed': 'false' }, svgIcon(ICONS.tour, 16)) as HTMLButtonElement;
     this.tourBtn.onclick = () => (this.touring ? this.stopTour() : this.startTour());
+    this.broadcastBtn = h('button.iconbtn', { 'aria-pressed': 'false' }, svgIcon(ICONS.broadcast, 16)) as HTMLButtonElement;
+    this.broadcastBtn.onclick = () => this.toggleBroadcast();
+    this.snapBtn = h('button.iconbtn', {}, svgIcon(ICONS.camera, 16)) as HTMLButtonElement;
+    this.snapBtn.onclick = () => this.snapshot.toggleMenu(this.snapBtn);
     const srcBtn = h('button.iconbtn', {}, svgIcon(ICONS.sources, 16)) as HTMLButtonElement;
     srcBtn.onclick = () => this.sources.classList.toggle('open');
     const hideBtn = h('button.iconbtn.hide-btn', {}, svgIcon(ICONS.hide, 16)) as HTMLButtonElement;
     const layersBtn = h('button.iconbtn.mobile-only', {}, svgIcon(ICONS.layers, 16)) as HTMLButtonElement;
     layersBtn.onclick = () => document.body.classList.toggle('show-rail');
     hideBtn.onclick = () => this.toggleChrome();
+
+    this.broadcast = new BroadcastDirector({
+      rig: this.rig,
+      sats: this.sats,
+      quakes: this.quakes,
+      events: this.events,
+      aurora: this.aurora,
+      getSunDir: () => this.sunDir,
+      getCloudsVisible: () => this.earth.cloudsOn,
+      setCloudsVisible: (v) => this.earth.setCloudsVisible(v),
+      latLonOfWorld: (w) => this.latLonOfWorld(w),
+      sunlitAzimuth: (p) => this.sunlitAzimuth(p),
+      setBroadcastSatIndex: (idx) => {
+        this.broadcastSatIndex = idx;
+      },
+      setHighlights: ({ quakeId = null, eventId = null, satIndex = -1 }) => {
+        this.quakes.select(quakeId);
+        this.events.select(eventId);
+        this.sats.select(satIndex);
+      },
+      isSoundOn: () => this.soundBtn.getAttribute('aria-pressed') === 'true',
+      toggleSound,
+      openSnapshotMenu: (anchor) => this.snapshot.toggleMenu(anchor),
+      onStateChange: (active) => {
+        this.broadcastBtn.setAttribute('aria-pressed', String(active));
+        if (active) {
+          this.chromeWasHidden = this.ui.style.opacity === '0';
+          this.sources.classList.remove('open');
+          this.snapshot.close();
+          document.body.classList.remove('show-rail');
+          this.ui.style.opacity = '';
+          this.ui.style.pointerEvents = '';
+          this.labelsEl.style.opacity = '';
+          this.tooltip.classList.remove('on');
+        } else {
+          if (this.chromeWasHidden) {
+            this.ui.style.opacity = '0';
+            this.ui.style.pointerEvents = 'none';
+            this.labelsEl.style.opacity = '0';
+            this.chromeWasHidden = false;
+          }
+          this.refreshRail();
+        }
+      },
+    });
+
+    this.snapshot = new SnapshotController({
+      captureCanvas: (scale) => this.R.captureFrame(this.ctx.t, scale, (pr) => this.setShaderPixelRatio(pr)),
+      getCaptureSize: (scale) => this.R.captureDimensions(scale),
+      getTelemetry: () => this.getSnapshotTelemetry(),
+      toast: (title, body) => this.toast(title, body),
+      tickSound: () => sound.tick(),
+    });
 
     const langBtns: [Lang, HTMLButtonElement][] = (['az', 'en'] as const).map((code) => {
       const b = h('button', {
@@ -511,6 +586,11 @@ export class App {
       this.soundBtn.title = s.btnSoundTitle;
       this.tourBtn.setAttribute('aria-label', s.btnTourAria);
       this.tourBtn.title = s.btnTourTitle;
+      const sb = trb();
+      this.broadcastBtn.setAttribute('aria-label', sb.btnBroadcastAria);
+      this.broadcastBtn.title = sb.btnBroadcastTitle;
+      this.snapBtn.setAttribute('aria-label', sb.btnSnapAria);
+      this.snapBtn.title = sb.btnSnapTitle;
       srcBtn.setAttribute('aria-label', s.btnSourcesAria);
       srcBtn.title = s.btnSourcesTitle;
       hideBtn.setAttribute('aria-label', s.btnHideAria);
@@ -540,6 +620,8 @@ export class App {
       search,
       layersBtn,
       this.tourBtn,
+      this.broadcastBtn,
+      this.snapBtn,
       this.soundBtn,
       srcBtn,
       langSwitch,
@@ -610,18 +692,32 @@ export class App {
       else this.flyNearSpace();
     };
     this.deepHud.append(this.deepBtn, this.scaleBar);
-    this.ui.append(top, this.rail, this.panel.el, this.timeline.el, this.toasts, this.sources, offline, this.skyHud, this.skyNext, this.deepHud);
+    this.ui.append(
+      top,
+      this.rail,
+      this.panel.el,
+      this.timeline.el,
+      this.toasts,
+      this.sources,
+      offline,
+      this.skyHud,
+      this.skyNext,
+      this.deepHud,
+      this.broadcast.el,
+      this.snapshot.menu,
+    );
     this.skyNext.onclick = () => {
       const p = this.watch.upcoming()[0];
       if (p) this.watchPass(p);
     };
-    document.body.append(this.labelsEl, this.tooltip);
+    document.body.append(this.labelsEl, this.tooltip, this.snapshot.flashEl);
     applyLocale();
     onLangChange(applyLocale);
     setInterval(() => {
       this.panel.tick();
       this.watch.tick();
       this.updateSkyHud();
+      this.broadcast.tick();
     }, 1000);
     onLangChange(() => {
       this.updateSkyHud();
@@ -1293,14 +1389,265 @@ export class App {
     this.tourBtn.replaceChildren(svgIcon(ICONS.tour, 16));
   }
 
+  startBroadcast(stopId?: string) {
+    if (this.broadcast.active) return;
+    this.stopTour();
+    if (this.skyMode) this.exitSky(false);
+    this.following = null;
+    this.selection = null;
+    this.broadcast.start(stopId);
+  }
+
+  toggleBroadcast() {
+    if (this.broadcast.active) {
+      this.broadcast.stop();
+      return;
+    }
+    this.startBroadcast();
+  }
+
+  private setShaderPixelRatio(pr: number) {
+    this.R.scene.traverse((obj: any) => {
+      const m = obj?.material;
+      if (m instanceof ShaderMaterial && m.uniforms) {
+        if (m.uniforms.uPixelRatio) m.uniforms.uPixelRatio.value = pr;
+        if (m.uniforms.pixelRatio) m.uniforms.pixelRatio.value = pr;
+      }
+    });
+  }
+
+  private getSnapshotTelemetry(): SnapshotTelemetry {
+    const sb = trb();
+    const s = tr();
+    const d = trd();
+    const now = clock.now();
+    const live = clock.live;
+    const statusTag = live
+      ? sb.brandTagLive
+      : clock.rate === 0
+        ? sb.brandTagPaused
+        : sb.brandTagReplay;
+
+    // 1. Active Mission Broadcast stop
+    const bc = this.broadcast?.currentInfo();
+    if (bc) {
+      return {
+        title: bc.title,
+        coords: bc.coords,
+        metric: bc.altOrDist,
+        source: bc.source,
+        timestampMs: now,
+        statusTag,
+        live,
+        slug: bc.id,
+      };
+    }
+
+    // 2. Ground Sky Watch mode
+    if (this.skyMode && this.watch.place) {
+      const p = this.watch.place;
+      const view = this.rig.view;
+      const metric = view.kind === 'ground' ? `${compassPoint(view.az / DEG, true)} · ${(view.el / DEG).toFixed(0)}°` : undefined;
+      return {
+        title: sb.snapFocusSky(this.watch.label()),
+        coords: latLon(p.lat, p.lon),
+        metric,
+        source: 'SGP4 · ASTRONOMY-ENGINE',
+        timestampMs: now,
+        statusTag,
+        live,
+        slug: 'sky-watch',
+      };
+    }
+
+    // 3. Active selection dossier
+    const sel = this.selection;
+    if (sel) {
+      if (sel.kind === 'satellite') {
+        const { meta, index } = sel.data as SatState;
+        const w = this.sats.worldOf(index);
+        const ll = this.latLonOfWorld(w);
+        const alt = Math.max(0, (w.length() - 1) * EARTH_RADIUS_KM);
+        return {
+          title: titleCase(meta.name),
+          coords: latLon(ll.lat, ll.lon),
+          metric: `${sb.snapAltLabel} ${nf0.format(alt)} km · ${this.sats.velocityOf(index).toFixed(2)} km/s`,
+          source: 'CELESTRAK SGP4',
+          timestampMs: now,
+          statusTag,
+          live,
+          slug: meta.name,
+        };
+      }
+      if (sel.kind === 'quake') {
+        const q = sel.data as Quake;
+        return {
+          title: `M${q.mag.toFixed(1)} — ${q.place || s.unknownLocation}`,
+          coords: latLon(q.lat, q.lon),
+          metric: s.kmDeep(nf0.format(q.depth)),
+          source: 'USGS SEISMIC',
+          timestampMs: now,
+          statusTag,
+          live,
+          slug: `quake-m${q.mag.toFixed(1)}`,
+        };
+      }
+      if (sel.kind === 'event') {
+        const e = sel.data as EonetEvent;
+        const g = e.geometry[e.geometry.length - 1];
+        return {
+          title: e.title,
+          coords: latLon(g.lat, g.lon),
+          metric: eventCategoryLabel(e.category, e.categoryTitle),
+          source: 'NASA EONET',
+          timestampMs: now,
+          statusTag,
+          live,
+          slug: e.category,
+        };
+      }
+      if (sel.kind === 'launch') {
+        const pad = sel.data as PadGroup;
+        const l = pad.launches[0];
+        return {
+          title: l.mission ?? l.name,
+          coords: latLon(pad.lat, pad.lon),
+          metric: l.location,
+          source: 'LAUNCH LIBRARY 2',
+          timestampMs: now,
+          statusTag,
+          live,
+          slug: 'launch',
+        };
+      }
+      if (sel.kind === 'moon') {
+        const m = moonState(clock.date());
+        return {
+          title: s.theMoon,
+          coords: `${sb.snapDistLabel} ${nf0.format(m.distanceKm)} km`,
+          metric: `${Math.round(m.fraction * 100)}%`,
+          source: 'NASA LRO · EPHEMERIS',
+          timestampMs: now,
+          statusTag,
+          live,
+          slug: 'moon',
+        };
+      }
+      if (sel.kind === 'jwst') {
+        const km = this.spacecraft.jwstPos.length() * EARTH_RADIUS_KM;
+        return {
+          title: s.jwstTitle,
+          coords: `${sb.snapDistLabel} ${nf0.format(km)} km`,
+          metric: s.jwstOrbitVal,
+          source: 'JPL HORIZONS · L2',
+          timestampMs: now,
+          statusTag,
+          live,
+          slug: 'jwst',
+        };
+      }
+      if (sel.kind === 'asteroid') {
+        const e = sel.data as FlybyEntry;
+        const ld = (e.f.distAu * AU_KM) / LD_KM;
+        return {
+          title: e.f.name,
+          coords: `${ld.toFixed(2)} LD · ${e.f.vRel.toFixed(1)} km/s`,
+          source: 'NASA JPL HORIZONS',
+          timestampMs: now,
+          statusTag,
+          live,
+          slug: e.f.des,
+        };
+      }
+      if (sel.kind === 'lpoint') {
+        const L = sel.id === 'L1' ? this.cis.l1 : this.cis.l2;
+        return {
+          title: sel.id === 'L1' ? d.l1Title : d.l2Title,
+          coords: `${nf0.format(L.km)} km · ${(L.km / LD_KM).toFixed(2)} LD`,
+          source: 'CR3BP · JPL HORIZONS',
+          timestampMs: now,
+          statusTag,
+          live,
+          slug: sel.id,
+        };
+      }
+      if (sel.kind === 'probe') {
+        const c = sel.data as CraftEntry;
+        return {
+          title: d.craftTitle[c.c.id],
+          coords: `${c.c.point} · ${nf0.format(c.world.length() * EARTH_RADIUS_KM)} km`,
+          source: 'NASA JPL HORIZONS',
+          timestampMs: now,
+          statusTag,
+          live,
+          slug: c.c.id,
+        };
+      }
+      if (sel.kind === 'place' && this.watch.place) {
+        return {
+          title: this.watch.label(),
+          coords: latLon(this.watch.place.lat, this.watch.place.lon),
+          source: 'ORBITAL ATLAS · SKY WATCH',
+          timestampMs: now,
+          statusTag,
+          live,
+          slug: 'observer',
+        };
+      }
+      if (sel.kind === 'aircraft') {
+        const { row } = sel.data as { row: any[] };
+        return {
+          title: String(row[1] || row[0]),
+          coords: latLon(row[4], row[3]),
+          metric: `${nf0.format(row[5])} m`,
+          source: 'OPENSKY NETWORK',
+          timestampMs: now,
+          statusTag,
+          live,
+          slug: 'aircraft',
+        };
+      }
+    }
+
+    // 4. Default camera framing (Near Space vs Earth orbital view)
+    const camPos = this.R.camera.position;
+    const camD = camPos.length();
+    if (camD > 20) {
+      const km = camD * EARTH_RADIUS_KM;
+      return {
+        title: sb.snapFocusNearSpace,
+        coords: `${sb.snapDistLabel} ${(km / LD_KM).toFixed(2)} LD · ${nf0.format(km)} km`,
+        source: 'JPL HORIZONS · EPHEMERIS',
+        timestampMs: now,
+        statusTag,
+        live,
+        slug: 'near-space',
+      };
+    }
+    const ll = nadirLatLonOf(camPos, this.rig.earthAngle);
+    const altKm = Math.max(0, (camD - 1) * EARTH_RADIUS_KM);
+    return {
+      title: sb.snapFocusEarth,
+      coords: latLon(ll.lat, ll.lon),
+      metric: `${sb.snapAltLabel} ${nf0.format(altKm)} km`,
+      source: sb.snapSourceDefault,
+      timestampMs: now,
+      statusTag,
+      live,
+      slug: 'earth',
+    };
+  }
+
   // --------------------------------------------------------------- input ----
   private bindInput() {
     const canvas = this.R.renderer.domElement;
     this.rig.onUserInput = () => {
       if (this.touring) this.stopTour();
+      if (this.broadcast?.active) this.broadcast.onUserInteract();
       if (this.following && this.rig.view.kind !== 'target') this.following = null;
     };
     this.rig.onClick = (x, y) => {
+      if (this.broadcast?.active) return;
       if (this.skyMode) {
         const hit = this.pickAt(x, y, 16);
         if (hit?.kind === 'satellite') this.select(hit, false);
@@ -1323,6 +1670,7 @@ export class App {
       } else if (this.selection) this.select(null, false);
     };
     this.rig.onHover = (x, y) => {
+      if (this.broadcast?.active) return;
       const now = performance.now();
       if (now - this.lastHover < 40) return;
       this.lastHover = now;
@@ -1343,13 +1691,23 @@ export class App {
 
     window.addEventListener('keydown', (e) => {
       this.tooltip.classList.remove('on');
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const tag = (e.target as HTMLElement).tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       const k = e.key.toLowerCase();
       if (k === '/') {
+        if (this.broadcast?.active) return;
         e.preventDefault();
         (document.querySelector('.search input') as HTMLInputElement)?.focus();
       } else if (k === 'escape') {
+        if (this.snapshot?.isOpen) {
+          this.snapshot.close();
+          return;
+        }
+        if (this.broadcast?.active) {
+          this.broadcast.stop();
+          return;
+        }
         if (this.sources.classList.contains('open')) {
           this.sources.classList.remove('open');
           return;
@@ -1361,14 +1719,28 @@ export class App {
         }
         if (this.following) this.toggleFollow(this.following);
         else this.select(null, false);
+      } else if (k === 'b') this.toggleBroadcast();
+      else if (k === 'p') {
+        e.preventDefault();
+        void this.snapshot.capture(e.shiftKey ? 'clean' : 'poster');
+      } else if (k === 'f' && this.broadcast?.active) {
+        if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+        else void document.documentElement.requestFullscreen?.().catch(() => {});
+      } else if (k === 'arrowright' && this.broadcast?.active) {
+        e.preventDefault();
+        this.broadcast.step(1);
+      } else if (k === 'arrowleft' && this.broadcast?.active) {
+        e.preventDefault();
+        this.broadcast.step(-1);
       } else if (k === 'l') clock.goLive();
       else if (k === 't') this.tourBtn.click();
       else if (k === 'm') this.soundBtn.click();
-      else if (k === 'h') this.toggleChrome();
+      else if (k === 'h' && !this.broadcast?.active) this.toggleChrome();
       else if (k === ' ') {
         e.preventDefault();
-        clock.setRate(clock.rate === 0 ? 1 : 0);
-      } else if (k >= '0' && k <= '9') {
+        if (this.broadcast?.active) this.broadcast.togglePause();
+        else clock.setRate(clock.rate === 0 ? 1 : 0);
+      } else if (k >= '0' && k <= '9' && !this.broadcast?.active) {
         const btns = this.rail.querySelectorAll<HTMLButtonElement>(':scope > button.layer');
         btns[k === '0' ? btns.length - 1 : Number(k) - 1]?.click();
       } else if (k === 'q') this.rig.rotateBy(-15);
@@ -1480,6 +1852,10 @@ export class App {
 
   private updateLabels() {
     const used = new Set<string>();
+    if (this.broadcast?.active) {
+      this.pruneLabels(used);
+      return;
+    }
     const place = (key: string, cls: string, world: Vector3, content: () => (HTMLElement | string)[]) => {
       const s = toScreen(world, this.ctx);
       if (!s) return;
@@ -1976,12 +2352,18 @@ export class App {
     this.sky.update(ctx.t);
     for (const l of this.layers) l.update(ctx);
     this.cis.update(ctx, this.moonPos, this.skyMode);
+    this.broadcast?.update(dt);
     this.rig.update(dt);
     this.spacecraft.update({
       ctx,
       sats: this.sats,
       selectedSatIndex: this.selection?.kind === 'satellite' ? (this.selection.data as SatState).index : -1,
-      followedSatIndex: this.following?.kind === 'satellite' ? (this.following.data as SatState).index : -1,
+      followedSatIndex:
+        this.broadcastSatIndex >= 0
+          ? this.broadcastSatIndex
+          : this.following?.kind === 'satellite'
+            ? (this.following.data as SatState).index
+            : -1,
       pads: this.launches.pads,
       launchesVisible: this.launches.visible,
       selectedPadKey: this.selection?.kind === 'launch' ? this.selection.id : null,

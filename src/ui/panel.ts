@@ -16,6 +16,7 @@ import { ago, countdown, escapeHtml, flareClass, latLon, nf0, nf1, utcShortDate,
 import { eventCategoryLabel, feedInfo, launchStatusLabel, onLangChange, satGroupLabel, tr } from './i18n';
 import { trd } from './i18n-deep';
 import { trp } from './i18n-physio';
+import { trh } from './i18n-human';
 
 export interface PanelHooks {
   flyToLatLon(lat: number, lon: number, dist?: number): void;
@@ -50,10 +51,14 @@ export interface PanelHooks {
   physioDossier(p: Pick): HTMLElement;
   /** Climatology & Biogeography live weather + 12-month climatogram dossier. */
   climateDossier(): HTMLElement;
+  /** Political & economic "World" tab (search, rankings, filters, quick compares). */
+  worldTab(rerender: () => void): HTMLElement;
+  /** Country / city / cable / trade / compare dossiers. */
+  humanDossier(p: Pick, live: (fn: () => void) => void): HTMLElement;
 }
 
-export type Tab = 'now' | 'sun' | 'launches' | 'news' | 'atlas';
-const TAB_IDS: Tab[] = ['now', 'sun', 'launches', 'news', 'atlas'];
+export type Tab = 'now' | 'sun' | 'launches' | 'news' | 'atlas' | 'world';
+const TAB_IDS: Tab[] = ['now', 'sun', 'launches', 'news', 'atlas', 'world'];
 const SDO_IDS = ['0193', '0171', '0304', '0131', 'HMIIC', 'HMIB'] as const;
 
 export class Panel {
@@ -89,7 +94,7 @@ export class Panel {
     this.tabsEl.setAttribute('aria-label', s.briefingAria);
     for (const b of this.tabsEl.querySelectorAll<HTMLButtonElement>('button')) {
       const id = b.dataset.tab as Tab;
-      b.textContent = id === 'atlas' ? trp().tabAtlas : s.tabs[id];
+      b.textContent = id === 'atlas' ? trp().tabAtlas : id === 'world' ? trh().tabWorld : s.tabs[id];
     }
   }
 
@@ -129,6 +134,7 @@ export class Panel {
       launches: ['launches'],
       news: ['news'],
       atlas: [],
+      world: [],
     };
     if (deps[this.tab].includes(name)) this.render();
   }
@@ -153,6 +159,7 @@ export class Panel {
         launches: () => this.launches(),
         news: () => this.news(),
         atlas: () => this.hooks.atlasTab(() => this.refresh()),
+        world: () => this.hooks.worldTab(() => this.refresh()),
       }[this.tab]();
       this.body.append(v);
       this.body.scrollTop = keepScroll;
@@ -420,6 +427,8 @@ export class Panel {
     else if (p.kind === 'place') root.append(this.hooks.placeDossier((fn) => this.live.push(fn)));
     else if (p.kind === 'physio' || p.kind === 'interior') root.append(this.hooks.physioDossier(p));
     else if (p.kind === 'climate') root.append(this.hooks.climateDossier());
+    else if (p.kind === 'country' || p.kind === 'city' || p.kind === 'cable' || p.kind === 'trade' || p.kind === 'compare')
+      root.append(this.hooks.humanDossier(p, (fn) => this.live.push(fn)));
     return root;
   }
 

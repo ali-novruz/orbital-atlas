@@ -62,3 +62,11 @@ Tarayıcıda çalışan, canlı gerçek veriyle beslenen 3D Dünya / uzay / kür
 - Küresel Rüzgâr & Basınç + 3D Hücreler: Alizeler, Batı rüzgârları, Kutup rüzgârları, Jet akımları, mevsimsel yön değiştiren Muson akışları, hareketli ITCZ + basınç merkezleri ve 3D Hadley/Ferrel/Kutup atmosfer hücreleri.
 - Üret: `python -P -E scripts/build_climate.py` (ham zip dosyaları `%TEMP%\orbital_climate_raw` altında). Doğrula: `node scripts/verify_climate.mjs`.
 
+
+## Siyasi, Beşeri ve İktisadi Coğrafiya (2026-11-25)
+- Sınırlar: Natural Earth 1:50m Admin-0 (242 birim), `shapely.coverage_simplify` (ortak sınırlar aynı kalır) → `public/assets/countries.json` (delta-int halkalar) + `countries_index.rle` (4096×2048 8-bit ülke indeksi, RLE; tıklama O(1), GPU dolgu/vurgu).
+- Ülke faktları: **REST Countries artık API key istiyor (v3/v5 2026-11)** → onun açık veri kaynağı mledoze/countries (ODbL) build-time'da gömülü. AZ adlar Wikidata (ülke/şehir/başkent etiketleri; dil P220 / para birimi P498 SPARQL). Chrome'un Intl'inde `az` verisi yok → Intl.DisplayNames kullanma.
+- Canlı: `/api/worldbank` (WDI 8 gösterge, mrnev=1, 12 saat bellek), `/api/cable?id=` (TeleGeography detay, 24 saat), `/api/flag?cc=` (flagcdn PNG, 7 gün). `server/human.ts`: yalnız bellek, 2 dk hata backoff, redirect yok, bayt limiti; tazelik X-Fetched-At / X-Stale header'larında. Başkent havası mevcut `/api/climate` ile.
+- Şehirler: NE 1:10m populated places → başkentler + ≥1 mln + meqapolisler (≥10 mln, BMT WUP 2018 2025 tahmini) + Qafqaz (AZE/GEO/ARM ≥5k, çevre ≥100k) = 761. Ülke ataması poligon testiyle (NE'de Kapan AZE yazılı → `CITY_A3_FIX`).
+- Kablolar: TeleGeography cable-geo + landing-point-geo (CC BY-NC-SA 3.0, şematik). Ticaret: `searoute` (Eurostat MARNET) ile 10 deniz koridoru + Orta Dəhliz (dəmir yolu ayaqları qovşaq şəhərləri üzərindən, sxematik); 7 darboğaz rəqəmləri EIA (2026-03 rev.), SCA, ACP, Britannica.
+- Üret: `python -P -E scripts/build_human.py` (ham dosyalar `%TEMP%\orbital_human_raw`). Doğrula: `node scripts/verify_human.mjs shots/human` (izole .cache kopyası). Deep link: `?human=political,cities,cables,trade&country=AZE&compare=AZE,JPN` / `compare=city:Baku,city:London`.

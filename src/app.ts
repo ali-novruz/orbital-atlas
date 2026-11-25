@@ -41,6 +41,11 @@ import { trp } from './ui/i18n-physio';
 import { atlasTab, headline, interiorDossier, kindLabel, physioDossier, searchPhysio, type PhysioUiHooks } from './ui/physio-panel';
 import { trc } from './ui/i18n-climate';
 import { ClimateDock, climateDossier, type ClimateDockTab } from './ui/climate-panel';
+import { type CompareItem, HumanAtlas, itemPoint, placeName } from './layers/human/atlas';
+import type { Cable, Chokepoint, City, Corridor, Country } from './layers/human/data';
+import { haversineKm } from './layers/human/data';
+import { trh } from './ui/i18n-human';
+import { cableDossier, cityDossier, compareDossier, countryDist, countryDossier, fmtBig, tradeDossier, worldTab, type HumanUiHooks } from './ui/human-panel';
 import { trb } from './ui/i18n-broadcast';
 import type { BroadcastDirector } from './ui/broadcast';
 import type { SnapshotController, SnapshotTelemetry } from './ui/snapshot';
@@ -103,6 +108,8 @@ export class App {
   panel!: Panel;
   geoDock!: GeoDock;
   climateDock!: ClimateDock;
+  human!: HumanAtlas;
+  humanUi!: HumanUiHooks;
   timeline = new Timeline();
   selection: Pick | null = null;
   following: Pick | null = null;
@@ -233,7 +240,18 @@ export class App {
       this.climateDock?.render();
       if (this.selection?.kind === 'climate') this.panel.refresh();
     };
-    this.earth.group.add(...this.physio.groups, ...this.climate.groups);
+    this.human = new HumanAtlas(this.R.renderer.getPixelRatio());
+    this.human.setHeightMap(height);
+    this.human.ctxNow = () => this.ctx;
+    this.human.cities.ctxNow = () => this.ctx;
+    this.human.cables.ctxNow = () => this.ctx;
+    this.human.trade.ctxNow = () => this.ctx;
+    this.human.onChange = () => {
+      this.refreshRail();
+      this.refreshHumanPanel();
+    };
+    this.humanUi = this.makeHumanUi();
+    this.earth.group.add(...this.physio.groups, ...this.climate.groups, ...this.human.groups);
     this.earth.group.add(
       this.quakes.group,
       this.tectonics.group,
@@ -248,9 +266,10 @@ export class App {
     );
     this.sats.earthGroup = this.earth.group;
     this.R.scene.add(this.sky.group, this.sun.mesh, this.earth.group, this.atmosphere.mesh, this.moon.group, this.sats.group, this.spacecraft.group, this.cis.group);
-    this.layers = [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, ...this.physio.layers, ...this.climate.layers, this.events, this.aurora, this.launches, this.aircraft, this.sats];
+    this.layers = [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, ...this.physio.layers, ...this.climate.layers, ...this.human.layers, this.events, this.aurora, this.launches, this.aircraft, this.sats];
     relief.onElevationChange = () => {
       if (this.measure.points.length) this.measure.rebuild();
+      this.human.onReliefChange();
     };
     this.watch = new SkyWatch(this.sats, () => clock.now());
     this.watch.onChange = () => this.onWatchChange();
@@ -308,6 +327,30 @@ export class App {
       else if (tk.includes('biomes') || tk.includes('biome')) void this.toggleClimateLayer('biomes', true);
       if (tk.includes('winds') || tk.includes('wind')) void this.toggleClimateLayer('winds', true);
       if (tk.includes('probe')) this.toggleClimateProbe(true);
+    }
+    const humanParam = params.get('human');
+    if (humanParam !== null) {
+      const tk = (humanParam || 'political').split(',').map((x) => x.trim().toLowerCase());
+      if (tk.includes('political') || tk.includes('countries')) void this.toggleHumanLayer('political', true);
+      if (tk.includes('cities')) void this.toggleHumanLayer('cities', true);
+      if (tk.includes('cables')) void this.toggleHumanLayer('cables', true);
+      if (tk.includes('trade')) void this.toggleHumanLayer('trade', true);
+    }
+    const countryParam = params.get('country');
+    if (countryParam) {
+      void this.human.ensureCountries().then(() => {
+        const c = this.human.byA3.get(countryParam.toUpperCase());
+        if (c) this.select(this.human.countryPick(c));
+      });
+    }
+    const compareParam = params.get('compare');
+    if (compareParam) {
+      void Promise.all([this.human.ensureCountries(), this.human.ensureCities()]).then(() => {
+        const items = compareParam.split(',').map((tok) => this.resolveCompareToken(tok.trim()));
+        if (items[0]) this.human.setCompare('a', items[0]);
+        if (items[1]) this.human.setCompare('b', items[1]);
+        this.openCompare();
+      });
     }
     const probeParam = params.get('probe');
     if (probeParam) {
@@ -430,6 +473,7 @@ export class App {
         this.tectonics.setHeightMap(hm.tex);
         this.physio.setHeightMap(hm.tex);
         this.climate.setHeightMap(hm.tex);
+        this.human.setHeightMap(hm.tex);
         R.initTexture(hm.tex);
         performance.mark('atlas:height-hi');
       } catch (e) {
@@ -833,6 +877,8 @@ export class App {
               close: () => this.toggleInterior(false),
             })
           : physioDossier(p.data as PhysioItem, this.physioUi),
+      worldTab: () => worldTab(this.humanUi),
+      humanDossier: (p, live) => this.humanDossier(p, live),
       climateDossier: () =>
         climateDossier(this.climate, {
           probePoint: (lat, lon, label) => void this.probeClimatePoint(lat, lon, label, false),
@@ -902,6 +948,7 @@ export class App {
       this.geoDock.el,
       this.climateDock.el,
     );
+    this.watchUiBlockers([this.rail, this.panel.el, this.timeline.el]);
     this.skyNext.onclick = () => {
       const p = this.watch.upcoming()[0];
       if (p) this.watchPass(p);
@@ -1135,6 +1182,7 @@ export class App {
     rows.push(geoGroup);
     rows.push(this.physioRailGroup(layerRow));
     rows.push(this.climateRailGroup(layerRow));
+    rows.push(this.humanRailGroup(layerRow));
     rows.push(this.reliefRow());
     this.rail.replaceChildren(...rows);
     this.R.renderer.domElement.classList.toggle('measuring', this.measure.visible);
@@ -1347,6 +1395,238 @@ export class App {
     return p;
   }
 
+  // ------------------------------------------------ political, human & economic geography ----
+  private humanRailGroup(layerRow: (o: { label: string; color: string; on: boolean; meta: string; err?: string | null; toggle: () => void }) => HTMLElement) {
+    const s = trh();
+    const a = this.human;
+    const meta = (k: 'countries' | 'cities' | 'cables' | 'trade', ready: () => string, idle: string) =>
+      a.status[k] === 'loading' ? s.metaLoading : a.status[k] === 'ready' ? ready() : idle;
+    return h(
+      'div.rail-group',
+      { 'data-group': 'human' },
+      h('h2', {}, s.sectionTitle),
+      layerRow({
+        label: s.layerPolitical,
+        color: '#9fb6d8',
+        on: a.political.visible,
+        meta: meta('countries', () => s.metaPolitical(a.countries.length), s.metaPolitical(242)),
+        err: a.status.countries === 'error' ? a.errors.countries : null,
+        toggle: () => void this.toggleHumanLayer('political', !a.political.visible),
+      }),
+      layerRow({
+        label: s.layerCities,
+        color: '#ffd27a',
+        on: a.cities.visible,
+        meta: meta('cities', () => s.metaCities(a.cityList.filter((c) => a.cities.passes(c)).length), s.metaCities(761)),
+        err: a.status.cities === 'error' ? a.errors.cities : null,
+        toggle: () => void this.toggleHumanLayer('cities', !a.cities.visible),
+      }),
+      layerRow({
+        label: s.layerCables,
+        color: '#5fd4ff',
+        on: a.cables.visible,
+        meta: meta('cables', () => s.metaCables(a.cables.cables.length), s.metaCables(714)),
+        err: a.status.cables === 'error' ? a.errors.cables : null,
+        toggle: () => void this.toggleHumanLayer('cables', !a.cables.visible),
+      }),
+      layerRow({
+        label: s.layerTrade,
+        color: '#ff5d5d',
+        on: a.trade.visible,
+        meta: meta('trade', () => s.metaTrade(a.trade.corridors.length, a.trade.chokepoints.length), s.metaTrade(11, 7)),
+        err: a.status.trade === 'error' ? a.errors.trade : null,
+        toggle: () => void this.toggleHumanLayer('trade', !a.trade.visible),
+      }),
+      layerRow({
+        label: s.layerCompare,
+        color: '#6cf2ff',
+        on: a.compareOpen,
+        meta: a.compareOpen ? s.metaCompareOn : s.metaCompare,
+        toggle: () => (a.compareOpen ? this.select(null, false) : this.openCompare()),
+      }),
+    );
+  }
+
+  async toggleHumanLayer(k: 'political' | 'cities' | 'cables' | 'trade', on: boolean) {
+    const a = this.human;
+    try {
+      if (k === 'political') await a.setPoliticalVisible(on);
+      else if (k === 'cities') await a.setCitiesVisible(on);
+      else if (k === 'cables') await a.setCablesVisible(on);
+      else await a.setTradeVisible(on);
+    } catch (e) {
+      this.toast(trh().loadError, String((e as Error)?.message ?? e));
+    }
+    if (this.skyMode || this.physio.interior.active) for (const g of a.groups) g.visible = false;
+    this.refreshRail();
+    this.refreshHumanPanel();
+  }
+
+  /** Re-render the panel when it shows human-geography content; waits while the user is typing in it. */
+  private refreshHumanPanel() {
+    if (!this.panel) return;
+    const k = this.selection?.kind;
+    const relevant = k === 'country' || k === 'city' || k === 'cable' || k === 'trade' || k === 'compare' || (!this.panel.current && this.panel.currentTab === 'world');
+    if (!relevant) return;
+    const act = document.activeElement as HTMLElement | null;
+    if (act && act.tagName === 'INPUT' && this.panel.el.contains(act)) {
+      if (!this.humanRefreshPending) {
+        this.humanRefreshPending = true;
+        act.addEventListener(
+          'blur',
+          () => {
+            this.humanRefreshPending = false;
+            setTimeout(() => this.refreshHumanPanel(), 0);
+          },
+          { once: true },
+        );
+      }
+      return;
+    }
+    this.panel.refresh();
+  }
+  private humanRefreshPending = false;
+  /** Screen rects of the rail / panel / timeline (ResizeObserver-maintained, no per-frame layout reads). */
+  private uiBlockers: DOMRect[] = [];
+  private watchUiBlockers(els: HTMLElement[]) {
+    const update = () => (this.uiBlockers = els.filter((e) => e.offsetParent !== null).map((e) => e.getBoundingClientRect()));
+    const ro = new ResizeObserver(update);
+    for (const e of els) ro.observe(e);
+    addEventListener('resize', update);
+    update();
+  }
+
+  private makeHumanUi(): HumanUiHooks {
+    return {
+      atlas: this.human,
+      flyTo: (lat, lon, dist) => this.rig.flyTo({ kind: 'globe', lat, lon, dist: dist ?? 2 }, 2.4),
+      selectCountry: (c) => this.select(this.human.countryPick(c)),
+      selectCity: (c) => void this.selectCity(c),
+      selectCable: (c) => this.select(this.human.cables.cablePick(c)),
+      selectTrade: (kind, id) => void this.selectTrade(kind, id),
+      openCompare: (seed) => this.openCompare(seed),
+      layerOn: (k) => (k === 'political' ? this.human.political.visible : this.human[k].visible),
+      setLayer: (k, on) => void this.toggleHumanLayer(k, on),
+      rerender: () => this.refreshHumanPanel(),
+    };
+  }
+
+  private humanDossier(p: Pick, live: (fn: () => void) => void): HTMLElement {
+    if (p.kind === 'country') return countryDossier(p.data as Country, this.humanUi, live);
+    if (p.kind === 'city') return cityDossier(p.data as City, this.humanUi, live);
+    if (p.kind === 'cable') return cableDossier(p.data as Cable, this.humanUi);
+    if (p.kind === 'trade') return tradeDossier(p.data as { kind: 'corridor'; item: Corridor } | { kind: 'choke'; item: Chokepoint }, this.humanUi);
+    return compareDossier(this.humanUi, live);
+  }
+
+  private async selectCity(c: City) {
+    if (!this.human.cities.visible) await this.toggleHumanLayer('cities', true);
+    this.select(this.human.cities.cityPick(c));
+  }
+
+  private async selectTrade(kind: 'corridor' | 'choke', id: string) {
+    if (!this.human.trade.visible) await this.toggleHumanLayer('trade', true);
+    const t = this.human.trade;
+    if (kind === 'choke') {
+      const c = t.chokepoints.find((x) => x.id === id);
+      if (c) this.select(t.chokePick(c));
+    } else {
+      const c = t.corridors.find((x) => x.id === id);
+      if (c) {
+        this.select(t.corridorPick(c), false);
+        const leg = c.legs.reduce((a, b) => (b.pts.length > a.pts.length ? b : a), c.legs[0]);
+        const [lon, lat] = leg.pts[Math.floor(leg.pts.length / 2)];
+        this.rig.flyTo({ kind: 'globe', lat, lon, dist: Math.min(3.4, 1.6 + c.lengthKm / 9000) }, 2.6);
+      }
+    }
+  }
+
+  openCompare(seed?: CompareItem) {
+    void Promise.all([this.human.ensureCountries(), this.human.ensureCities()]).catch((e) => this.toast(trh().loadError, String(e?.message ?? e)));
+    if (seed) {
+      const cmp = this.human.compare;
+      const same = (x: CompareItem | null) => !!x && x.kind === seed.kind && x.c === seed.c;
+      if (!same(cmp.a) && !same(cmp.b)) {
+        if (cmp.mode !== seed.kind) this.human.setCompareMode(seed.kind);
+        this.human.setCompare('a', seed);
+      }
+    }
+    this.human.setCompareOpen(true);
+    this.select(this.human.comparePick(), false);
+  }
+
+  /** Item for a globe click in compare mode: the country under the point, or the nearest city within 400 km. */
+  private compareItemAt(lat: number, lon: number): CompareItem | null {
+    if (this.human.compare.mode === 'country') {
+      const c = this.human.countryAt(lat, lon);
+      return c ? { kind: 'country', c } : null;
+    }
+    let best: City | null = null;
+    let bd = 400;
+    for (const c of this.human.cityList) {
+      if (this.human.cities.visible && !this.human.cities.passes(c)) continue;
+      const d = haversineKm(lat, lon, c.lat, c.lon);
+      if (d < bd) {
+        bd = d;
+        best = c;
+      }
+    }
+    return best ? { kind: 'city', c: best } : null;
+  }
+
+  /** "AZE" → country, "city:Baku" → city (deep links). */
+  private resolveCompareToken(tok: string): CompareItem | null {
+    if (/^city:/i.test(tok)) {
+      const n = tok.slice(5).toLowerCase();
+      const c = this.human.cityList.find((x) => x.name.en.toLowerCase() === n || (x.name.az ?? '').toLowerCase() === n);
+      return c ? { kind: 'city', c } : null;
+    }
+    const c = this.human.byA3.get(tok.toUpperCase());
+    return c ? { kind: 'country', c } : null;
+  }
+
+  private syncHumanSelection(p: Pick | null, prev: Pick | null) {
+    const a = this.human;
+    if (p?.kind !== 'compare' && a.compareOpen) a.setCompareOpen(false);
+    a.selectCountry(p?.kind === 'country' ? (p.data as Country) : null);
+    if (p?.kind !== 'compare') a.cities.select(p?.kind === 'city' ? (p.data as City).id : null);
+    a.cables.select(p?.kind === 'cable' ? (p.data as Cable).id : null);
+    const td = p?.kind === 'trade' ? (p.data as { kind: 'corridor' | 'choke'; item: { id: string } }) : null;
+    a.trade.select(td?.kind ?? null, td?.item.id ?? null);
+    if (p?.kind === 'country') void a.ensureWorldBank();
+    if (prev?.kind === 'compare' && p?.kind !== 'compare') this.refreshRail();
+  }
+
+  private humanTooltip(p: Pick): (HTMLElement | string)[] {
+    const s = trh();
+    if (p.kind === 'country') {
+      const c = p.data as Country;
+      const pop = this.human.wb?.data[c.a3]?.pop;
+      const cap = c.capital ? placeName(c.capital) : null;
+      return [h('div.tt', {}, placeName(c.name)), h('div.dim.num', {}, [cap ? `${s.capital}: ${cap}` : null, pop ? fmtBig(pop[0], 1) : null].filter(Boolean).join(' · ') || s.kindCountry)];
+    }
+    if (p.kind === 'city') {
+      const c = p.data as City;
+      return [h('div.tt', {}, placeName(c.name)), h('div.dim.num', {}, `${s.kindCity} · ${fmtBig(c.pop, 1)}`)];
+    }
+    if (p.kind === 'cable') return [h('div.tt', {}, (p.data as Cable).name), h('div.dim', {}, s.kindCable)];
+    const t = p.data as { kind: 'corridor'; item: Corridor } | { kind: 'choke'; item: Chokepoint };
+    return [h('div.tt', {}, t.item.name[getLang()]), h('div.dim', {}, t.kind === 'choke' ? s.kindChoke : `${s.kindCorridor} · ${s.corridorKinds[t.item.kind]}`)];
+  }
+
+  /** A / B tags at both ends of the compare arc. */
+  private compareLabels(items: { key: string; cls: string; world: Vector3; text: string; color?: string }[]) {
+    const a = this.human;
+    if (!a.compareOpen || !a.arc.active || this.skyMode) return;
+    for (const slot of ['a', 'b'] as const) {
+      const it = a.compare[slot];
+      if (!it) continue;
+      const pt = itemPoint(it)!;
+      const w = latLonWorld(pt.lat, pt.lon, relief.markerR(pt.lat, pt.lon, 1.004), this.ctx.earthMatrix);
+      items.push({ key: `cmp-${slot}-${pt.lat},${pt.lon}`, cls: `.cmp-lbl.${slot}`, world: w, text: `${slot.toUpperCase()} · ${placeName(it.c.name)}` });
+    }
+  }
+
   /** World-space pick ray through a screen point. */
   private rayAt(x: number, y: number) {
     const cam = this.R.camera;
@@ -1393,6 +1673,10 @@ export class App {
       this.physio.currents,
       this.physio.landforms,
       this.climate.koppen,
+      this.human.political,
+      this.human.cities,
+      this.human.cables,
+      this.human.trade,
       this.climate.biomes,
       this.climate.winds,
       this.events,
@@ -1404,9 +1688,11 @@ export class App {
     if (on) {
       for (const l of overlays) l.group.visible = false;
       this.climate.pinGroup.visible = false;
+      this.human.arc.group.visible = false;
     } else if (!this.skyMode) {
       for (const l of overlays) l.setVisible(l.visible);
       if (this.climate.probe) this.climate.pinGroup.visible = true;
+      this.human.arc.group.visible = this.human.arc.active;
     }
   }
 
@@ -1551,6 +1837,18 @@ export class App {
       if (hit(e.title)) out.push({ label: e.title, kind: eventCategoryLabel(e.category), go: () => this.selectEvent(e) });
     }
     if (this.physio.status === 'idle' && s.length >= 2) void this.physio.ensure().catch(() => {});
+    if (s.length >= 2) {
+      if (this.human.status.countries === 'idle') void this.human.ensureCountries().catch(() => {});
+      if (this.human.status.cities === 'idle') void this.human.ensureCities().catch(() => {});
+      const sh = trh();
+      for (const it of this.human.search(q, 6)) {
+        if (it.kind === 'country') out.push({ label: placeName(it.c.name), kind: sh.kindCountry, go: () => this.select(this.human.countryPick(it.c)) });
+        else {
+          const ctry = it.c.a3 ? this.human.byA3.get(it.c.a3) : null;
+          out.push({ label: [placeName(it.c.name), ctry ? placeName(ctry.name) : null].filter(Boolean).join(', '), kind: sh.kindCity, go: () => void this.selectCity(it.c) });
+        }
+      }
+    }
     for (const it of searchPhysio(this.physio.data, s, 6)) {
       out.push({ label: it.item.name[getLang()], kind: kindLabel(it), go: () => this.selectPhysio(it) });
     }
@@ -1607,6 +1905,7 @@ export class App {
     this.aircraft.select(p?.kind === 'aircraft' ? p.id : null);
     this.sats.select(p?.kind === 'satellite' ? (p.data as SatState).index : -1);
     this.physio.select(p);
+    this.syncHumanSelection(p, prev);
     if (!p && prev?.kind === 'climate') {
       this.climate.clearProbe();
       this.climate.probeMode = false;
@@ -1640,6 +1939,14 @@ export class App {
         this.rig.flyTo({ kind: 'globe', lat: this.climate.probe.lat, lon: this.climate.probe.lon, dist: 2.2 }, 2.2);
       }
       return;
+    } else if (p.kind === 'country') {
+      const c = p.data as Country;
+      this.rig.flyTo({ kind: 'globe', lat: c.label[1], lon: c.label[0], dist: countryDist(c) }, 2.6);
+    } else if (p.kind === 'compare') {
+      return;
+    } else if (p.kind === 'city') {
+      const c = p.data as City;
+      this.rig.flyTo({ kind: 'globe', lat: c.lat, lon: c.lon, dist: 1.45 }, 2.4);
     } else if (p.kind === 'physio') {
       const v = this.physio.viewOf(p.data as PhysioItem);
       this.rig.flyTo({ kind: 'globe', lat: v.lat, lon: v.lon, dist: v.dist }, 2.6);
@@ -2343,6 +2650,16 @@ export class App {
           }
         }
       }
+      // Compare mode: clicks on the globe fill the empty slot (country under the cursor / nearest city).
+      if (this.human.compareOpen && (!this.human.compare.a || !this.human.compare.b)) {
+        const ll = this.surfaceAt(x, y);
+        const it = ll ? this.compareItemAt(ll.lat, ll.lon) : null;
+        if (it) {
+          this.human.addCompare(it);
+          sound.tick();
+          return;
+        }
+      }
       // Explicit Climate Probe mode or open Climate Dock captures globe clicks directly so 15k satellites don't steal clicks
       if (this.climate.probeMode || (this.climateDock && !this.climateDock.el.hidden && !this.climateDock.collapsed)) {
         const ll = this.surfaceAt(x, y);
@@ -2361,11 +2678,26 @@ export class App {
           return;
         }
       }
-      const hit = this.pickAt(x, y, 14);
+      let hit = this.pickAt(x, y, 14);
+      // With the political map on, a click on a country beats a satellite flying over it.
+      if (hit?.kind === 'satellite' && this.human.political.visible) {
+        const sll = this.surfaceAt(x, y);
+        const sc = sll ? this.human.countryAt(sll.lat, sll.lon) : null;
+        if (sc) hit = this.human.countryPick(sc);
+      }
       if (hit) {
         if (hit.kind === 'satellite') this.select(hit, false);
         else this.select(hit);
         return;
+      }
+      // Political map: the country under the cursor
+      if (this.human.political.visible) {
+        const pll = this.surfaceAt(x, y);
+        const pc = pll ? this.human.countryAt(pll.lat, pll.lon) : null;
+        if (pc) {
+          this.select(this.human.countryPick(pc), false);
+          return;
+        }
       }
       // Open water of a great lake
       const wll = this.physio.hydro.visible ? this.surfaceAt(x, y) : null;
@@ -2394,6 +2726,18 @@ export class App {
         if (ih) hit = this.physio.interiorPick(ih.layer);
       }
       this.physio.hover(hit);
+      this.human.cities.hover(hit?.kind === 'city' ? (hit.data as City).id : null);
+      this.human.cables.hover(hit?.kind === 'cable' ? (hit.data as Cable).id : null);
+      this.human.trade.hover(
+        hit?.kind === 'trade' ? (hit.data as { kind: 'corridor' | 'choke' }).kind : null,
+        hit?.kind === 'trade' ? (hit.data as { item: { id: string } }).item.id : null,
+      );
+      if (this.human.political.visible && (!hit || hit.kind === 'satellite')) {
+        const hll = this.surfaceAt(x, y);
+        const hc = hll ? this.human.countryAt(hll.lat, hll.lon) : null;
+        this.human.political.setHover(hc?.i ?? 0);
+        if (hc) hit = this.human.countryPick(hc);
+      } else this.human.political.setHover(0);
       this.sats.hover(hit?.kind === 'satellite' ? (hit.data as SatState).index : -1);
       this.cis.hoverId = hit?.kind === 'asteroid' ? hit.id : null;
       canvas.classList.toggle('pointing', !!hit);
@@ -2545,6 +2889,7 @@ export class App {
       const hl = headline(it);
       return [h('div.tt', {}, it.item.name[getLang()]), h('div.dim.num', {}, hl ? `${kindLabel(it)} · ${hl}` : kindLabel(it))];
     }
+    if (p.kind === 'country' || p.kind === 'city' || p.kind === 'cable' || p.kind === 'trade') return this.humanTooltip(p);
     if (p.kind === 'interior') {
       const l = INTERIOR.find((x) => x.id === p.data)!;
       return [h('div.tt', {}, l.name[getLang()]), h('div.dim.num', {}, `${l.top}–${l.bottom} km · ${l.state[getLang()]}`)];
@@ -2629,7 +2974,11 @@ export class App {
       !isDeep(sel) &&
       sel.kind !== 'physio' &&
       sel.kind !== 'interior' &&
-      sel.kind !== 'climate'
+      sel.kind !== 'climate' &&
+      sel.kind !== 'country' &&
+      sel.kind !== 'city' &&
+      sel.kind !== 'compare' &&
+      !sel.id.startsWith('choke:')
     ) {
       const title =
         sel.kind === 'quake'
@@ -2642,7 +2991,11 @@ export class App {
                 ? tr().theMoon
                 : sel.kind === 'jwst'
                   ? tr().jwstShort
-                  : String((sel.data as any)?.row?.[1] || sel.id);
+                  : sel.kind === 'cable'
+                    ? (sel.data as Cable).name
+                    : sel.kind === 'trade'
+                      ? (sel.data as { item: Corridor }).item.name[getLang()]
+                      : String((sel.data as any)?.row?.[1] || sel.id);
       if (!(sel.kind === 'launch' && camPos.distanceTo(sel.world()) < 0.14)) {
         place(`sel-${sel.id}`, '.sel', sel.world(), () => [h('span.lt', {}, title)]);
       }
@@ -2699,6 +3052,22 @@ export class App {
     // Physical geography: landform / sea labels, and the selected river / lake / current
     if (!this.physio.interior.active) {
       geoItems.push(...this.physio.landforms.getLabels(this.ctx));
+      const humanItems = [...this.human.political.getLabels(this.ctx), ...this.human.trade.getLabels(this.ctx), ...this.human.cities.getLabels(this.ctx)];
+      // Keep globe names from sliding under the layer rail, the panel and the timeline.
+      // Country names (centred) reserve their box first; city / chokepoint names that would overlap one are dropped.
+      const boxes: { x0: number; y0: number; x1: number; y1: number }[] = [];
+      for (const it of humanItems) {
+        const sp = toScreen(it.world, this.ctx);
+        if (!sp || this.uiBlockers.some((r) => sp.x > r.left - 8 && sp.x < r.right + 8 && sp.y > r.top - 4 && sp.y < r.bottom + 18)) continue;
+        const ctry = it.cls.startsWith('.ctry-lbl');
+        const hot = it.cls.includes('.sel');
+        const w = it.text.length * (ctry ? 8 : 6.5) + 6;
+        const box = ctry ? { x0: sp.x - w / 2, y0: sp.y - 22, x1: sp.x + w / 2, y1: sp.y - 4 } : { x0: sp.x - w / 2, y0: sp.y - 24, x1: sp.x + w / 2, y1: sp.y - 6 };
+        if (!ctry && !hot && boxes.some((q) => q.x0 < box.x1 && q.x1 > box.x0 && q.y0 < box.y1 && q.y1 > box.y0)) continue;
+        boxes.push(box);
+        geoItems.push(it);
+      }
+      this.compareLabels(geoItems);
       if (sel?.kind === 'physio' && !sel.id.startsWith('landform:')) {
         const it = sel.data as PhysioItem;
         geoItems.push({ key: `psel-${sel.id}`, cls: '.sel.physio-lbl', world: sel.world(), text: it.item.name[getLang()] });
@@ -2888,8 +3257,9 @@ export class App {
     if (on) this.earth.setCloudsVisible(false);
     else {
       this.earth.setCloudsVisible(!this.cloudsUserOff);
-      for (const l of [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, ...this.physio.layers, ...this.climate.layers, this.events, this.aurora, this.launches, this.aircraft])
+      for (const l of [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, ...this.physio.layers, ...this.climate.layers, this.human.political, ...this.human.layers, this.events, this.aurora, this.launches, this.aircraft])
         l.setVisible(l.visible);
+      this.human.arc.group.visible = this.human.arc.active;
       if (this.climate.probe) this.climate.pinGroup.visible = true;
     }
     this.tooltip.classList.remove('on');
@@ -2922,7 +3292,7 @@ export class App {
     sc.local.visible = onGround;
     sc.globe.visible = !this.skyMode;
     if (this.skyMode) {
-      for (const g of [this.quakes.group, this.tectonics.group, this.graticule.group, this.timezones.group, this.seasons.group, this.measure.group, this.physio.hydro.group, this.physio.currents.group, this.physio.landforms.group, ...this.climate.groups, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group])
+      for (const g of [this.quakes.group, this.tectonics.group, this.graticule.group, this.timezones.group, this.seasons.group, this.measure.group, this.physio.hydro.group, this.physio.currents.group, this.physio.landforms.group, ...this.climate.groups, ...this.human.groups, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group])
         g.visible = false;
       this.planets.update(this.ctx.date);
     }
@@ -3144,6 +3514,7 @@ export class App {
     this.sky.update(ctx.t);
     this.physio.update(ctx);
     this.climate.update(ctx);
+    this.human.update(ctx);
     this.climateDock?.syncPlayingMonth();
     for (const l of this.layers) l.update(ctx);
     this.cis.update(ctx, this.moonPos, this.skyMode);

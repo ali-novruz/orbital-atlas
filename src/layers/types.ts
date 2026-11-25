@@ -12,7 +12,7 @@ export interface FrameCtx {
   height: number;
 }
 
-export type PickKind = 'quake' | 'event' | 'satellite' | 'launch' | 'aircraft' | 'moon' | 'sun' | 'place' | 'jwst' | 'asteroid' | 'lpoint' | 'probe' | 'physio' | 'interior' | 'climate';
+export type PickKind = 'quake' | 'event' | 'satellite' | 'launch' | 'aircraft' | 'moon' | 'sun' | 'place' | 'jwst' | 'asteroid' | 'lpoint' | 'probe' | 'physio' | 'interior' | 'climate' | 'country' | 'city' | 'cable' | 'trade' | 'compare';
 
 export interface Pick {
   kind: PickKind;

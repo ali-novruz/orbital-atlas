@@ -3,21 +3,58 @@
  *
  * Route: /api/climate?lat=<deg>&lon=<deg>
  *  - Live current conditions: Open-Meteo Forecast API (15 min in-memory TTL cache)
- *  - 12-month normals (2015–2024 ERA5 reanalysis): Open-Meteo Archive API (24 h in-memory TTL cache)
+ *  - 12-month normals (2015–2024 ERA5 reanalysis): Open-Meteo Archive API. A finished historical period never
+ *    changes, so normals are kept on disk without expiry (`.cache/era5/<cell>.json`, override with ATLAS_ERA5_DIR)
+ *    and survive restarts: each 0.05° cell costs one archive request, ever. The archive has a per-IP daily quota.
  *
- * Cached strictly in memory (LRU) — never writes to `.cache/` on disk.
- * Honesty rule: if an upstream fails, returns the last cached copy with `stale: true`; if never cached,
- * returns 502 with the upstream error. Nothing is ever synthesised.
+ * Live weather is cached in memory only (LRU).
+ * Honesty rule: if an upstream fails, returns the last cached copy with `stale: true`; if never cached, the field
+ * is null and `codes` says why ('quota' | 'unreachable' | 'upstream') so the UI can explain it in the user's
+ * language. Nothing is ever synthesised.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { endCompressed } from './compress';
 
 const UA = 'OrbitalAtlas/1.0 (climatology gateway; contact via repo)';
 const CURRENT_TTL_MS = 15 * 60_000;
-const NORMALS_TTL_MS = 24 * 3600_000;
 const MAX_CACHE = 400;
 const ARCHIVE_START = '2015-01-01';
 const ARCHIVE_END = '2024-12-31';
+const PERIOD = `${ARCHIVE_START.slice(0, 4)}–${ARCHIVE_END.slice(0, 4)}`;
+const NORMALS_FORMAT = 1;
+/** ERA5 normals on disk. Default: <cache dir>/era5 (ATLAS_CACHE_DIR or .cache). QA probes point it at the real one. */
+const ERA5_DIR = path.resolve(process.cwd(), process.env.ATLAS_ERA5_DIR ?? path.join(process.env.ATLAS_CACHE_DIR ?? '.cache', 'era5'));
+/** API origins (overridable so scripts/verify_server.mjs can stand in a local upstream that answers 429). */
+const ARCHIVE_ORIGIN = process.env.ATLAS_OPEN_METEO_ARCHIVE ?? 'https://archive-api.open-meteo.com';
+const FORECAST_ORIGIN = process.env.ATLAS_OPEN_METEO_FORECAST ?? 'https://api.open-meteo.com';
+
+/** Why an upstream gave no data: quota exhausted (HTTP 429), not reachable (network, timeout, 5xx), or other. */
+export type UpstreamCode = 'quota' | 'unreachable' | 'upstream';
+class UpstreamError extends Error {
+  constructor(
+    message: string,
+    readonly code: UpstreamCode,
+    /** Epoch ms after which a retry can succeed (quota windows), else null. */
+    readonly retryAt: number | null = null,
+  ) {
+    super(message);
+  }
+}
+const codeOf = (e: unknown): UpstreamCode => (e instanceof UpstreamError ? e.code : 'upstream');
+
+/** Open-Meteo names the exhausted window in its 429 reason ("Daily / Hourly / Minutely API request limit exceeded"). */
+function quotaRetryAt(reason: string, now = Date.now()): number {
+  if (/daily/i.test(reason)) {
+    const d = new Date(now);
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+  }
+  if (/hourly/i.test(reason)) return (Math.floor(now / 3600_000) + 1) * 3600_000;
+  if (/minutely/i.test(reason)) return now + 60_000;
+  return now + 10 * 60_000;
+}
 
 export interface CurrentWeather {
   time: string;
@@ -69,7 +106,13 @@ interface CacheBox<T> {
 const currentCache = new Map<string, CacheBox<CurrentWeather>>();
 const normalsCache = new Map<string, CacheBox<ClimateNormals>>();
 const inflightCurrent = new Map<string, Promise<CurrentWeather>>();
-const inflightNormals = new Map<string, Promise<ClimateNormals>>();
+const inflightNormals = new Map<string, Promise<{ data: ClimateNormals; hit: boolean }>>();
+/** Set by an archive 429: every cell waits for the quota window instead of re-asking (and failing) per click. */
+let normalsBlocked: UpstreamError | null = null;
+let currentBlocked: UpstreamError | null = null;
+/** Keep the longest open quota window (a later, shorter 429 must not shorten a daily block). */
+const widerBlock = (cur: UpstreamError | null, e: UpstreamError) => (cur && Date.now() < cur.retryAt! && cur.retryAt! >= e.retryAt! ? cur : e);
+const blocked = (b: UpstreamError | null) => !!b && Date.now() < b.retryAt!;
 
 function setLRU<T>(map: Map<string, CacheBox<T>>, key: string, data: T) {
   if (map.has(key)) map.delete(key);
@@ -81,42 +124,60 @@ function setLRU<T>(map: Map<string, CacheBox<T>>, key: string, data: T) {
 }
 
 async function getJson(url: string, timeoutMs = 18_000): Promise<any> {
-  let lastErr: unknown;
+  const host = new URL(url).host;
+  let lastErr: UpstreamError | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
-      const r = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: ctrl.signal });
+      let r: Response;
+      try {
+        r = await fetch(url, { headers: { 'User-Agent': UA, Accept: 'application/json' }, signal: ctrl.signal });
+      } catch (e: any) {
+        throw new UpstreamError(e?.name === 'AbortError' ? `timeout from ${host}` : `${host} unreachable: ${e?.message ?? e}`, 'unreachable');
+      }
       if (!r.ok) {
         const txt = await r.text().catch(() => '');
-        const err = new Error(`${r.status} ${r.statusText} from ${new URL(url).host}${txt ? `: ${txt.slice(0, 140)}` : ''}`);
-        if (r.status >= 500 && attempt === 0) {
-          lastErr = err;
-          await new Promise((res) => setTimeout(res, 450));
-          continue;
+        let reason = txt.slice(0, 140);
+        try {
+          reason = String(JSON.parse(txt).reason ?? reason);
+        } catch {
+          /* not JSON: keep the raw text */
         }
-        throw err;
+        const msg = `${r.status} ${r.statusText} from ${host}${reason ? `: ${reason}` : ''}`;
+        // A quota answer will not change on retry.
+        if (r.status === 429) throw new UpstreamError(msg, 'quota', quotaRetryAt(reason));
+        throw new UpstreamError(msg, r.status >= 500 ? 'unreachable' : 'upstream');
       }
-      return await r.json();
-    } catch (e: any) {
-      lastErr = e?.name === 'AbortError' ? new Error(`timeout from ${new URL(url).host}`) : e;
-      if (attempt === 0) {
-        await new Promise((res) => setTimeout(res, 450));
-        continue;
+      // The body streams after the headers: a timeout or reset while reading it is still "unreachable".
+      let body: string;
+      try {
+        body = await r.text();
+      } catch (e: any) {
+        throw new UpstreamError(e?.name === 'AbortError' ? `timeout reading ${host}` : `${host} connection lost: ${e?.message ?? e}`, 'unreachable');
       }
-      throw new Error(String((lastErr as any)?.message ?? lastErr));
+      try {
+        return JSON.parse(body);
+      } catch {
+        throw new UpstreamError(`invalid JSON from ${host}`, 'upstream');
+      }
+    } catch (e) {
+      const err = e instanceof UpstreamError ? e : new UpstreamError(String((e as Error)?.message ?? e), 'upstream');
+      if (err.code !== 'unreachable' || attempt === 1) throw err;
+      lastErr = err;
+      await new Promise((res) => setTimeout(res, 450));
     } finally {
       clearTimeout(timer);
     }
   }
-  throw new Error(String((lastErr as any)?.message ?? lastErr));
+  throw lastErr!;
 }
 
 const numOrNull = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 async function fetchCurrent(lat: number, lon: number): Promise<CurrentWeather> {
   const url =
-    `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
+    `${FORECAST_ORIGIN}/v1/forecast?latitude=${lat}&longitude=${lon}` +
     `&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,snowfall,weather_code,cloud_cover,pressure_msl,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m` +
     `&timezone=auto`;
   const j = await getJson(url, 15_000);
@@ -146,7 +207,7 @@ async function fetchCurrent(lat: number, lon: number): Promise<CurrentWeather> {
 
 async function fetchNormals(lat: number, lon: number): Promise<ClimateNormals> {
   const url =
-    `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lon}` +
+    `${ARCHIVE_ORIGIN}/v1/archive?latitude=${lat}&longitude=${lon}` +
     `&start_date=${ARCHIVE_START}&end_date=${ARCHIVE_END}` +
     `&daily=temperature_2m_mean,temperature_2m_max,temperature_2m_min,precipitation_sum&timezone=GMT`;
   const j = await getJson(url, 22_000);
@@ -156,7 +217,7 @@ async function fetchNormals(lat: number, lon: number): Promise<ClimateNormals> {
   const tMaxs: (number | null)[] = d?.temperature_2m_max ?? [];
   const tMins: (number | null)[] = d?.temperature_2m_min ?? [];
   const precs: (number | null)[] = d?.precipitation_sum ?? [];
-  if (!times.length) throw new Error('empty ERA5 archive series from open-meteo');
+  if (!times.length) throw new UpstreamError('empty ERA5 archive series from open-meteo', 'upstream');
 
   // Aggregate daily observations by calendar month (0..11) across all available years in the 10-year window.
   const sumMean = new Float64Array(12);
@@ -231,7 +292,7 @@ async function fetchNormals(lat: number, lon: number): Promise<ClimateNormals> {
   }
 
   return {
-    period: `${ARCHIVE_START.slice(0, 4)}–${ARCHIVE_END.slice(0, 4)}`,
+    period: PERIOD,
     years: yearsSeen.size || 10,
     elevation: numOrNull(j.elevation),
     months,
@@ -249,7 +310,7 @@ async function getCached<T>(
   key: string,
   ttlMs: number,
   loader: () => Promise<T>,
-): Promise<{ data: T; hit: boolean; stale: boolean; fetchedAt: number; error?: string }> {
+): Promise<{ data: T; hit: boolean; stale: boolean; fetchedAt: number; error?: string; code?: UpstreamCode; retryAt?: number | null }> {
   const existing = map.get(key);
   if (existing && Date.now() - existing.at < ttlMs) {
     return { data: existing.data, hit: true, stale: false, fetchedAt: existing.at };
@@ -269,9 +330,83 @@ async function getCached<T>(
     return { data, hit: false, stale: false, fetchedAt: Date.now() };
   } catch (err: any) {
     const msg = String(err?.message ?? err);
-    if (existing) return { data: existing.data, hit: true, stale: true, fetchedAt: existing.at, error: msg };
+    if (existing) return { data: existing.data, hit: true, stale: true, fetchedAt: existing.at, error: msg, code: codeOf(err), retryAt: err instanceof UpstreamError ? err.retryAt : null };
     throw err;
   }
+}
+
+const era5File = (key: string) => path.join(ERA5_DIR, `${key.replace(',', '_')}.json`);
+/** Normals of a cell from disk, or null if never fetched. A damaged file is reported and fetched again. */
+async function readNormals(key: string): Promise<ClimateNormals | null> {
+  const file = era5File(key);
+  let txt: string;
+  try {
+    txt = await readFile(file, 'utf8');
+  } catch (e: any) {
+    // Missing → never fetched. Locked / unreadable → reported here and fetched again (the live answer is valid).
+    if (e?.code !== 'ENOENT') console.error(`[api] cannot read ERA5 cache ${file}: ${e?.message ?? e}`);
+    return null;
+  }
+  try {
+    const j = JSON.parse(txt);
+    const d = j?.data;
+    const fin = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
+    const monthsOk =
+      Array.isArray(d?.months) && d.months.length === 12 && d.months.every((m: any, i: number) => m?.month === i + 1 && fin(m.tMean) && fin(m.tMax) && fin(m.tMin) && fin(m.precipMm));
+    if (j?.format !== NORMALS_FORMAT || d?.period !== PERIOD || !monthsOk || ![d.annualTempC, d.annualPrecipMm, d.tempRangeC, d.wettestMonth, d.driestMonth].every(fin))
+      throw new Error('unexpected format');
+    return j.data as ClimateNormals;
+  } catch (e: any) {
+    console.error(`[api] ERA5 cache ${file} is damaged (${e?.message ?? e}); fetching it again`);
+    return null;
+  }
+}
+
+async function writeNormals(key: string, data: ClimateNormals) {
+  const file = era5File(key);
+  await mkdir(ERA5_DIR, { recursive: true });
+  // Write-then-rename so a crash mid-write never leaves a torn file.
+  // Unique temp name: several servers may share this directory (QA probes do).
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(tmp, JSON.stringify({ format: NORMALS_FORMAT, savedAt: new Date().toISOString(), data }));
+    await rename(tmp, file);
+  } catch (e) {
+    await unlink(tmp).catch(() => {});
+    throw e;
+  }
+}
+
+/** ERA5 normals of a 0.05° cell: memory → disk (no expiry: the period is closed) → Open-Meteo archive. */
+function getNormals(key: string, lat: number, lon: number): Promise<{ data: ClimateNormals; hit: boolean }> {
+  const mem = normalsCache.get(key);
+  if (mem) {
+    setLRU(normalsCache, key, mem.data);
+    return Promise.resolve({ data: mem.data, hit: true });
+  }
+  let p = inflightNormals.get(key);
+  if (!p) {
+    p = (async () => {
+      const disk = await readNormals(key);
+      if (disk) return { data: disk, hit: true };
+      if (blocked(normalsBlocked)) throw normalsBlocked;
+      try {
+        const data = await fetchNormals(lat, lon);
+        await writeNormals(key, data).catch((e) => console.error(`[api] could not save ERA5 normals ${era5File(key)}: ${e?.message ?? e}`));
+        return { data, hit: false };
+      } catch (e) {
+        if (e instanceof UpstreamError && e.code === 'quota') normalsBlocked = widerBlock(normalsBlocked, e);
+        throw e;
+      }
+    })()
+      .then((r) => {
+        setLRU(normalsCache, key, r.data);
+        return r;
+      })
+      .finally(() => inflightNormals.delete(key));
+    inflightNormals.set(key, p);
+  }
+  return p;
 }
 
 function parseCoord(v: string | null, lo: number, hi: number): number {
@@ -314,23 +449,40 @@ export async function handleClimate(name: string, url: URL, res: ServerResponse,
   const key = snapKey(latR, lonR);
 
   const [curRes, normRes] = await Promise.allSettled([
-    getCached(currentCache, inflightCurrent, `c:${key}`, CURRENT_TTL_MS, () => fetchCurrent(latR, lonR)),
-    getCached(normalsCache, inflightNormals, `n:${key}`, NORMALS_TTL_MS, () => fetchNormals(latR, lonR)),
+    getCached(currentCache, inflightCurrent, `c:${key}`, CURRENT_TTL_MS, async () => {
+      if (blocked(currentBlocked)) throw currentBlocked;
+      try {
+        return await fetchCurrent(latR, lonR);
+      } catch (e) {
+        if (e instanceof UpstreamError && e.code === 'quota') currentBlocked = widerBlock(currentBlocked, e);
+        throw e;
+      }
+    }),
+    getNormals(key, latR, lonR),
   ]);
 
   const current = curRes.status === 'fulfilled' ? curRes.value : null;
   const normals = normRes.status === 'fulfilled' ? normRes.value : null;
   const curErr = curRes.status === 'rejected' ? String(curRes.reason?.message ?? curRes.reason) : current?.error;
-  const normErr = normRes.status === 'rejected' ? String(normRes.reason?.message ?? normRes.reason) : normals?.error;
+  const normErr = normRes.status === 'rejected' ? String(normRes.reason?.message ?? normRes.reason) : null;
+  const codes = {
+    current: curRes.status === 'rejected' ? codeOf(curRes.reason) : current?.code ?? null,
+    normals: normRes.status === 'rejected' ? codeOf(normRes.reason) : null,
+  };
+  const retryAt = {
+    current: curRes.status === 'rejected' ? (curRes.reason instanceof UpstreamError ? curRes.reason.retryAt : null) : current?.retryAt ?? null,
+    normals: normRes.status === 'rejected' && normRes.reason instanceof UpstreamError ? normRes.reason.retryAt : null,
+  };
 
   if (!current && !normals) {
     console.warn(`[api] climate (${latR},${lonR}): ${curErr || normErr}`);
-    sendJson(502, { error: curErr || normErr || 'Open-Meteo unavailable' });
+    sendJson(502, { error: curErr || normErr || 'Open-Meteo unavailable', codes, retryAt });
     return true;
   }
+  if (normErr) console.warn(`[api] ERA5 normals (${latR},${lonR}): ${normErr}`);
 
-  const stale = Boolean(current?.stale || normals?.stale);
-  const fetchedAt = current?.fetchedAt ?? normals?.fetchedAt ?? Date.now();
+  const stale = Boolean(current?.stale);
+  const fetchedAt = current?.fetchedAt ?? Date.now();
   sendJson(
     200,
     {
@@ -345,6 +497,8 @@ export async function handleClimate(name: string, url: URL, res: ServerResponse,
       current: current?.data ?? null,
       normals: normals?.data ?? null,
       errors: curErr || normErr ? { current: curErr ?? null, normals: normErr ?? null } : null,
+      codes,
+      retryAt,
     },
     {
       'X-Fetched-At': String(fetchedAt),

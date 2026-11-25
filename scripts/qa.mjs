@@ -1,0 +1,29 @@
+/**
+ * Release QA: every verification suite in sequence, against the current dist/ build (npm run qa builds first).
+ * Each suite starts its own server on an isolated copy of .cache/ (ERA5 normals are shared with .cache/era5;
+ * tle.* and the other feeds are never written). Exit code 1 if any suite fails.
+ * Usage: node scripts/qa.mjs [suite …]   (suites: server, e2e, studio, human, climate, physio)
+ */
+import { spawnSync } from 'node:child_process';
+
+const SUITES = {
+  server: ['scripts/verify_server.mjs'],
+  e2e: ['scripts/qa_e2e.mjs', 'shots/qa'],
+  studio: ['scripts/verify_studio.mjs'],
+  human: ['scripts/verify_human.mjs'],
+  climate: ['scripts/verify_climate.mjs'],
+  physio: ['scripts/verify_physio.mjs', 'auto', 'shots/physio'],
+};
+const pick = process.argv.slice(2);
+for (const p of pick) if (!(p in SUITES)) throw new Error(`unknown suite "${p}" (have: ${Object.keys(SUITES).join(', ')})`);
+const run = pick.length ? pick : Object.keys(SUITES);
+const out = [];
+for (const name of run) {
+  const t0 = Date.now();
+  console.log(`\n=== ${name}: node ${SUITES[name].join(' ')}`);
+  const r = spawnSync(process.execPath, SUITES[name], { stdio: 'inherit' });
+  out.push({ name, ok: r.status === 0, s: ((Date.now() - t0) / 1000).toFixed(0), code: r.status });
+}
+console.log('\n=== QA summary');
+for (const r of out) console.log(`${r.ok ? 'PASS' : 'FAIL'}  ${r.name.padEnd(8)} ${r.s} s${r.ok ? '' : `  (exit ${r.code})`}`);
+process.exit(out.every((r) => r.ok) ? 0 : 1);

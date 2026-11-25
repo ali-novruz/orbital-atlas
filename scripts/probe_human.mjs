@@ -6,6 +6,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch } from './perf/lib.mjs';
 
+// ERA5 normals are a closed historical period: probes share the real on-disk set (.cache/era5 only, never tle.*)
+// so repeated runs do not spend Open-Meteo's daily archive quota again.
+const ERA5_DIR = fileURLToPath(new URL('../.cache/era5', import.meta.url));
+
 const [query, js, shot] = process.argv.slice(2);
 const PORT = 5193;
 const rootDir = fileURLToPath(new URL('../', import.meta.url));
@@ -14,7 +18,7 @@ if (existsSync(path.join(rootDir, '.cache'))) cpSync(path.join(rootDir, '.cache'
 else mkdirSync(cacheDir, { recursive: true });
 const proc = spawn(process.execPath, [fileURLToPath(new URL('../node_modules/tsx/dist/cli.mjs', import.meta.url)), 'server/serve.ts'], {
   cwd: rootDir,
-  env: { ...process.env, PORT: String(PORT), ATLAS_CACHE_DIR: cacheDir },
+  env: { ...process.env, PORT: String(PORT), ATLAS_CACHE_DIR: cacheDir, ATLAS_ERA5_DIR: ERA5_DIR },
   stdio: 'ignore',
 });
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));

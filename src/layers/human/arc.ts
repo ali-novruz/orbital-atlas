@@ -114,6 +114,29 @@ export class CompareArc {
     this.group.visible = true;
   }
 
+  /**
+   * Points along the drawn bridge (Earth-local frame, incl. its lift and the two beacons), for camera framing.
+   * Same curve as rebuild(); empty when no arc is set.
+   */
+  framePoints(n = 32): Vector3[] {
+    if (this.ends.length !== 2) return [];
+    const [a, b] = this.ends;
+    const pa = latLonToLocal(a.lat, a.lon, 1, new Vector3());
+    const pb = latLonToLocal(b.lat, b.lon, 1, new Vector3());
+    const ang = Math.acos(Math.max(-1, Math.min(1, pa.dot(pb))));
+    const ra = relief.markerR(a.lat, a.lon, 1.002);
+    const rb = relief.markerR(b.lat, b.lon, 1.002);
+    const H = 0.012 + 0.16 * (ang / Math.PI);
+    const sinA = Math.sin(ang);
+    const out: Vector3[] = [];
+    for (let i = 0; i <= n; i++) {
+      const u = i / n;
+      const p = sinA < 1e-6 ? pa.clone() : pa.clone().multiplyScalar(Math.sin((1 - u) * ang) / sinA).addScaledVector(pb, Math.sin(u * ang) / sinA);
+      out.push(p.normalize().multiplyScalar(ra + (rb - ra) * u + H * Math.sin(Math.PI * u)));
+    }
+    return out;
+  }
+
   /** Re-lift onto the current relief exaggeration. */
   rebuild() {
     if (this.ends.length !== 2) return;

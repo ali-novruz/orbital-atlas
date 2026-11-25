@@ -94,7 +94,7 @@ export class CameraRig {
     deep: boolean;
   } | null = null;
   private lastEarthAngle = NaN;
-  private baseFov: number;
+  readonly baseFov: number;
   private fovTarget = 70;
   private lastInput = performance.now();
   private pointers = new Map<number, { x: number; y: number }>();
@@ -306,6 +306,11 @@ export class CameraRig {
       if (!isFinite(b)) return 0;
     }
     return MathUtils.clamp(b, 0, Math.acos(Math.min(1, 1 / Math.max(dist, 1.0001))) * 0.95);
+  }
+
+  /** Camera pose (position, look-at point, up) the rig settles into for a view, at the current Earth rotation. */
+  pose(view: View) {
+    return this.desired(view);
   }
 
   private desired(view: View): { pos: Vector3; look: Vector3; up: Vector3; quat?: Quaternion } {

@@ -6,6 +6,7 @@
  *  - Keeps base overlays mutually non-muddy (switching between Köppen & Biomes cleanly) while
  *    allowing Global Winds & Cells to layer seamlessly over either.
  */
+import type { UpstreamCode } from '../../ui/upstream-msg';
 import {
   AdditiveBlending,
   DataTexture,
@@ -84,6 +85,10 @@ export interface ClimateApiResponse {
   current: LiveWeatherData | null;
   normals: ClimateNormalsData | null;
   errors: { current: string | null; normals: string | null } | null;
+  /** Why a field is null: 'quota' (HTTP 429), 'unreachable' or 'upstream' (see src/ui/upstream-msg.ts). */
+  codes: { current: UpstreamCode | null; normals: UpstreamCode | null };
+  /** When a quota window ends (epoch ms), per field. */
+  retryAt: { current: number | null; normals: number | null };
 }
 
 export interface ClimateProbeState {
@@ -93,6 +98,9 @@ export interface ClimateProbeState {
   placeSub: string | null;
   loading: boolean;
   error: string | null;
+  /** Classified reasons per field when the whole request failed (both live weather and normals). */
+  errorCodes: { current: UpstreamCode | null; normals: UpstreamCode | null } | null;
+  errorRetryAt: { current: number | null; normals: number | null } | null;
   api: ClimateApiResponse | null;
   koppen: KoppenClass | null;
   biome: BiomeInfo | null;
@@ -248,6 +256,8 @@ export class ClimateAtlas {
       placeSub: labelOverride?.sub ?? null,
       loading: true,
       error: null,
+      errorCodes: null,
+      errorRetryAt: null,
       api: null,
       koppen: this.koppen.status === 'ready' ? (KOPPEN_BY_ID.get(this.koppen.sampleAt(lat, lon)) ?? null) : null,
       biome: this.biomes.status === 'ready' ? (BIOME_BY_ID.get(this.biomes.sampleAt(lat, lon)) ?? null) : null,
@@ -287,13 +297,19 @@ export class ClimateAtlas {
       const res = await fetch(`/api/climate?lat=${lat.toFixed(3)}&lon=${lon.toFixed(3)}`, { signal: ctrl.signal });
       const body = await res.json();
       if (this.probe !== state) return state;
-      if (!res.ok) throw new Error(body?.error || `${res.status} ${res.statusText}`);
+      if (!res.ok) {
+        state.errorCodes = body?.codes ?? null;
+        state.errorRetryAt = body?.retryAt ?? null;
+        throw new Error(body?.error || `${res.status} ${res.statusText}`);
+      }
       state.api = body as ClimateApiResponse;
       if (state.elevationM == null) {
         state.elevationM = state.api.current?.elevation ?? state.api.normals?.elevation ?? null;
       }
       state.loading = false;
       state.error = null;
+      state.errorCodes = null;
+      state.errorRetryAt = null;
       this.onChange?.();
     } catch (e: any) {
       if (ctrl.signal.aborted || this.probe !== state) return state;

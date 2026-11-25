@@ -13,7 +13,7 @@ import type { Pick } from '../layers/types';
 import { drawKp, drawSpark, drawXray } from './charts';
 import { h, ICONS, svgIcon } from './dom';
 import { ago, countdown, escapeHtml, flareClass, latLon, nf0, nf1, utcShortDate, utcStamp } from './format';
-import { eventCategoryLabel, feedInfo, launchStatusLabel, onLangChange, satGroupLabel, tr } from './i18n';
+import { eventCategoryLabel, feedInfo, launchStatusLabel, launchTitle, onLangChange, satGroupLabel, tr } from './i18n';
 import { trd } from './i18n-deep';
 import { trp } from './i18n-physio';
 import { trh } from './i18n-human';
@@ -212,7 +212,7 @@ export class Panel {
       const cd = this.liveText(h('div.countdown.num'), () => launchClock(next));
       s1.append(
         h('h2', { style: 'margin:0 0 6px' }, s.nextLaunch),
-        h('p.title.sm', {}, next.mission ?? next.name),
+        h('p.title.sm', {}, launchTitle(next)),
         h('p.kicker', {}, `${next.rocket} · ${next.provider}`),
         cd,
         h('p.muted', { style: 'margin:4px 0 0' }, `${next.location} · ${utcStamp(Date.parse(next.net))}${next.status ? ` · ${launchStatusLabel(next.statusName)}` : ''}`),
@@ -402,7 +402,7 @@ export class Panel {
             {
               onclick: () => (l.lat != null ? this.hooks.selectLaunchPad(`${l.lat.toFixed(3)},${l.lon!.toFixed(3)}`) : undefined),
             },
-            h('span', {}, l.mission ?? l.name),
+            h('span', {}, launchTitle(l)),
             cd,
             h('span.l2', {}, `${l.rocket} · ${l.location}${l.status && l.status !== 'Go' ? ` · ${launchStatusLabel(l.statusName)}` : ''}`),
           ),
@@ -560,7 +560,7 @@ export class Panel {
       const cd = this.liveText(h('div.countdown.num'), () => launchClock(x));
       sec.append(
         x.image ? h('img', { src: feedImage(x.image), alt: '', style: 'width:100%;height:150px;object-fit:cover;border-radius:10px;margin-bottom:10px;background:#0b1220', loading: 'lazy', onerror: (e: Event) => (e.target as HTMLElement).remove() }) : '',
-        h('p.title.sm', {}, x.mission ?? x.name),
+        h('p.title.sm', {}, launchTitle(x)),
         h('p.kicker', {}, `${x.rocket} · ${x.provider}`),
         cd,
       );

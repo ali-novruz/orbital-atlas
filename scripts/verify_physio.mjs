@@ -1,12 +1,15 @@
 // Visual + console check of the Physical Geography atlas in real Chrome (hardware GPU).
-// Usage: node scripts/verify_physio.mjs <baseUrl> <outDir> <scenario...>
+// Usage: node scripts/verify_physio.mjs [baseUrl|auto] [outDir] [scenario...]
+//   "auto" (default) starts an isolated production server (perf/lib.mjs); no scenarios = all of them.
 //   scenarios: interior, interior-layer, hydro, landforms, currents, caucasus, search, az
 // Collects console errors / page errors and an fps sample per scenario; writes <outDir>/<scenario>.png.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { launch } from './perf/lib.mjs';
+import { launch, startServer } from './perf/lib.mjs';
 
-const [base = 'http://localhost:5173', outDir = 'shots/physio', ...names] = process.argv.slice(2);
+const [baseArg = 'auto', outDir = 'shots/physio', ...picked] = process.argv.slice(2);
+const server = baseArg === 'auto' ? await startServer(5231) : null;
+const base = server ? 'http://localhost:5231' : baseArg;
 mkdirSync(outDir, { recursive: true });
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -89,7 +92,9 @@ const SCEN = {
   },
   // Real pointer clicks: a cut face selects its layer; Esc closes the cutaway and restores the hidden overlays.
   async 'interior-click'(page) {
+    // Satellites are a Space layer: hidden in Geography whatever the cutaway does. Esc must give back the mode's state.
     await SCEN.interior(page);
+    const pre = { sats: await page.evaluate(() => window.__atlas.mode === 'space') };
     const pt = await page.evaluate(() => {
       const a = window.__atlas;
       const w = a.physio.interior.facePoint(2, 0.72, 0.5, a.ctx.earthMatrix);
@@ -104,7 +109,7 @@ const SCEN = {
     await page.keyboard.press('Escape');
     await wait(3500);
     const st = await page.evaluate(() => ({ active: window.__atlas.physio.interior.active, sats: window.__atlas.sats.group.visible, quakes: window.__atlas.quakes.group.visible === window.__atlas.quakes.visible }));
-    if (st.active || !st.sats || !st.quakes) throw new Error('close did not restore: ' + JSON.stringify(st));
+    if (st.active || st.sats !== pre.sats || !st.quakes) throw new Error('close did not restore: ' + JSON.stringify({ ...st, before: pre }));
   },
   async 'marker-click'(page) {
     await SCEN.caucasus(page);
@@ -134,6 +139,7 @@ const SCEN = {
   },
 };
 
+const names = picked.length ? picked : Object.keys(SCEN);
 const browser = await launch();
 const report = {};
 for (const name of names) {
@@ -156,5 +162,11 @@ for (const name of names) {
   await ctx.close();
 }
 await browser.close();
+server?.stop();
 writeFileSync(path.join(outDir, 'report.json'), JSON.stringify(report, null, 2));
 console.log(JSON.stringify(report, null, 2));
+const failed = Object.entries(report).filter(([, v]) => v.fail || v.errors.length);
+if (failed.length) {
+  console.error('FAILURES:', failed.map(([k]) => k));
+  process.exit(1);
+}

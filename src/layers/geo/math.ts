@@ -20,6 +20,13 @@ export interface GeoPoint {
   lat: number;
   lon: number;
   label?: string;
+  /** Named profile vertex (presets): shown on its pin. */
+  name?: { en: string; az: string };
+  /**
+   * Surveyed / conventional height of a named place (m). ETOPO cells (1′ ≈ 1.8 km) average sharp summits, so the grid
+   * reads hundreds of metres low there; pins show this value instead, so they agree with lesson text.
+   */
+  refM?: number;
 }
 
 /** Normalize longitude to [-180, 180]. */
@@ -392,10 +399,10 @@ export const PROFILE_PRESETS: ProfilePreset[] = [
     nameEn: 'Caspian → Caucasus → Black Sea',
     nameAz: 'Xəzər → Böyük Qafqaz → Qara dəniz',
     points: [
-      { lat: 40.35, lon: 50.35 }, // Caspian Sea (-28 m)
-      { lat: 41.22, lon: 47.86 }, // Bazardüzü / Shahdag ridge
-      { lat: 43.35, lon: 42.44 }, // Mt. Elbrus
-      { lat: 43.40, lon: 39.20 }, // Eastern Black Sea
+      { lat: 40.35, lon: 50.35, name: { en: 'Caspian Sea surface', az: 'Xəzər səthi' }, refM: -28 },
+      { lat: 41.2206, lon: 47.8583, name: { en: 'Bazardüzü', az: 'Bazardüzü' }, refM: 4466 },
+      { lat: 43.3499, lon: 42.4453, name: { en: 'Elbrus', az: 'Elbrus' }, refM: 5642 },
+      { lat: 43.4, lon: 39.2, name: { en: 'Black Sea floor', az: 'Qara dəniz dibi' } },
     ],
   },
   {
@@ -403,9 +410,9 @@ export const PROFILE_PRESETS: ProfilePreset[] = [
     nameEn: 'Ganges → Everest → Tibet',
     nameAz: 'Qanq → Everest → Tibet',
     points: [
-      { lat: 26.20, lon: 86.90 }, // Ganges plain
-      { lat: 27.988, lon: 86.925 }, // Mount Everest
-      { lat: 31.80, lon: 86.90 }, // Tibetan Plateau
+      { lat: 26.2, lon: 86.9, name: { en: 'Ganges plain', az: 'Qanq düzənliyi' } },
+      { lat: 27.9881, lon: 86.925, name: { en: 'Everest', az: 'Everest' }, refM: 8849 },
+      { lat: 31.8, lon: 86.9, name: { en: 'Tibetan Plateau', az: 'Tibet yaylası' } },
     ],
   },
   {
@@ -413,9 +420,9 @@ export const PROFILE_PRESETS: ProfilePreset[] = [
     nameEn: 'Pacific Trench → Andes → Pampas',
     nameAz: 'Sakit okean → And dağları → Pampas',
     points: [
-      { lat: -32.65, lon: -72.80 }, // Peru-Chile Trench
-      { lat: -32.653, lon: -70.011 }, // Aconcagua
-      { lat: -32.65, lon: -65.00 }, // Argentine Pampas
+      { lat: -32.65, lon: -72.8, name: { en: 'Peru–Chile Trench', az: 'Peru–Çili novu' } },
+      { lat: -32.6532, lon: -70.0109, name: { en: 'Aconcagua', az: 'Akonkaqua' }, refM: 6961 },
+      { lat: -32.65, lon: -65.0, name: { en: 'Pampas', az: 'Pampas' } },
     ],
   },
 ];

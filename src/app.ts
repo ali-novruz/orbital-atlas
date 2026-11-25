@@ -34,7 +34,7 @@ import { Sky, type Constellation, type StarCatalog } from './space/sky';
 import { jwstPosition, MODEL_SPECS, modelForSatellite, NORAD_CHANDRA, NORAD_FERMI, NORAD_HUBBLE, NORAD_TIANGONG, SpacecraftManager } from './space/spacecraft';
 import { h, ICONS, setText, svgIcon } from './ui/dom';
 import { ago, dur, latLon, nf0, utcClock, utcDate } from './ui/format';
-import { eventCategoryLabel, feedInfo, getLang, onLangChange, satGroupLabel, setLang, tr, type Lang } from './ui/i18n';
+import { eventCategoryLabel, feedInfo, getLang, launchTitle, onLangChange, satGroupLabel, setLang, tr, type Lang } from './ui/i18n';
 import { trg } from './ui/i18n-geo';
 import { GeoDock, type GeoToolTab } from './ui/geo-panel';
 import { trp } from './ui/i18n-physio';
@@ -264,6 +264,13 @@ export class App {
     this.human.onChange = () => {
       this.refreshRail();
       this.refreshHumanPanel();
+      // A new complete pair (not a swap) frames both places and the arc, once the dossier has laid out.
+      const { a, b } = this.human.compare;
+      const pa = a && itemPoint(a);
+      const pb = b && itemPoint(b);
+      const key = this.human.compareOpen && pa && pb ? [`${pa.lat},${pa.lon}`, `${pb.lat},${pb.lon}`].sort().join('|') : null;
+      if (key && key !== this.compareFramed) requestAnimationFrame(() => requestAnimationFrame(() => this.frameCompare()));
+      this.compareFramed = key;
     };
     this.humanUi = this.makeHumanUi();
     this.earth.group.add(...this.physio.groups, ...this.climate.groups, ...this.human.groups);
@@ -641,6 +648,7 @@ export class App {
     });
     feeds.wind.on((d) => d[0] && sound.setSolarWind(d[0].speed));
     statusBus.on(() => this.refreshSources());
+    statusBus.on(() => this.refreshFeedHealth());
 
     for (const f of Object.values(feeds)) if (f.name !== 'aircraft') f.start();
     // Clouds: live 3-hourly IR composite (night/fallback) + NASA GIBS VIIRS daily visible COT (day side).
@@ -772,7 +780,13 @@ export class App {
       e.preventDefault();
       renderResults();
     });
-    input.addEventListener('blur', () => setTimeout(() => results.classList.remove('open'), 150));
+    // Phones: the search field is a sheet opened from the top-bar button; it closes when focus leaves it.
+    input.addEventListener('blur', () =>
+      setTimeout(() => {
+        results.classList.remove('open');
+        document.body.classList.remove('show-search');
+      }, 150),
+    );
     const search = h('div.search', {}, svgIcon(ICONS.search), input, h('kbd', {}, '/'), results);
 
     this.soundBtn = h('button.iconbtn', { 'aria-pressed': 'false' }, svgIcon(ICONS.mute, 16)) as HTMLButtonElement;
@@ -794,7 +808,16 @@ export class App {
     srcBtn.onclick = () => this.sources.classList.toggle('open');
     const hideBtn = h('button.iconbtn.hide-btn', {}, svgIcon(ICONS.hide, 16)) as HTMLButtonElement;
     const layersBtn = h('button.iconbtn.mobile-only', {}, svgIcon(ICONS.layers, 16)) as HTMLButtonElement;
-    layersBtn.onclick = () => document.body.classList.toggle('show-rail');
+    layersBtn.onclick = () => {
+      document.body.classList.remove('show-search');
+      document.body.classList.toggle('show-rail');
+    };
+    const searchBtn = h('button.iconbtn.mobile-only', {}, svgIcon(ICONS.search, 16)) as HTMLButtonElement;
+    searchBtn.onclick = () => {
+      document.body.classList.remove('show-rail');
+      document.body.classList.add('show-search');
+      input.focus();
+    };
     hideBtn.onclick = () => this.toggleChrome();
 
     this.toggleSound = toggleSound;
@@ -866,6 +889,8 @@ export class App {
       hideBtn.title = s.btnHideTitle;
       layersBtn.setAttribute('aria-label', s.btnLayersAria);
       layersBtn.title = s.btnLayersTitle;
+      searchBtn.setAttribute('aria-label', s.searchAria);
+      searchBtn.title = s.searchAria;
       langSwitch.setAttribute('aria-label', s.langSwitchAria);
       for (const [code, b] of langBtns) b.setAttribute('aria-pressed', String(getLang() === code));
       this.rail.setAttribute('aria-label', s.layersAria);
@@ -884,6 +909,7 @@ export class App {
     const toolCluster = h(
       'div.tool-cluster',
       {},
+      searchBtn,
       layersBtn,
       this.tourBtn,
       this.broadcastBtn,
@@ -1787,9 +1813,124 @@ export class App {
     this.updateUiBlockers();
   }
 
+  private compareFramed: string | null = null;
+
+  /**
+   * Fly so both compare places and the whole lifted arc between them fit inside the screen area the UI leaves free
+   * (rail, briefing panel, top bar, timeline, docks), centred in it. Exact: candidate poses come from the rig itself
+   * and every arc sample is projected and tested against the globe for occlusion.
+   */
+  private frameCompare() {
+    const local = this.human.arc.framePoints(32);
+    if (!local.length) return;
+    this.updateUiBlockers();
+    const W = innerWidth;
+    const H = innerHeight;
+    let x0 = 0;
+    let y0 = 0;
+    let x1 = W;
+    let y1 = H;
+    for (const r of this.uiBlockers) {
+      const cx = (r.left + r.right) / 2;
+      const cy = (r.top + r.bottom) / 2;
+      // A side column hugs one half of the screen (rail, briefing panel); anything spanning the middle (top bar,
+      // timeline, centred docks) is a top or bottom band.
+      const side = r.height > H * 0.25 && (r.right <= W / 2 || r.left >= W / 2);
+      if (side && cx > W / 2) x1 = Math.min(x1, r.left);
+      else if (side) x0 = Math.max(x0, r.right);
+      else if (cy < H / 2) y0 = Math.max(y0, r.bottom);
+      else y1 = Math.min(y1, r.top);
+    }
+    if (x1 - x0 < W * 0.35) [x0, x1] = [0, W];
+    if (y1 - y0 < H * 0.35) [y0, y1] = [0, H];
+    // Side margin leaves room for the centred A / B tags at the arc ends (~110 px wide), within 15% of the area.
+    const mx = Math.max((x1 - x0) * 0.07, Math.min(56, (x1 - x0) * 0.15));
+    const my = (y1 - y0) * 0.07;
+    const f = { x0: x0 + mx, x1: x1 - mx, y0: y0 + my, y1: y1 - my };
+
+    const world = local.map((p) => p.clone().applyMatrix4(this.ctx.earthMatrix));
+    const cam = this.R.camera.clone();
+    // Project with the lens the rig settles on for globe views (a flight back from the ground view still has a wide one).
+    cam.fov = this.rig.baseFov;
+    cam.updateProjectionMatrix();
+    const d = new Vector3();
+    const v = new Vector3();
+    /** Screen bounding box of the arc for a globe view, or null if any sample is behind the camera or the globe. */
+    const bbox = (lat: number, lon: number, dist: number) => {
+      const pose = this.rig.pose({ kind: 'globe', lat, lon, dist });
+      cam.position.copy(pose.pos);
+      cam.up.copy(pose.up);
+      cam.lookAt(pose.look);
+      cam.updateMatrixWorld(true);
+      const C = cam.position;
+      const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+      for (const P of world) {
+        d.copy(P).sub(C);
+        const qa = d.dot(d);
+        const qb = 2 * C.dot(d);
+        const disc = qb * qb - 4 * qa * (C.dot(C) - 0.995 * 0.995);
+        if (disc > 0 && (-qb - Math.sqrt(disc)) / (2 * qa) < 1) return null; // the globe is in the way
+        v.copy(P).project(cam);
+        if (v.z > 1) return null;
+        const sx = ((v.x + 1) / 2) * W;
+        const sy = ((1 - v.y) / 2) * H;
+        box.x0 = Math.min(box.x0, sx);
+        box.x1 = Math.max(box.x1, sx);
+        box.y0 = Math.min(box.y0, sy);
+        box.y1 = Math.max(box.y1, sy);
+      }
+      return box;
+    };
+    const fits = (b: ReturnType<typeof bbox>) => !!b && b.x0 >= f.x0 && b.x1 <= f.x1 && b.y0 >= f.y0 && b.y1 <= f.y1;
+    const DISTS: number[] = [];
+    for (let k = 1.3; k <= 9; k *= 1.035) DISTS.push(k);
+    const fitDist = (lat: number, lon: number) => DISTS.find((k) => fits(bbox(lat, lon, k))) ?? null;
+
+    let look = localToLatLon(local[local.length >> 1]);
+    let dist = fitDist(look.lat, look.lon) ?? DISTS[DISTS.length - 1];
+    // Best verified pose so far: only a pose whose whole arc fits is ever flown to (if none fits, the farthest view).
+    let best = fits(bbox(look.lat, look.lon, dist)) ? { ...look, dist } : null;
+    // Centre the arc in the free area (Newton steps on a numeric Jacobian), keeping a step only if a fitting view exists.
+    for (let it = 0; it < 4; it++) {
+      const b = bbox(look.lat, look.lon, dist);
+      if (!b) break;
+      const ex = (b.x0 + b.x1) / 2 - (f.x0 + f.x1) / 2;
+      const ey = (b.y0 + b.y1) / 2 - (f.y0 + f.y1) / 2;
+      if (Math.hypot(ex, ey) < 4) break;
+      const e = 0.5;
+      const bE = bbox(look.lat, look.lon + e, dist);
+      const bN = bbox(look.lat + e, look.lon, dist);
+      if (!bE || !bN) break;
+      const cx = (q: NonNullable<typeof b>) => (q.x0 + q.x1) / 2;
+      const cy = (q: NonNullable<typeof b>) => (q.y0 + q.y1) / 2;
+      const j11 = (cx(bE) - cx(b)) / e;
+      const j12 = (cx(bN) - cx(b)) / e;
+      const j21 = (cy(bE) - cy(b)) / e;
+      const j22 = (cy(bN) - cy(b)) / e;
+      const det = j11 * j22 - j12 * j21;
+      if (Math.abs(det) < 1e-6) break;
+      const dLon = (-ex * j22 + ey * j12) / det;
+      const dLat = (-ey * j11 + ex * j21) / det;
+      let accepted = false;
+      for (let k = 1; k >= 0.25 && !accepted; k /= 2) {
+        const next = { lat: MathUtils.clamp(look.lat + dLat * k, -80, 80), lon: ((((look.lon + dLon * k + 180) % 360) + 360) % 360) - 180 };
+        const nd = fitDist(next.lat, next.lon);
+        if (nd === null) continue;
+        look = next;
+        dist = nd;
+        best = { ...look, dist };
+        accepted = true;
+      }
+      if (!accepted) break;
+    }
+    const v0 = best ?? { ...look, dist };
+    this.rig.flyTo({ kind: 'globe', lat: v0.lat, lon: v0.lon, dist: v0.dist }, 2.6);
+  }
+
   private makeHumanUi(): HumanUiHooks {
     return {
       atlas: this.human,
+      frameCompare: () => this.frameCompare(),
       flyTo: (lat, lon, dist) => this.rig.flyTo({ kind: 'globe', lat, lon, dist: dist ?? 2 }, 2.4),
       selectCountry: (c) => this.select(this.human.countryPick(c)),
       selectCity: (c) => void this.selectCity(c),
@@ -2030,12 +2171,15 @@ export class App {
       step: '0.001',
       value: String(toT(relief.exaggeration)),
       'aria-label': s.reliefAria,
+      // Screen readers announce the exaggeration ("4×"), not the slider's internal 0…1 position.
+      'aria-valuetext': fmt(relief.exaggeration),
     }) as HTMLInputElement;
     input.oninput = () => {
       const x = fromT(Number(input.value));
       // Snap to true scale at the left end.
       relief.setExaggeration(x < 1.05 ? 1 : x);
       val.textContent = fmt(relief.exaggeration);
+      input.setAttribute('aria-valuetext', val.textContent);
     };
     return h('div.relief', { title: s.reliefHint }, h('div.rl', {}, h('span.name', {}, s.layerRelief), val), input);
   }
@@ -2059,6 +2203,19 @@ export class App {
       h('table', {}, h('tbody', {}, ...rows)),
       h('p.muted', { style: 'font-size:11.5px;margin:10px 0 0' }, t.sourcesAttribution),
     );
+  }
+
+  /** Feeds behind the "Live" badge: showing a stale copy (upstream failed) or failing with nothing to show. */
+  private feedHealth: { stale: FeedName[]; down: FeedName[] } = { stale: [], down: [] };
+  private refreshFeedHealth() {
+    const stale: FeedName[] = [];
+    const down: FeedName[] = [];
+    for (const f of Object.values(feeds)) {
+      const s = f.status;
+      if (s.ok && (s.stale || s.error)) stale.push(f.name as FeedName);
+      else if (!s.ok && s.error) down.push(f.name as FeedName); // also while it retries: the error stands until data arrives
+    }
+    this.feedHealth = { stale, down };
   }
 
   private toast(title: string, body: string, onClick?: () => void) {
@@ -2152,7 +2309,7 @@ export class App {
       if (out.length > 16) break;
       const l = p.launches[0];
       if ([l.name, l.location, l.mission ?? ''].some((x) => x.toLowerCase().includes(s)))
-        out.push({ label: l.mission ?? l.name, kind: t.searchKindLaunch, go: () => this.select(this.padPick(p)) });
+        out.push({ label: launchTitle(l), kind: t.searchKindLaunch, go: () => this.select(this.padPick(p)) });
     }
     return out;
   }
@@ -2512,7 +2669,7 @@ export class App {
       });
     }
     const pad = this.launches.pads.slice().sort((a, b) => Date.parse(a.launches[0].net) - Date.parse(b.launches[0].net))[0];
-    if (pad) stops.push({ title: () => pad.launches[0].mission ?? pad.launches[0].name, body: () => `${pad.launches[0].location}`, go: () => this.select(this.padPick(pad)), hold: 10 });
+    if (pad) stops.push({ title: () => launchTitle(pad.launches[0]), body: () => `${pad.launches[0].location}`, go: () => this.select(this.padPick(pad)), hold: 10 });
     stops.push({
       title: () => tr().tourSwarmTitle,
       body: () => tr().tourSwarmBody(nf0.format(this.sats.metas.length)),
@@ -2810,7 +2967,7 @@ export class App {
         const pad = sel.data as PadGroup;
         const l = pad.launches[0];
         return {
-          title: l.mission ?? l.name,
+          title: launchTitle(l),
           coords: latLon(pad.lat, pad.lon),
           metric: l.location,
           source: 'LAUNCH LIBRARY 2',
@@ -3244,7 +3401,7 @@ export class App {
     if (p.kind === 'launch') {
       const pad = p.data as PadGroup;
       const l = pad.launches[0];
-      return [h('div.tt', {}, l.mission ?? l.name), h('div.dim', {}, `${l.location} · ${ago(Date.parse(l.net))}`)];
+      return [h('div.tt', {}, launchTitle(l)), h('div.dim', {}, `${l.location} · ${ago(Date.parse(l.net))}`)];
     }
     if (p.kind === 'aircraft') {
       const { row } = p.data as { row: any[] };
@@ -3716,7 +3873,8 @@ export class App {
   private updateSkyScene(t: number) {
     const w = this.watch;
     // Keep a chosen sky-watch point or active Studio lesson/quiz steady: no idle drift while teaching or answering.
-    this.rig.autoRotate = !(w.place && this.selection?.kind === 'place') && !this.studio?.inStage;
+    // Idle drift would slide a framed comparison off screen: hold still while comparing.
+    this.rig.autoRotate = !(w.place && this.selection?.kind === 'place') && !this.studio?.inStage && !(this.human.compareOpen && this.human.arc.active);
     if (!w.place) {
       this.moon.setGround(false);
       return;
@@ -3833,7 +3991,8 @@ export class App {
     const alt = w.sunAlt(now);
     const view = this.rig.view;
     const title = s.skyOver(w.label());
-    const line = `${w.localTime(now, 'hms')} · ${trs().placeSun} ${alt.toFixed(0)}° · ${s.dark[darkness(alt)]}${view.kind === 'ground' ? ` · ${compassPoint(view.az / DEG, true)} · ${s.skyFov(this.R.camera.fov.toFixed(0))}` : ''}`;
+    const zone = w.zoneLabel(now);
+    const line = `${w.localTime(now, 'hms')}${zone === 'UTC' ? '' : ` ${zone}`} · ${trs().placeSun} ${alt.toFixed(0)}° · ${s.dark[darkness(alt)]}${view.kind === 'ground' ? ` · ${compassPoint(view.az / DEG, true)} · ${s.skyFov(this.R.camera.fov.toFixed(0))}` : ''}`;
     if (!this.skyHud.firstChild) {
       const back = h('button.btn', { onclick: () => this.exitSky() }, svgIcon(ICONS.back), h('span.bt'));
       this.skyHud.append(h('div.ht', {}, h('b'), h('span.hl.num'), h('span.hh')), back);
@@ -3996,9 +4155,16 @@ export class App {
     setText(this.clockD, utcDate(ctx.now));
     const live = clock.live;
     const t = tr();
-    const dotCls = `live-dot${live ? '' : ' off'}`;
+    // Honest badge: "Live" alone only while every running feed is fresh.
+    const { stale, down } = this.feedHealth;
+    const degraded = stale.length + down.length > 0;
+    const dotCls = `live-dot${live ? '' : ' off'}${degraded ? ' stale' : ''}`;
     if (this.liveDot.className !== dotCls) this.liveDot.className = dotCls;
-    setText(this.liveDot, live ? t.statusLive : clock.rate === 0 ? t.statusPaused : clock.rate !== 1 ? `${clock.rate}×` : clock.offset() > 0 ? t.statusAhead : t.statusReplay);
+    const base = live ? t.statusLive : clock.rate === 0 ? t.statusPaused : clock.rate !== 1 ? `${clock.rate}×` : clock.offset() > 0 ? t.statusAhead : t.statusReplay;
+    setText(this.liveDot, [base, stale.length ? t.statusStale(stale.length) : '', down.length ? t.statusDown(down.length) : ''].filter(Boolean).join(' · '));
+    const names = (l: FeedName[]) => l.map((n) => feedInfo(n).label).join(', ');
+    const title = [stale.length ? t.statusStaleTitle(names(stale)) : '', down.length ? t.statusDownTitle(names(down)) : ''].filter(Boolean).join(' · ');
+    if (this.liveDot.title !== title) this.liveDot.title = title;
   };
 }
 

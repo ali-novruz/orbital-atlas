@@ -101,6 +101,11 @@ export interface Translations {
   statusPaused: string;
   statusAhead: string;
   statusReplay: string;
+  /** Feeds showing their last good copy (upstream failed) / failing with nothing to show. */
+  statusStale: (n: number) => string;
+  statusDown: (n: number) => string;
+  statusStaleTitle: (names: string) => string;
+  statusDownTitle: (names: string) => string;
 
   // Left rail / layers
   layersHeading: string;
@@ -351,6 +356,10 @@ const EN: Translations = {
   statusPaused: 'Paused',
   statusAhead: 'Ahead',
   statusReplay: 'Replay',
+  statusStale: (n) => `${n} stale`,
+  statusDown: (n) => `${n} down`,
+  statusStaleTitle: (names) => `Upstream unreachable, showing the last good copy: ${names}`,
+  statusDownTitle: (names) => `No data (upstream failed): ${names}`,
 
   layersHeading: 'Layers',
   layersAria: 'Layers',
@@ -663,6 +672,10 @@ const AZ: Translations = {
   statusPaused: 'Fasilə',
   statusAhead: 'İrəli',
   statusReplay: 'Təkrar',
+  statusStale: (n) => `${n} bayat`,
+  statusDown: (n) => `${n} əlçatmaz`,
+  statusStaleTitle: (names) => `Mənbə əlçatan deyil, son etibarlı nüsxə göstərilir: ${names}`,
+  statusDownTitle: (names) => `Məlumat yoxdur (mənbə cavab vermədi): ${names}`,
 
   layersHeading: 'Qatlar',
   layersAria: 'Qatlar',
@@ -972,4 +985,12 @@ const LAUNCH_STATUS_AZ: Record<string, string> = {
 
 export function launchStatusLabel(statusName: string): string {
   return currentLang === 'az' ? (LAUNCH_STATUS_AZ[statusName] ?? statusName) : statusName;
+}
+
+/**
+ * Display name of a launch (mission, else "Rocket | Payload"). Launch Library 2 writes "Unknown Payload" for
+ * undisclosed payloads; it is shown in the active language.
+ */
+export function launchTitle(l: { mission: string | null; name: string }): string {
+  return (l.mission ?? l.name).replace(/Unknown Payload/gi, getLang() === 'az' ? 'Naməlum faydalı yük' : 'Unknown payload');
 }

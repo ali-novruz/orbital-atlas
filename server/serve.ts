@@ -8,6 +8,8 @@ import { endCompressed, isCompressible } from './compress';
 
 const ROOT = path.resolve(process.cwd(), 'dist');
 const PORT = Number(process.env.PORT ?? 5173);
+/** Loopback only by default (the gateway proxies the internet); HOST=0.0.0.0 serves the local network on purpose. */
+const HOST = process.env.HOST || '127.0.0.1';
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -96,4 +98,4 @@ createServer(async (req, res) => {
     res.statusCode = err instanceof URIError || (err as NodeJS.ErrnoException).code === 'ERR_INVALID_URL' ? 400 : 500;
     res.end();
   }
-}).listen(PORT, () => console.log(`ORBITAL ATLAS → http://localhost:${PORT}`));
+}).listen(PORT, HOST, () => console.log(`ORBITAL ATLAS → http://${HOST.includes(':') ? `[${HOST}]` : HOST}:${PORT}${HOST === '127.0.0.1' ? ' (this computer only; HOST=0.0.0.0 to share on the network)' : ''}`));

@@ -254,3 +254,4 @@ try {
 }
 writeFileSync(path.join(outDir, 'report.json'), JSON.stringify(report, null, 1));
 console.log(summary.length ? summary.join('\n') : 'CLEAN: zero console errors, failed requests, broken images, overlapping text or geography leftovers');
+process.exit(summary.length ? 1 : 0);

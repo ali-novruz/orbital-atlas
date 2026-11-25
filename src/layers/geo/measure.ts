@@ -24,6 +24,7 @@ import {
 } from 'three';
 import { latLonToLocal, localToLatLon } from '../../astro/astro';
 import { relief } from '../../globe/relief';
+import { getLang } from '../../ui/i18n';
 import type { FrameCtx, Layer } from '../types';
 import type { GeoLabelItem } from './graticule';
 import { centralAngle, greatCircleKm, sphericalPolygonAreaKm2, type GeoPoint } from './math';
@@ -426,15 +427,28 @@ export class MeasureLayer implements Layer {
       const p = this.points[i];
       const r = relief.markerR(p.lat, p.lon, 1.009);
       const world = latLonToLocal(p.lat, p.lon, r).applyMatrix4(earthMatrix);
-      const elev = Math.round(relief.elevationAt(p.lat, p.lon));
       out.push({
         key: `msr-pt-${i}`,
         cls: '.geo-pin',
         world,
-        text: `${i + 1} · ${elev >= 0 ? '+' : ''}${elev} m`,
+        text: `${i + 1} · ${pinText(p)}`,
         color: i === 0 ? '#f5c15d' : '#6ff0a8',
       });
     }
     return out;
   }
+}
+
+const NF = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const signed = (m: number) => `${m > 0 ? '+' : m < 0 ? '−' : ''}${NF.format(Math.abs(Math.round(m)))} m`;
+
+/**
+ * Pin text. A named place with a surveyed height shows that height (the figure lessons quote); every other value is
+ * the ETOPO 2022 grid cell under the pin and says so ("ETOPO ~"), because cells average away sharp summits.
+ */
+export function pinText(p: GeoPoint): string {
+  const name = p.name ? p.name[getLang()] : null;
+  if (name && p.refM !== undefined) return `${name} ${signed(p.refM)}`;
+  const grid = `ETOPO ~${signed(relief.elevationAt(p.lat, p.lon))}`;
+  return name ? `${name} · ${grid}` : grid;
 }

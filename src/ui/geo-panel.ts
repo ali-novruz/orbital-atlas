@@ -434,6 +434,7 @@ export class GeoDock {
       const monthNamesAz = ['Yan', 'Fev', 'Mar', 'Apr', 'May', 'İyn', 'İyl', 'Avq', 'Sen', 'Okt', 'Noy', 'Dek'];
       const mName = (lang === 'az' ? monthNamesAz : monthNamesEn)[dt.getUTCMonth()];
       doyVal.textContent = `${dt.getUTCDate()} ${mName}`;
+      if (slider.getAttribute('aria-valuetext') !== doyVal.textContent) slider.setAttribute('aria-valuetext', doyVal.textContent);
     };
     this.liveFns.push(updateSolarReadout);
 
@@ -530,7 +531,7 @@ export class GeoDock {
         readout.style.opacity = '0';
       });
 
-      chartWrap.append(canvas, readout);
+      chartWrap.append(canvas, readout, h('p.gd-chart-note', {}, s.measureEtopoNote));
       requestAnimationFrame(() => this.drawProfileChart(canvas, sum.samples, sum.vertexDistsKm, this.hoverIdx));
     } else {
       chartWrap.append(h('div.gd-chart-empty', {}, s.measureChartEmpty));

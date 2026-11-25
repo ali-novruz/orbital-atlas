@@ -22,6 +22,7 @@ import { h, ICONS, svgIcon } from './dom';
 import { latLon, nf0, nf1 } from './format';
 import { getLang, onLangChange } from './i18n';
 import { compass16, trc } from './i18n-climate';
+import { normalsMissingTitle, upstreamReason } from './upstream-msg';
 
 export type ClimateDockTab = 'koppen' | 'biomes' | 'winds';
 
@@ -79,6 +80,7 @@ export class ClimateDock {
     if (this.monthSlider) this.monthSlider.value = String(w.month.toFixed(2));
     if (this.monthValEl && this.monthValEl.textContent !== s.monthsFull[mIdx]) {
       this.monthValEl.textContent = s.monthsFull[mIdx];
+      this.monthSlider?.setAttribute('aria-valuetext', s.monthsFull[mIdx]);
     }
     if (this.monsoonNoteEl) {
       const note = seasonMonsoonNote(w.seasonValue);
@@ -189,10 +191,12 @@ export class ClimateDock {
       step: '0.01',
       value: String(val),
       'aria-label': s.opacityLabel,
+      'aria-valuetext': `${Math.round(val * 100)}%`,
     }) as HTMLInputElement;
     inp.oninput = () => {
       const v = Number(inp.value);
       readout.textContent = `${Math.round(v * 100)}%`;
+      inp.setAttribute('aria-valuetext', readout.textContent);
       onChange(v);
     };
     return h('div.cd-opacity', {}, h('span.cd-oplbl', {}, s.opacityLabel), inp, readout);
@@ -433,6 +437,7 @@ export class ClimateDock {
       step: '0.05',
       value: String(w.month.toFixed(2)),
       'aria-label': s.monthLabel,
+      'aria-valuetext': s.monthsFull[mIdx],
     }) as HTMLInputElement;
     const mVal = h('span.cd-mval', {}, s.monthsFull[mIdx]);
     const noteEl = h('p.cd-monsoon-note', {}, seasonMonsoonNote(w.seasonValue));
@@ -445,6 +450,7 @@ export class ClimateDock {
       w.setMonth(Number(slider.value));
       const idx = Math.floor(w.month - 1) % 12;
       mVal.textContent = s.monthsFull[idx];
+      slider.setAttribute('aria-valuetext', s.monthsFull[idx]);
       noteEl.textContent = seasonMonsoonNote(w.seasonValue);
     };
 
@@ -599,7 +605,9 @@ export function climateDossier(atlas: ClimateAtlas, hooks: ClimateDossierHooks):
   if (p.loading && !p.api) {
     wxSec.append(h('p.muted.clim-loading', {}, s.liveLoading));
   } else if (p.error && !p.api) {
-    wxSec.append(h('div.error-box', {}, `${s.liveError}: ${p.error}`));
+    wxSec.append(h('div.error-box', { title: p.error }, `${s.liveError}. ${upstreamReason(p.errorCodes?.current, 'weather', p.errorRetryAt?.current)}`));
+  } else if (p.api && !p.api.current) {
+    wxSec.append(h('div.error-box', { title: p.api.errors?.current ?? '' }, `${s.liveError}. ${upstreamReason(p.api.codes?.current, 'weather', p.api.retryAt?.current)}`));
   } else if (p.api?.current) {
     const c = p.api.current;
     const wmo = wmoWeather(c.weatherCode, lang);
@@ -674,7 +682,11 @@ export function climateDossier(atlas: ClimateAtlas, hooks: ClimateDossierHooks):
   if (p.api?.normals) {
     wrap.append(buildClimatogramSection(p.api.normals));
   } else if (p.api?.errors?.normals) {
-    wrap.append(h('div.error-box', {}, `${s.climatogramTitle}: ${p.api.errors.normals}`));
+    wrap.append(
+      h('div.error-box', { title: p.api.errors.normals }, `${s.climatogramTitle} — ${normalsMissingTitle()}. ${upstreamReason(p.api.codes?.normals, 'normals', p.api.retryAt?.normals)}`),
+    );
+  } else if (p.error && !p.api) {
+    wrap.append(h('div.error-box', { title: p.error }, `${s.climatogramTitle} — ${normalsMissingTitle()}. ${upstreamReason(p.errorCodes?.normals, 'normals', p.errorRetryAt?.normals)}`));
   }
 
   // 3. Köppen-Geiger & Natural Zone / Biome cards (exact Beck 2023 + RESOLVE 2017 lookup)

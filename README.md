@@ -9,8 +9,12 @@ English and Azerbaijani throughout (`AZ | EN` in the top bar, or `?lang=az`).
 
 ```bash
 npm install
-npm start          # builds, then serves on http://localhost:5173
+npm start          # builds, then serves on http://localhost:5173 (this computer only)
 ```
+
+The server listens on `127.0.0.1` only: the gateway fetches the internet on your behalf, so it is not offered to
+the local network by default. To open it to other devices on purpose: `HOST=0.0.0.0 npm run serve`
+(PowerShell: `$env:HOST='0.0.0.0'; npm run serve`). `PORT` changes the port. The same `HOST` applies to `npm run dev`.
 
 On Windows you can also double-click **`start.cmd`**: it installs, builds, opens the browser and keeps the
 server running in its window. The live data comes through this local server, so keep it running; if it
@@ -20,6 +24,25 @@ Development with hot reload: `npm run dev` (same port; the live-data gateway run
 
 Node 20+ is required. The first start downloads the satellite catalogue from CelesTrak and caches it in
 `.cache/`. CelesTrak allows one download per catalogue every two hours, so keep `.cache/` between runs.
+ERA5 climate normals (2015–2024, a closed period) are kept in `.cache/era5/` without expiry: each 0.05° cell is
+fetched from Open-Meteo's archive once, ever. The archive has a daily per-IP quota; when it is used up, places
+already in `.cache/era5/` still open, and new ones say so in plain language (AZ / EN) until the quota resets
+(00:00 UTC).
+
+## Release QA
+
+```bash
+npm run typecheck
+npm run build
+npm run qa          # builds, then every suite below in real Chrome; exit code 1 on any failure
+```
+
+`npm run qa` runs `scripts/qa.mjs`: `server` (gateway without the internet: loopback-only bind, ERA5 disk cache
+across a restart, 429 quota handling), `e2e` (`qa_e2e.mjs`), `studio`, `human`, `climate`, `physio`. One suite:
+`node scripts/qa.mjs human` or `npm run qa:human`. Each suite starts its own production server on a temp copy of
+`.cache/` (ERA5 normals are shared with `.cache/era5/`; `tle.*` and the other feeds are never written).
+`scripts/verify_release.mjs` re-checks the release fixes with screenshots in `shots/release/` (compare framing,
+lesson pins, stale badge, ERA5 disk cache / quota message, EN + AZ).
 
 ## Workspaces
 
@@ -77,7 +100,7 @@ Geography (each dataset is fetched only when its layer is first switched on):
 | Köppen-Geiger climate zones (1991–2020, 30 classes) | Beck et al. 2023, *Scientific Data* 10:724 (CC BY 4.0) | static |
 | Biomes / natural zones | RESOLVE Ecoregions 2017 (Dinerstein et al.) | static |
 | Winds, pressure belts, monsoons, Hadley / Ferrel / polar cells, ITCZ | climatological model by month | static |
-| Live weather + 12-month climatogram at any point | Open-Meteo forecast + ERA5 archive 2015–2024 | 15 min / 24 h |
+| Live weather + 12-month climatogram at any point | Open-Meteo forecast + ERA5 archive 2015–2024 | 15 min / on disk, no expiry |
 | 242 countries (fill, borders, dossiers) | Natural Earth 1:50m; facts from mledoze/countries (ODbL); Azerbaijani names from Wikidata | static |
 | Population, GDP, GDP per person, growth, density, urban share, life expectancy | World Bank WDI (latest year per country) | 12 h |
 | 761 cities incl. 24 megacities and 54 Caucasus places | Natural Earth populated places + UN WUP 2018 | static |
@@ -85,7 +108,10 @@ Geography (each dataset is fetched only when its layer is first switched on):
 | Sea-trade corridors, Middle Corridor, 7 chokepoints | Eurostat SeaRoute network; EIA, SCA, ACP figures | static |
 | Flags | flagcdn.com through the gateway | 7 d |
 
-The **Data sources** button (top bar) shows every feed with its last fetch time and any error.
+The **Data sources** button (top bar) shows every feed with its last fetch time and any error. The badge under
+the clock reads plain `Live` only while every running feed is fresh; otherwise it counts them, e.g.
+`Live · 1 stale` / `Canlı · 1 bayat` (the gateway is serving a feed's last good copy) or `· 1 down` / `· 1 əlçatmaz`
+(nothing to show), with the feed names on hover.
 
 ## Near space (cislunar view)
 
@@ -130,6 +156,9 @@ Draco / KTX2 / meshopt) load on demand with distance LOD; nothing 3D is fetched 
 Graticule with the equator, tropics, polar circles, prime meridian and date line; the 24 real time zones (click one
 for its local time and offset); a seasons simulator for the 23.5° tilt (solstices, equinoxes, day length by
 latitude); and a measure tool — great-circle distance between clicked points with the ETOPO 2022 elevation profile.
+Pins read `ETOPO ~` values from the 1′ grid (a cell averages its slopes, so sharp summits read a few hundred metres
+low); the preset cross-sections name their summits and show the surveyed heights the lessons quote (Bazardüzü
+4,466 m, Elbrus 5,642 m, Everest 8,849 m, Aconcagua 6,961 m).
 
 ### Physical geography atlas
 Rivers (oriented downstream, widening toward the mouth) and lakes draped on the relief; 131 searchable landform and
@@ -143,7 +172,8 @@ atmospheric cells by month; click anywhere for live weather and a 12-month clima
 ### Political, human & economic geography
 Click a country for its dossier (flag, capital and local time, area, World Bank indicators with their year, currency,
 languages, neighbours, live capital weather). Cities, submarine cables (live details), sea-trade corridors and
-chokepoints. **Compare** two countries or two cities side by side with a great-circle arc, distance and flight time.
+chokepoints. **Compare** two countries or two cities side by side with a great-circle arc, distance and flight time;
+the camera frames both places and the whole arc in the screen area the panels leave free (e.g. Azerbaijan–Japan).
 
 ### Lessons & Quiz
 Six guided 3D lesson tours (37 stops): seasons & time zones; plate tectonics & the Ring of Fire; climate, winds &
@@ -220,7 +250,9 @@ Satellite dossier → **Ride along** follows the satellite in space.
   on the GPU with two-body gravity between updates.
 - `src/layers/geo|physio|climate|human/` — geography layers; `src/studio/` — lesson tours and quiz (own chunk).
 - `server/human.ts`, `server/climate.ts`, `server/place.ts` — World Bank / cable / flag, Open-Meteo and geocoding
-  gateways (memory cache only, back-off, byte caps). `server/media.ts` — `/api/img`, the same-origin proxy for the
+  gateways (memory cache, back-off, byte caps; ERA5 normals also on disk in `.cache/era5/`, override with
+  `ATLAS_ERA5_DIR`). Upstream failures carry a code (`quota` / `unreachable` / `upstream`) and, for quotas, the time
+  they end, so the UI explains them in the user's language (`src/ui/upstream-msg.ts`). `server/media.ts` — `/api/img`, the same-origin proxy for the
   news / launch / crew pictures: only URLs from the current feeds; every redirect hop and the address actually
   connected must be public (no SSRF, no DNS rebinding); real image bytes only, ≤ 8 MB, 6 downloads at a time,
   64 MB LRU. A picture that can't be fetched is a 204 and the panel shows its "no picture" tile, so publishers'
@@ -248,7 +280,10 @@ Satellite dossier → **Ride along** follows the satellite in space.
   each): console errors, failed / ≥ 400 requests, broken images, overlapping UI text, UI panels overlapping each
   other, overlapping globe labels, labels under the UI, geography left over in Space.
 - `scripts/verify_studio.mjs`, `verify_human.mjs`, `verify_climate.mjs`, `verify_physio.mjs` — feature checks with
-  real pointer clicks. All probes run the gateway on a temp copy of `.cache/`.
+  real pointer clicks. All probes run the gateway on a temp copy of `.cache/`. `verify_server.mjs` checks the
+  gateway against a local stand-in for Open-Meteo; `qa.mjs` runs them all (`npm run qa`).
+- Build: a small Vite plugin points three's Draco / KTX2 default decoder URLs at `public/assets/draco|basis/`
+  (the copies the loaders actually use), so no unused hashed decoder copies (~1.9 MB) land in `dist/`.
 - `scripts/build_assets.py` — rebuilds `public/assets/` from the raw NASA/HYG sources (see header).
 - `scripts/build_terrain.py` — builds the elevation assets from NOAA ETOPO 2022 OPeNDAP blocks and checks them
   (Everest, Elbrus, Mont Blanc, Aconcagua, Mariana Trench, Baku).

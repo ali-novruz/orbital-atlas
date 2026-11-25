@@ -7,6 +7,10 @@ import { chromium } from 'playwright-core';
 
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+// ERA5 normals are a closed historical period: probes share the real on-disk set (.cache/era5 only, never tle.*)
+// so repeated runs do not spend Open-Meteo's daily archive quota again.
+const ERA5_DIR = fileURLToPath(new URL('../../.cache/era5', import.meta.url));
+
 /** App under test: this repo, or another checkout (e.g. a baseline worktree) via ATLAS_APP_ROOT. */
 export const ROOT = process.env.ATLAS_APP_ROOT ? pathToFileURL(path.resolve(process.env.ATLAS_APP_ROOT) + path.sep) : new URL('../../', import.meta.url);
 
@@ -30,7 +34,7 @@ export async function startServer(port, { pinAircraft = false } = {}) {
   const tsx = new URL('../../node_modules/tsx/dist/cli.mjs', import.meta.url);
   const proc = spawn(process.execPath, [fileURLToPath(tsx), 'server/serve.ts'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(port), ATLAS_CACHE_DIR: cacheDir },
+    env: { ...process.env, PORT: String(port), ATLAS_CACHE_DIR: cacheDir, ATLAS_ERA5_DIR: ERA5_DIR },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';

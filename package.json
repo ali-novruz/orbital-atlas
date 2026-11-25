@@ -7,7 +7,14 @@
     "build": "tsc --noEmit -p . && vite build",
     "start": "npm run build && tsx server/serve.ts",
     "serve": "tsx server/serve.ts",
-    "typecheck": "tsc --noEmit -p ."
+    "typecheck": "tsc --noEmit -p .",
+    "qa": "npm run build && node scripts/qa.mjs",
+    "qa:server": "node scripts/verify_server.mjs",
+    "qa:e2e": "node scripts/qa_e2e.mjs shots/qa",
+    "qa:studio": "node scripts/verify_studio.mjs",
+    "qa:human": "node scripts/verify_human.mjs",
+    "qa:climate": "node scripts/verify_climate.mjs",
+    "qa:physio": "node scripts/verify_physio.mjs auto shots/physio"
   },
   "type": "module",
   "dependencies": {

@@ -43,7 +43,8 @@ export function placeDossier(w: SkyWatch, hooks: PlaceHooks, live: (fn: () => vo
   add(s.placeCoords, latLon(place.lat, place.lon));
   live(() => {
     const now = hooks.now();
-    t.textContent = w.localTime(now, 'dayhms');
+    const zone = w.zoneLabel(now);
+    t.textContent = `${w.localTime(now, 'dayhms')}${zone === 'UTC' ? '' : ` ${zone}`}`;
     const alt = w.sunAlt(now);
     sun.textContent = s.sunAlt(alt.toFixed(1), s.dark[darkness(alt)]);
     const m = w.moonAltAz(now);
@@ -90,7 +91,7 @@ function passRow(w: SkyWatch, p: Pass, hooks: PlaceHooks, live: (fn: () => void)
     `div.pass${focused ? '.focused' : ''}`,
     { role: 'button', tabindex: '0', 'aria-pressed': String(focused), onclick: () => hooks.focus(p), onkeydown: (e: KeyboardEvent) => e.key === 'Enter' && hooks.focus(p) },
     h('div.pass-head', {}, h('span.pass-name', {}, h('i', { style: `background:${color}` }), name), when),
-    h('div.pass-day.dim', {}, `${day} · ${tm(p.start.t)} – ${tm(p.end.t)}`),
+    h('div.pass-day.dim', {}, `${day} · ${tm(p.start.t)} – ${tm(p.end.t)}${w.zoneLabel(p.start.t) === 'UTC' ? '' : ` ${w.zoneLabel(p.start.t)}`}`),
     h(
       'div.pass-path',
       {},

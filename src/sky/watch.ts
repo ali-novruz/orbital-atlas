@@ -29,6 +29,9 @@ interface SiteWx {
   hourly: [number, number][];
 }
 
+/** Offset formatters per IANA zone (building one per frame for the sky HUD would be wasteful). */
+const OFFSET_FMT = new Map<string, Intl.DateTimeFormat>();
+
 export class SkyWatch {
   place: Place | null = null;
   passes: Pass[] = [];
@@ -197,6 +200,27 @@ export class SkyWatch {
       ss: get('second').padStart(2, '0'),
       utc,
     };
+  }
+
+  /**
+   * The place's UTC offset at an instant, e.g. "UTC+4", "UTC−3:30", "UTC+0". "UTC" when the zone is unknown: times are
+   * then UTC and localTime() already says so.
+   */
+  zoneLabel(ms: number): string {
+    const tz = this.place?.timezone;
+    let offMin: number | null = null;
+    if (tz) {
+      let fmt = OFFSET_FMT.get(tz);
+      if (!fmt) OFFSET_FMT.set(tz, (fmt = new Intl.DateTimeFormat('en-US', { timeZone: tz, timeZoneName: 'longOffset' })));
+      const part = fmt.formatToParts(ms).find((p) => p.type === 'timeZoneName')?.value ?? '';
+      const m = /(?:GMT|UTC)([+\-−])(\d{1,2})(?::?(\d{2}))?/.exec(part);
+      offMin = part === 'GMT' || part === 'UTC' ? 0 : m ? (m[1] === '+' ? 1 : -1) * (Number(m[2]) * 60 + Number(m[3] ?? 0)) : null;
+      if (offMin === null) throw new Error(`unparseable UTC offset "${part}" for ${tz}`);
+    } else if (this.wx) offMin = Math.round(this.wx.utcOffsetSec / 60);
+    if (offMin === null) return 'UTC';
+    if (offMin === 0) return 'UTC+0';
+    const a = Math.abs(offMin);
+    return `UTC${offMin > 0 ? '+' : '−'}${Math.floor(a / 60)}${a % 60 ? `:${String(a % 60).padStart(2, '0')}` : ''}`;
   }
 
   /** Local time at this place in the active language. `style`: 'hm' | 'hms' | 'day' | 'dayhms'. */

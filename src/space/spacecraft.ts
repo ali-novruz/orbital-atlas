@@ -42,6 +42,7 @@ import {
   Uniform,
   Vector3,
   WebGLRenderer,
+  WebGLRenderTarget,
 } from 'three';
 import type { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
@@ -411,6 +412,7 @@ export class SpacecraftManager {
   private dracoLoader: DRACOLoader | null = null;
   private ktx2Loader: KTX2Loader | null = null;
   private envMap: Texture | null = null;
+  private envRT: WebGLRenderTarget | null = null;
 
   private sunLight: DirectionalLight;
   private sunTarget = new Object3D();
@@ -430,6 +432,8 @@ export class SpacecraftManager {
   constructor(renderer: WebGLRenderer) {
     this.renderer = renderer;
     this.group.name = 'spacecraft-3d';
+    // A render target's pixels die with the WebGL context (bitmap textures are re-uploaded by core/textures).
+    renderer.domElement.addEventListener('webglcontextrestored', () => this.rebuildEnvMap());
 
     this.sunLight = new DirectionalLight(0xfffaf0, 0);
     this.sunLight.target = this.sunTarget;
@@ -462,6 +466,38 @@ export class SpacecraftManager {
   private proc: ProceduralModule | null = null;
   private ensureEnvMap(): Texture {
     if (this.envMap) return this.envMap;
+    this.envRT = this.renderEnvMap();
+    this.envMap = this.envRT.texture;
+    return this.envMap;
+  }
+
+  /** After a context restore: render the environment again and hand it to every material that used the old one. */
+  private rebuildEnvMap() {
+    if (!this.envRT) return;
+    const old = this.envRT;
+    this.envRT = this.renderEnvMap();
+    this.envMap = this.envRT.texture;
+    let n = 0;
+    const swap = (m: unknown) => {
+      const std = m as MeshStandardMaterial;
+      if (std?.isMeshStandardMaterial && std.envMap === old.texture) {
+        std.envMap = this.envMap;
+        std.needsUpdate = true;
+        n++;
+      }
+    };
+    const walk = (root: Object3D) =>
+      root.traverse((o) => {
+        const mat = (o as Mesh).material;
+        if (mat) (Array.isArray(mat) ? mat : [mat]).forEach(swap);
+      });
+    walk(this.group);
+    for (const p of this.templateCache.values()) void p.then((tpl) => walk(tpl.scene)).catch(() => {});
+    old.dispose();
+    console.info(`[spacecraft] WebGL context restored: environment map rebuilt (${n} live materials)`);
+  }
+
+  private renderEnvMap(): WebGLRenderTarget {
     const pmrem = new PMREMGenerator(this.renderer);
     pmrem.compileEquirectangularShader();
     const envScene = new Scene();
@@ -496,8 +532,7 @@ export class SpacecraftManager {
       (mesh.material as MeshBasicMaterial).dispose();
     }
     pmrem.dispose();
-    this.envMap = rt.texture;
-    return this.envMap;
+    return rt;
   }
 
   /** Lazily code-split & initialize GLTF + Draco + KTX2 + Meshopt loaders only when a GLB is requested. */

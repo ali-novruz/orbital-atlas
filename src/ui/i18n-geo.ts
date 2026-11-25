@@ -104,6 +104,7 @@ export interface GeoStrings {
   measurePresetsLabel: string;
   measureSeaLevel: string;
   measureChartEmpty: string;
+  measureEtopoNote: string;
   measureHoverFmt: (distKm: string, elevM: string) => string;
   measureModeActiveToast: string;
   measureModeActiveSub: string;
@@ -200,6 +201,8 @@ const EN: GeoStrings = {
   measurePresetsLabel: 'Presets:',
   measureSeaLevel: '0 m sea level',
   measureChartEmpty: 'Click 2 or more points on Earth — or choose a terrain cross-section preset below.',
+  measureEtopoNote:
+    'Profile and “ETOPO ~” pins: NOAA ETOPO 2022 grid (1′ cells ≈ 1.8 km). A cell averages its whole area, so sharp summits read hundreds of metres below their surveyed height; named summit pins show the surveyed height.',
   measureHoverFmt: (d, e) => `${d} km · ${e} m`,
   measureModeActiveToast: 'Measurement mode active',
   measureModeActiveSub: 'Click points on the globe to draw arcs and live elevation profiles.',
@@ -296,6 +299,8 @@ const AZ: GeoStrings = {
   measurePresetsLabel: 'Hazır kəsiklər:',
   measureSeaLevel: '0 m dəniz səviyyəsi',
   measureChartEmpty: 'Kürədə 2 və ya daha çox nöqtəyə klikləyin — yaxud aşağıdan hazır relyef kəsiyi seçin.',
+  measureEtopoNote:
+    'Profil və “ETOPO ~” pinləri: NOAA ETOPO 2022 şəbəkəsi (1′ xana ≈ 1,8 km). Xana bütün sahəsinin ortasını verir, ona görə kəskin zirvələr ölçülmüş hündürlükdən yüzlərlə metr aşağı görünür; adlı zirvə pinləri ölçülmüş hündürlüyü göstərir.',
   measureHoverFmt: (d, e) => `${d} km · ${e} m`,
   measureModeActiveToast: 'Ölçmə aləti aktivdir',
   measureModeActiveSub: 'Böyük dairə yayı və relyef profili çəkmək üçün kürəyə klikləyin.',

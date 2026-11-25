@@ -717,8 +717,8 @@ export const LESSONS: LessonPack[] = [
           az: 'Novdan zirvəyə: And dağlarının hündürlük profili',
         },
         body: {
-          en: 'Here the Nazca oceanic plate dives under South America. Within just a few hundred kilometres, Earth’s surface leaps from the deep Peru–Chile Trench (−7,000+ m) up to Mount Aconcagua (6,961 m), then drops onto the Argentine Pampas—visible live on the ETOPO profile below.',
-          az: 'Burada Naska okean lövhəsi Cənubi Amerikanın altına batır. Cəmi bir neçə yüz kilometr məsafədə relyef dərin Peru–Çili novundan (−7,000 m+) Akonkaqua zirvəsinə (6,961 m) yüksəlir, sonra isə Pampas düzənliyinə enir.',
+          en: 'Here the Nazca oceanic plate dives under South America. Within just a few hundred kilometres, Earth’s surface leaps from the deep Peru–Chile Trench (about −5,900 m on this section, −8,065 m at its deepest off northern Chile) up to Mount Aconcagua (6,961 m), then drops onto the Argentine Pampas. The ETOPO profile below shows it live; its 1′ grid cells average the summit, so the curve tops out lower than the surveyed height on the pin.',
+          az: 'Burada Naska okean lövhəsi Cənubi Amerikanın altına batır. Cəmi bir neçə yüz kilometr məsafədə relyef dərin Peru–Çili novundan (bu kəsikdə təxminən −5,900 m, ən dərin yerində, Şimali Çili yaxınlığında −8,065 m) Akonkaqua zirvəsinə (6,961 m) yüksəlir, sonra isə Pampas düzənliyinə enir. Aşağıdakı ETOPO profili bunu canlı göstərir; 1′ şəbəkə xanaları zirvəni ortaladığı üçün əyri pindəki ölçülmüş hündürlükdən aşağıda zirvələnir.',
         },
         takeaway: {
           en: 'Ocean trenches and young coastal mountain chains often sit side by side along subduction margins.',
@@ -1007,8 +1007,8 @@ export const LESSONS: LessonPack[] = [
           az: 'Böyük Qafqaz və Bazardüzü zirvəsi (4,466 m)',
         },
         body: {
-          en: 'Stretching ~1,200 km from the Black Sea to the Absheron Peninsula, the Greater Caucasus forms a dramatic alpine wall along northern Azerbaijan. Mount Bazardüzü (4,466 m), Shahdag (4,243 m), and Tufandag (4,191 m) shield the country from harsh Arctic air masses—see the ETOPO profile below from Caspian (−28 m) to Elbrus (5,642 m).',
-          az: 'Qara dənizdən Abşeron yarımadasınadək ~1,200 km uzanan Böyük Qafqaz Azərbaycanın şimalında möhtəşəm dağ səddi yaradır. Bazardüzü (4,466 m), Şahdağ (4,243 m) və Tufandağ (4,191 m) soyuq şimal hava kütlələrinin qarşısını kəsir — aşağıda Xəzərdən (−28 m) Elbrusa (5,642 m) qədər real ETOPO profilini görün.',
+          en: 'Stretching ~1,200 km from the Black Sea to the Absheron Peninsula, the Greater Caucasus forms a dramatic alpine wall along northern Azerbaijan. Mount Bazardüzü (4,466 m), Shahdag (4,243 m), and Tufandag (4,191 m) shield the country from harsh Arctic air masses. The profile below runs from the Caspian (−28 m) to Elbrus (5,642 m); pins give the surveyed summit heights, while the ETOPO curve (1′ grid cells) peaks a few hundred metres lower because each cell averages its slopes.',
+          az: 'Qara dənizdən Abşeron yarımadasınadək ~1,200 km uzanan Böyük Qafqaz Azərbaycanın şimalında möhtəşəm dağ səddi yaradır. Bazardüzü (4,466 m), Şahdağ (4,243 m) və Tufandağ (4,191 m) soyuq şimal hava kütlələrinin qarşısını kəsir. Aşağıdakı profil Xəzərdən (−28 m) Elbrusa (5,642 m) qədər uzanır; pinlər zirvələrin ölçülmüş hündürlüyünü göstərir, ETOPO əyrisi (1′ şəbəkə xanaları) isə hər xana yamacları ortaladığı üçün bir neçə yüz metr aşağıda zirvələnir.',
         },
         takeaway: {
           en: 'The Greater Caucasus is both a tectonic young fold mountain barrier and a major climatic divider.',

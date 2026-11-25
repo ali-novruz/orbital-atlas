@@ -12,10 +12,13 @@ import { h, ICONS, svgIcon } from './dom';
 import { latLon, nf0, nf1 } from './format';
 import { getLang } from './i18n';
 import { regionLabel, trh } from './i18n-human';
+import { normalsMissingTitle, upstreamReason } from './upstream-msg';
 
 export interface HumanUiHooks {
   atlas: HumanAtlas;
   flyTo(lat: number, lon: number, dist?: number): void;
+  /** Frame both compare places and the arc between them. */
+  frameCompare(): void;
   selectCountry(c: Country): void;
   selectCity(c: City): void;
   selectCable(c: Cable): void;
@@ -99,7 +102,14 @@ function wxBlock(w: PlaceWx | null, title: string) {
   const sec = h('section.clim-sec', {}, h('div.clim-sechead', {}, h('h3', {}, title)));
   if (!w) return sec;
   if (w.status === 'loading') sec.append(h('p.muted.clim-loading', {}, s.wxLoading));
-  else if (w.status === 'error' || !w.api?.current) sec.append(h('div.error-box', {}, `${s.wxError}: ${w.error ?? w.api?.errors?.current ?? '—'}`));
+  else if (w.status === 'error' || !w.api?.current)
+    sec.append(
+      h(
+        'div.error-box',
+        { title: w.error ?? w.api?.errors?.current ?? '' },
+        `${s.wxError}. ${upstreamReason(w.status === 'error' ? w.codes?.current : w.api?.codes?.current, 'weather', w.status === 'error' ? w.retryAt?.current : w.api?.retryAt?.current)}`,
+      ),
+    );
   else {
     const c = w.api.current;
     const wmo = wmoWeather(c.weatherCode, lang);
@@ -265,6 +275,8 @@ export function cityDossier(c: City, hooks: HumanUiHooks, live: Live): HTMLEleme
     ),
     h('p.muted', { style: 'font-size:11.5px;margin:8px 2px 0' }, s.rankWorld(rank)),
   );
+  const nWhy = normalsWhy(w);
+  if (nWhy) root.append(h('p.muted.hd-why', { title: w.api?.errors?.normals ?? w.error ?? '' }, `${normalsMissingTitle()}: ${nWhy}`));
   root.append(wxBlock(w, s.capitalWeather(placeName(c.name))));
   root.append(
     h(
@@ -761,6 +773,13 @@ export function compareDossier(hooks: HumanUiHooks, live: Live): HTMLElement {
   rowOf(s.climateMean, wa.api?.normals?.annualTempC ?? null, wbx.api?.normals?.annualTempC ?? null, (v) => `${v.toFixed(1)}°C`, 'ERA5 2015–2024');
   rowOf(s.annualPrecip, wa.api?.normals?.annualPrecipMm ?? null, wbx.api?.normals?.annualPrecipMm ?? null, (v) => `${nf0.format(Math.round(v))} mm`);
   root.append(table);
+  // Say why a climate row shows "—" instead of leaving an unexplained gap.
+  const whyA = normalsWhy(wa);
+  const whyB = normalsWhy(wbx);
+  if (whyA || whyB) {
+    const who = whyA && whyB ? `${nameA}, ${nameB}` : whyA ? nameA : nameB;
+    root.append(h('p.muted.hd-why', { title: [wa.api?.errors?.normals ?? wa.error, wbx.api?.errors?.normals ?? wbx.error].filter(Boolean).join(' | ') }, `— ${normalsMissingTitle()} (${who}): ${whyA ?? whyB}`));
+  }
 
   // headline numbers
   let diffTxt = '—';
@@ -788,10 +807,7 @@ export function compareDossier(hooks: HumanUiHooks, live: Live): HTMLElement {
       h(
         'button.btn',
         {
-          onclick: () => {
-            const mid = midpoint(pa, pb);
-            hooks.flyTo(mid.lat, mid.lon, Math.min(4.2, 1.7 + dist / 6000));
-          },
+          onclick: () => hooks.frameCompare(),
         },
         s.flyTo,
       ),
@@ -800,13 +816,9 @@ export function compareDossier(hooks: HumanUiHooks, live: Live): HTMLElement {
   return root;
 }
 
-function midpoint(a: { lat: number; lon: number }, b: { lat: number; lon: number }) {
-  const d = Math.PI / 180;
-  const v = (p: { lat: number; lon: number }) => [Math.cos(p.lat * d) * Math.cos(p.lon * d), Math.cos(p.lat * d) * Math.sin(p.lon * d), Math.sin(p.lat * d)];
-  const [x1, y1, z1] = v(a);
-  const [x2, y2, z2] = v(b);
-  const x = x1 + x2;
-  const y = y1 + y2;
-  const z = z1 + z2;
-  return { lat: Math.atan2(z, Math.hypot(x, y)) / d, lon: Math.atan2(y, x) / d };
+/** Why a place has no ERA5 normals (null while loading or when they are there). */
+function normalsWhy(w: PlaceWx): string | null {
+  if (w.status === 'error') return upstreamReason(w.codes?.normals, 'normals', w.retryAt?.normals);
+  if (w.status === 'ready' && !w.api?.normals && w.api?.codes?.normals) return upstreamReason(w.api.codes.normals, 'normals', w.api.retryAt?.normals);
+  return null;
 }

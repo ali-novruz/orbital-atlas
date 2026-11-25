@@ -11,6 +11,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch } from './perf/lib.mjs';
 
+// ERA5 normals are a closed historical period: probes share the real on-disk set (.cache/era5 only, never tle.*)
+// so repeated runs do not spend Open-Meteo's daily archive quota again.
+const ERA5_DIR = fileURLToPath(new URL('../.cache/era5', import.meta.url));
+
 const outDir = process.argv[2] || path.join(tmpdir(), 'orbital-atlas-human-shots');
 const only = process.argv.slice(3);
 mkdirSync(outDir, { recursive: true });
@@ -28,7 +32,7 @@ async function startIsolatedServer() {
   const tsx = fileURLToPath(new URL('../node_modules/tsx/dist/cli.mjs', import.meta.url));
   const proc = spawn(process.execPath, [tsx, 'server/serve.ts'], {
     cwd: rootDir,
-    env: { ...process.env, PORT: String(PORT), ATLAS_CACHE_DIR: cacheDir },
+    env: { ...process.env, PORT: String(PORT), ATLAS_CACHE_DIR: cacheDir, ATLAS_ERA5_DIR: ERA5_DIR },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -46,6 +50,14 @@ async function startIsolatedServer() {
   return { stop: () => proc.kill(), log: () => log };
 }
 
+/**
+ * Compare table filled: both "temperature now" cells, and both ERA5 rows — or, when Open-Meteo's archive quota is
+ * spent and the cells are not yet in .cache/era5, the plain-language note that explains the "—".
+ */
+const climateRowsReady = () => {
+  const deg = [...document.querySelectorAll('.panel .hd-td')].filter((e) => /°C/.test(e.textContent)).length;
+  return deg >= 4 || (deg >= 2 && !!document.querySelector('.panel .hd-why'));
+};
 const ready = (page) => page.waitForFunction(() => window.__atlas?.human, null, { timeout: 60000 });
 
 async function fps(page, ms = 1500) {
@@ -199,7 +211,7 @@ try {
     await page.goto(`${BASE}/?human=cities&compare=city:Baku,city:London&lang=az&nointro`, { waitUntil: 'load' });
     await ready(page);
     await page.waitForFunction(() => window.__atlas.selection?.kind === 'compare' && window.__atlas.human.arc.active, null, { timeout: 30000 });
-    await page.waitForFunction(() => [...document.querySelectorAll('.panel .hd-td')].filter((e) => /°C/.test(e.textContent)).length >= 4, null, { timeout: 40000 });
+    await page.waitForFunction(climateRowsReady, null, { timeout: 40000 });
     await settleCamera(page, 50, 25, 2.5);
     await wait(1500);
     return page.evaluate(() => ({
@@ -226,7 +238,7 @@ try {
     await page.mouse.click(pt.x, pt.y);
     await page.waitForFunction(() => window.__atlas.human.compare.a?.c?.a3 === 'TUR' && window.__atlas.human.compare.b?.c?.a3 === 'DEU', null, { timeout: 10000 });
     await page.waitForFunction(() => window.__atlas.human.arc.active, null, { timeout: 5000 });
-    await page.waitForFunction(() => [...document.querySelectorAll('.panel .hd-td')].filter((e) => /°C/.test(e.textContent)).length >= 4, null, { timeout: 40000 });
+    await page.waitForFunction(climateRowsReady, null, { timeout: 40000 });
     await wait(1500);
     return page.evaluate(() => ({ a: window.__atlas.human.compare.a.c.a3, b: window.__atlas.human.compare.b.c.a3 }));
   });

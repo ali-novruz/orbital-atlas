@@ -11,6 +11,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch } from './perf/lib.mjs';
 
+// ERA5 normals are a closed historical period: probes share the real on-disk set (.cache/era5 only, never tle.*)
+// so repeated runs do not spend Open-Meteo's daily archive quota again.
+const ERA5_DIR = fileURLToPath(new URL('../.cache/era5', import.meta.url));
+
 const outDir = process.argv[2] || path.join(tmpdir(), 'orbital-atlas-climate-shots');
 mkdirSync(outDir, { recursive: true });
 
@@ -28,7 +32,7 @@ async function startIsolatedServer() {
   const tsx = fileURLToPath(new URL('../node_modules/tsx/dist/cli.mjs', import.meta.url));
   const proc = spawn(process.execPath, [tsx, 'server/serve.ts'], {
     cwd: rootDir,
-    env: { ...process.env, PORT: String(PORT), ATLAS_CACHE_DIR: cacheDir },
+    env: { ...process.env, PORT: String(PORT), ATLAS_CACHE_DIR: cacheDir, ATLAS_ERA5_DIR: ERA5_DIR },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';
@@ -97,7 +101,8 @@ async function clickGlobeAt(page, lat, lon) {
   await page.mouse.click(pt.x, pt.y);
   await page.waitForFunction(() => {
     const p = window.__atlas?.climate?.probe;
-    return p && !p.loading && p.api?.current && p.api?.normals?.months?.length === 12;
+    // Normals, or (Open-Meteo's archive quota spent and the cell not yet in .cache/era5) the coded reason for their absence.
+    return p && !p.loading && p.api?.current && (p.api?.normals?.months?.length === 12 || p.api?.codes?.normals);
   }, null, { timeout: 25000 });
   await wait(700);
   return page.evaluate(() => {
@@ -107,6 +112,12 @@ async function clickGlobeAt(page, lat, lon) {
     if (cv) {
       const data = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
       for (let i = 3; i < data.length; i += 4) if (data[i] > 20) nonZeroPx++;
+    }
+    const box = [...document.querySelectorAll('.error-box')].map((e) => e.textContent).find((t) => /ERA5/.test(t)) ?? null;
+    if (!p.api.normals) {
+      // Without normals the panel must say why, in words (not the raw upstream text).
+      if (!box || /\d{3} Too Many|archive-api/.test(box)) throw new Error('missing normals without a plain-language reason: ' + box);
+      return { place: p.placeName, koppen: p.koppen?.code ?? null, biome: p.biome?.key ?? null, tempC: p.api.current.temperatureC, normals: `unavailable (${p.api.codes.normals})`, reason: box, cache: p.api.cache, chartDrawnPx: null };
     }
     return {
       place: p.placeName,
@@ -206,7 +217,7 @@ try {
     await page.goto(`${BASE}/?climate=probe&nointro&lat=40.41&lon=49.87&dist=2.35`, { waitUntil: 'load' });
     await ready(page);
     const res = await clickGlobeAt(page, 40.41, 49.87);
-    if (res.chartDrawnPx < 500) throw new Error('Climatogram canvas looks blank: ' + res.chartDrawnPx);
+    if (res.chartDrawnPx !== null && res.chartDrawnPx < 500) throw new Error('Climatogram canvas looks blank: ' + res.chartDrawnPx);
     // Repeat API call via fetch to confirm gateway cache HIT!
     const cacheCheck = await page.evaluate(async () => {
       const r = await fetch('/api/climate?lat=40.41&lon=49.87');

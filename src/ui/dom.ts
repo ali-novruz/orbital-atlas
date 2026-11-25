@@ -56,3 +56,8 @@ export const ICONS = {
   play: '<path d="M7 5v14l11-7z"/>',
   pause: '<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>',
 };
+
+/** Set text only when it differs (rewriting identical text still invalidates style / layout). */
+export function setText(el: HTMLElement, text: string) {
+  if (el.textContent !== text) el.textContent = text;
+}

@@ -6,7 +6,7 @@ import { clock } from '../core/clock';
 import type { Launch, Quake } from '../data/feeds';
 import { h } from './dom';
 import { utcStamp, utcWeekdayDay } from './format';
-import { onLangChange, tr } from './i18n';
+import { getLang, onLangChange, tr } from './i18n';
 
 const DAY = 86400_000;
 const BACK = 7 * DAY;
@@ -37,6 +37,10 @@ export class Timeline {
   onPickQuake: (q: Quake) => void = () => {};
   private hoverQ: Quake | null = null;
   private dragging = false;
+  /** Inputs of the last drawn frame: the canvas is only repainted when one of them changes (it ran every frame). */
+  private lastSig = '';
+  private lastQuakes: Quake[] | null = null;
+  private lastLaunches: Launch[] | null = null;
 
   constructor() {
     this.canvas = h('canvas') as HTMLCanvasElement;
@@ -155,6 +159,15 @@ export class Timeline {
     const w = c.clientWidth;
     const hh = c.clientHeight;
     if (!w || !hh) return;
+    const now = Date.now();
+    const sim = clock.now();
+    // Half-pixel steps of the moving "now" line and sim cursor, plus everything else the paint depends on.
+    const hpx = (2 * (w - 16)) / (BACK + AHEAD);
+    const sig = [w, hh, dpr, getLang(), clock.live, clock.rate, Math.round(now * hpx), Math.round(sim * hpx), Math.floor(sim / 60_000), this.hoverQ?.id ?? '', this.quakes.length, this.launches.length].join('|');
+    if (sig === this.lastSig && this.quakes === this.lastQuakes && this.launches === this.lastLaunches) return;
+    this.lastSig = sig;
+    this.lastQuakes = this.quakes;
+    this.lastLaunches = this.launches;
     if (c.width !== Math.round(w * dpr) || c.height !== Math.round(hh * dpr)) {
       c.width = Math.round(w * dpr);
       c.height = Math.round(hh * dpr);
@@ -163,8 +176,6 @@ export class Timeline {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, hh);
     ctx.font = '10.5px "Inter Tight Variable", sans-serif';
-    const now = Date.now();
-    const sim = clock.now();
     const base = hh - 14;
 
     // Day grid (UTC midnights)
@@ -253,17 +264,19 @@ export class Timeline {
     // Header label
     const s = tr();
     const q = this.hoverQ;
+    let text: string;
     if (q) {
-      this.lbl.textContent = `M${q.mag.toFixed(1)} · ${q.place ?? s.unknownLocation} · ${utcStamp(q.time)}`;
+      text = `M${q.mag.toFixed(1)} · ${q.place ?? s.unknownLocation} · ${utcStamp(q.time)}`;
     } else if (clock.live) {
-      this.lbl.textContent = s.timelineLiveSummary(this.quakes.length);
+      text = s.timelineLiveSummary(this.quakes.length);
     } else {
       const off = sim - now;
       const sign = off < 0 ? '−' : '+';
       const hrs = Math.abs(off) / 3.6e6;
       const rel = hrs < 48 ? s.timelineUnitH(hrs.toFixed(1)) : s.timelineUnitD((hrs / 24).toFixed(1));
-      this.lbl.textContent = s.timelineOffsetLabel(utcStamp(sim), sign, rel, clock.rate);
+      text = s.timelineOffsetLabel(utcStamp(sim), sign, rel, clock.rate);
     }
+    if (this.lbl.textContent !== text) this.lbl.textContent = text;
     this.syncButtons();
   }
 }

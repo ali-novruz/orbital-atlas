@@ -1,5 +1,8 @@
 import {
   ACESFilmicToneMapping,
+  Mesh,
+  PlaneGeometry,
+  type ShaderMaterial,
   HalfFloatType,
   PerspectiveCamera,
   Scene,
@@ -110,7 +113,41 @@ export class Renderer {
     this.grade.uniforms.resolution.value.set(w * pr, h * pr);
   }
 
+  /**
+   * Link every program the next frame needs without blocking (KHR_parallel_shader_compile). Scene materials must be
+   * compiled against the composer's linear HDR target, or the frame uses different (sRGB / tone-mapped) variants.
+   */
+  async compileAsync() {
+    const r = this.renderer;
+    const prev = r.getRenderTarget();
+    const jobs: Promise<unknown>[] = [];
+    try {
+      r.setRenderTarget(this.composer.renderTarget1);
+      jobs.push(r.compileAsync(this.scene, this.camera));
+      if (!this.postWarm) {
+        // Bloom chain (high-pass, blur kernels, composite, blend) renders into linear targets as well.
+        const post = new Scene();
+        const quad = new PlaneGeometry(2, 2);
+        for (const v of Object.values(this.bloom) as unknown[]) {
+          for (const m of Array.isArray(v) ? v : [v]) if ((m as ShaderMaterial)?.isShaderMaterial) post.add(new Mesh(quad, m as ShaderMaterial));
+        }
+        jobs.push(r.compileAsync(post, this.camera));
+        r.setRenderTarget(null);
+        jobs.push(r.compileAsync(new Scene().add(new Mesh(quad, this.grade.material)), this.camera));
+        this.postWarm = true;
+      }
+    } finally {
+      r.setRenderTarget(prev);
+    }
+    await Promise.all(jobs);
+  }
+  private postWarm = false;
+
+  /** True while the WebGL context is lost or its textures are being rebuilt (see restoreBitmapsOnContextLoss). */
+  suspended = false;
+
   render(time: number) {
+    if (this.suspended) return;
     this.grade.uniforms.time.value = time;
     this.composer.render();
   }

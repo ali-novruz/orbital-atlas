@@ -133,3 +133,9 @@ export function raDecToScene(raHours: number, decDeg: number, r = 1, out = new V
   const c = Math.cos(dec);
   return eqToScene(r * c * Math.cos(ra), r * c * Math.sin(ra), r * Math.sin(dec), out);
 }
+
+const _Y = new Vector3(0, 1, 0);
+/** Geographic point under an inertial-frame position, given the Earth's rotation angle. */
+export function nadirLatLonOf(pos: Vector3, earthAngle: number) {
+  return localToLatLon(pos.clone().applyAxisAngle(_Y, -earthAngle));
+}

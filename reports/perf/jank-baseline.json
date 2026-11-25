@@ -1,0 +1,24 @@
+{
+  "label": "baseline",
+  "global": {
+    "fps": 164.7,
+    "refreshMs": 6.1,
+    "over1_5x": 2,
+    "over2x": 0,
+    "worstMs": 12.2
+  },
+  "himalaya": {
+    "fps": 164.8,
+    "refreshMs": 6.1,
+    "over1_5x": 1,
+    "over2x": 0,
+    "worstMs": 12
+  },
+  "issFollow": {
+    "fps": 47.1,
+    "refreshMs": 18.3,
+    "over1_5x": 42,
+    "over2x": 0,
+    "worstMs": 36.5
+  }
+}

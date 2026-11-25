@@ -57,22 +57,27 @@ export function utcClock(ms: number) {
   return d.toISOString().slice(11, 19);
 }
 
+// Intl formatters are expensive to build: toLocaleDateString(…, options) builds one per call.
+const EN_DATE = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+const EN_SHORT = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const EN_WEEKDAY = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', timeZone: 'UTC' });
+
 export function utcDate(ms: number) {
   const d = new Date(ms);
   if (getLang() === 'az') return `${d.getUTCDate()} ${MONTHS_AZ[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
-  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  return EN_DATE.format(d);
 }
 
 export function utcShortDate(ms: number) {
   const d = new Date(ms);
   if (getLang() === 'az') return `${d.getUTCDate()} ${MONTHS_AZ[d.getUTCMonth()]}`;
-  return d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+  return EN_SHORT.format(d);
 }
 
 export function utcWeekdayDay(ms: number) {
   const d = new Date(ms);
   if (getLang() === 'az') return `${WEEKDAYS_AZ[d.getUTCDay()]} ${d.getUTCDate()}`;
-  return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', timeZone: 'UTC' });
+  return EN_WEEKDAY.format(d);
 }
 
 export function utcStamp(ms: number) {

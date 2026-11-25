@@ -1,0 +1,49 @@
+{
+  "sum": {
+    "label": "after",
+    "profile": "local",
+    "runs": 3,
+    "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5060 Laptop GPU (0x00002D59) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "dcl": 293,
+    "firstDraw": 2099,
+    "bootDone": 2253,
+    "longTaskMs": 903,
+    "jsBytesBeforeBoot": 268549,
+    "mbBeforeBoot": 15.08
+  },
+  "results": [
+    {
+      "dcl": 765.7999999998137,
+      "firstDraw": 3751.7000000001863,
+      "bootDone": 4402.299999999814,
+      "longTasks": 12,
+      "longTaskMs": 2379,
+      "jsFiles": 8,
+      "jsBytesBeforeBoot": 268549,
+      "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5060 Laptop GPU (0x00002D59) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "mbBeforeBoot": 15.38
+    },
+    {
+      "dcl": 292.79999999981374,
+      "firstDraw": 2099.1999999997206,
+      "bootDone": 2253.0999999996275,
+      "longTasks": 6,
+      "longTaskMs": 856,
+      "jsFiles": 8,
+      "jsBytesBeforeBoot": 268549,
+      "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5060 Laptop GPU (0x00002D59) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "mbBeforeBoot": 15.08
+    },
+    {
+      "dcl": 281.6999999997206,
+      "firstDraw": 2019.2999999998137,
+      "bootDone": 2186.2999999998137,
+      "longTasks": 7,
+      "longTaskMs": 903,
+      "jsFiles": 8,
+      "jsBytesBeforeBoot": 268549,
+      "gpu": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5060 Laptop GPU (0x00002D59) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+      "mbBeforeBoot": 15.08
+    }
+  ]
+}

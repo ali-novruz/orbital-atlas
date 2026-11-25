@@ -24,6 +24,8 @@
 
 - Mission Broadcast / Ambient Mode & Snapshot / Poster PNG (2026-11-25): full-screen-friendly ambient space broadcast (`B`, `?ambient` / `?broadcast`) hiding all chrome except a refined lower-left mission telemetry card with slow cinematic camera glides across real live events (ISS orbital pass/sunrise, sunlit 1′ ETOPO 2022 3D mountain ridges, latest major USGS earthquake, active NASA EONET cyclone & volcano, NOAA OVATION night-side aurora peak, and live 3D Sun + Earth crescent limb with NASA SDO AIA 193 Å inset), live AZ/EN switching and controls (`←`/`→`/`Space`/`F`/`Esc`); plus high-res up-to-4K synchronous PNG capture (`P` / `Shift+P` and popover from topbar or broadcast bar) in Pure 3D or Telemetry Poster mode (date, UTC clock, focus subject, coordinates, source). Audited with `claude_code` MCP and verified in real Chromium (AZ & EN, zero console/page errors).
 
+- Performance pass (2026-11-25): progressive boot (4K + 6' ETOPO first, 8K / 3' / 1' streamed after the first frame), createImageBitmap + height worker off the main thread, R8/RG8 masks, parallel shader linking, vendor + on-demand chunks, brotli/immutable server caching. Cold start 6.4 → 2.3 s locally, 12.8 → 3.2 s at 50 Mbit/s; data before first view 43.5 → 7.4 MB; JS 1.03 → 0.27 MB. Full load (15.8k sats + 10.7k aircraft + relief + 3D models + quakes + plates + aurora + clouds): uncapped fps 427 → 577 global, 374 → 541 Himalaya, 49 → 155 ISS 3D follow; zero dropped frames at 165 Hz on globe / relief; WebGL texture memory 1044 → 673 MB; no leaks over layer / view / broadcast / poster cycles. ISS: transparent double-sided GLB parts re-derived their shader program every frame (forceSinglePass). Context loss now rebuilds textures. Audited by Antigravity (Gemini 4 Neon): server (crash on malformed URL, ETag/Vary/q=0, immutable via manifest), context restore, worker crash handling fixed. Probes: `scripts/perf/`, results `reports/perf/`.
+
 ## Remaining / ideas
 - Near space: asteroid markers are fixed-size glyphs (real bodies are 3–50 m); no 3D rock models.
 - Near space: DSCOVR/SOHO Horizons predicts end ~2–3 weeks ahead; past that their markers hide and the dossier shows the coverage window.
@@ -32,7 +34,10 @@
 - Terrain: MSAA isn't used (a multisampled composer target rendered black); distant ridge silhouettes can shimmer slightly in motion.
 - Sky watch: brightness (magnitude) estimates for passes are not shown — no reliable key-less source for standard magnitudes.
 - Aircraft: OpenSky anonymous quota is 400 credits/day (~100 global calls). The 15-min TTL keeps a day's session inside it.
-- Bundle is a single 720 kB chunk; three.js could be split.
+
+- ISS 3D follow still has ~900 draw calls (862 meshes): most parts are transparent `depthWrite:false` (glTF BLEND), so merging by material would break their back-to-front order. Re-exporting the GLB with opaque materials would allow merging.
+- Mobile: the opened layer rail is translucent over the briefing panel (pre-existing).
+- After a WebGL context restore the spacecraft PMREM environment map is not rebuilt (pre-existing).
 
 ## Watch out
 - Don't delete `.cache/tle.*` casually: CelesTrak blocks re-downloads for 2 h.

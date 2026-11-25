@@ -13,6 +13,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { endCompressed } from './compress';
 import { handlePlace } from './place';
 import { fetchVisibleDayClouds } from './clouds';
 import { fetchDeepCraft, fetchFlybys } from './deepspace';
@@ -481,5 +482,9 @@ function send(res: ServerResponse, status: number, type: string, body: Buffer) {
   res.statusCode = status;
   res.setHeader('Content-Type', type);
   res.setHeader('Cache-Control', 'no-store');
-  res.end(body);
+  // Feeds like /api/tle (2.6 MB) and /api/flybys shrink ~4x; brotli q5 keeps the one-off cost per refresh small.
+  endCompressed(res.req, res, type, body, 5).catch((err) => {
+    console.error(`[api] response compression failed: ${(err as Error).message}`);
+    res.destroy(err as Error);
+  });
 }

@@ -1,0 +1,201 @@
+[
+  {
+    "name": "boot + full-resolution upgrade",
+    "ok": true,
+    "ms": 3281,
+    "detail": {
+      "sats": 15830,
+      "quakes": 344,
+      "day": 8192,
+      "height": 7200,
+      "patches": 3008,
+      "sky": 8192,
+      "clouds": true
+    }
+  },
+  {
+    "name": "AZ / EN switch",
+    "ok": true,
+    "ms": 1169,
+    "detail": {
+      "en": "Search satellites, quakes, places…",
+      "az": "Peyk, zəlzələ, məkan axtar…"
+    }
+  },
+  {
+    "name": "search: satellite (ISS) + place (Baku)",
+    "ok": true,
+    "ms": 1012,
+    "detail": {
+      "first": "ISS (ZARYA)Satellite 25544",
+      "sel": {
+        "kind": "satellite",
+        "name": "ISS (ZARYA)"
+      }
+    }
+  },
+  {
+    "name": "ground sky view (look up from Baku)",
+    "ok": true,
+    "ms": 4955,
+    "detail": {
+      "sky": true,
+      "cls": true,
+      "hud": true
+    }
+  },
+  {
+    "name": "Mission Broadcast (B, →, AZ inside, Esc)",
+    "ok": true,
+    "ms": 6265,
+    "detail": null
+  },
+  {
+    "name": "snapshot menu + poster PNG (P) + pure PNG (Shift+P)",
+    "ok": true,
+    "ms": 1168,
+    "detail": {
+      "poster": {
+        "file": "orbital-atlas-earth-poster-2026-11-25-0753Z.png",
+        "kb": 10366,
+        "w": 3200,
+        "h": 1800
+      },
+      "pure": {
+        "file": "orbital-atlas-earth-3d-2026-11-25-0753Z.png",
+        "kb": 9722,
+        "w": 3200,
+        "h": 1800
+      }
+    }
+  },
+  {
+    "name": "timeline: warp 600×, scrub to the past, back to live",
+    "ok": true,
+    "ms": 1297,
+    "detail": {
+      "rate": "600×",
+      "scrub": {
+        "dot": "600×",
+        "lbl": "20 Nov, 02:28 UTC · −5.2 d from now · 600× speed"
+      },
+      "live": "Live"
+    }
+  },
+  {
+    "name": "WebGL context loss → restore (textures rebuilt, globe not black)",
+    "ok": true,
+    "ms": 5213,
+    "detail": {
+      "before": 152.9,
+      "after": 150.1,
+      "msg": "[textures] WebGL context restored: re-uploaded 8 textures"
+    }
+  },
+  {
+    "name": "layer rail toggles (every layer off/on)",
+    "ok": true,
+    "ms": 3666,
+    "detail": {
+      "layers": 10
+    }
+  },
+  {
+    "name": "near space (0) + ISS 3D model follow",
+    "ok": true,
+    "ms": 9760,
+    "detail": null
+  },
+  {
+    "name": "deep link ?near",
+    "ok": true,
+    "ms": 7768,
+    "detail": {
+      "sky": false,
+      "bc": false,
+      "plates": false,
+      "sel": null
+    }
+  },
+  {
+    "name": "deep link ?jwst",
+    "ok": true,
+    "ms": 7718,
+    "detail": {
+      "sky": false,
+      "bc": false,
+      "plates": false,
+      "sel": "jwst"
+    }
+  },
+  {
+    "name": "deep link ?plates",
+    "ok": true,
+    "ms": 7720,
+    "detail": {
+      "sky": false,
+      "bc": false,
+      "plates": true,
+      "sel": null
+    }
+  },
+  {
+    "name": "deep link ?l2",
+    "ok": true,
+    "ms": 7789,
+    "detail": {
+      "sky": false,
+      "bc": false,
+      "plates": false,
+      "sel": "lpoint"
+    }
+  },
+  {
+    "name": "deep link ?obs=40.41,49.87&sky",
+    "ok": true,
+    "ms": 7798,
+    "detail": {
+      "sky": true,
+      "bc": false,
+      "plates": false,
+      "sel": "place"
+    }
+  },
+  {
+    "name": "deep link ?ambient",
+    "ok": true,
+    "ms": 7763,
+    "detail": {
+      "sky": false,
+      "bc": true,
+      "plates": false,
+      "sel": null
+    }
+  },
+  {
+    "name": "data server loss → banner → automatic recovery",
+    "ok": true,
+    "ms": 52246,
+    "detail": {
+      "downText": "Live data server is not running. Start it with “npm start” (",
+      "recoverMs": 9449
+    }
+  },
+  {
+    "name": "mobile layout (390×844, touch)",
+    "ok": true,
+    "ms": 7037,
+    "detail": {
+      "showRail": true,
+      "railVisible": true,
+      "overflowX": 0,
+      "pr": 2
+    }
+  },
+  {
+    "name": "no console / page errors in the main session",
+    "ok": true,
+    "ms": 0,
+    "detail": null
+  }
+]

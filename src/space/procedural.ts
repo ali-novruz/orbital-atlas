@@ -619,15 +619,3 @@ export function enhanceNasaPbrMaterial(modelId: string, m: MeshStandardMaterial)
     }
   }
 }
-
-/** Match live Launch Library 2 rocket name to its real launch vehicle 3D model. */
-export function modelForRocket(rocketName: string | undefined): ProceduralId | 'rocket' {
-  const r = (rocketName ?? '').toLowerCase();
-  if (/falcon/.test(r)) return 'falcon9';
-  if (/soyuz/.test(r)) return 'soyuz';
-  if (/long march|cz-|chang zheng|kinetica|kuaizhou|ceres|zhuque|jielong/.test(r)) return 'longmarch';
-  if (/electron/.test(r)) return 'electron';
-  if (/ariane|vega|lvm3|gslv|pslv|vulcan|atlas|h3|h-ii|new glenn/.test(r)) return 'ariane';
-  if (/sls|saturn|artemis/.test(r)) return 'rocket';
-  return 'falcon9';
-}

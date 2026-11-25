@@ -22,6 +22,7 @@ import {
   BufferGeometry,
   Color,
   DirectionalLight,
+  DoubleSide,
   Euler,
   Group,
   HemisphereLight,
@@ -50,7 +51,12 @@ import { relief } from '../globe/relief';
 import type { PadGroup } from '../layers/launches';
 import type { SatMeta } from '../layers/sat.worker';
 import type { FrameCtx } from '../layers/types';
-import { buildProceduralCraft, enhanceNasaPbrMaterial, modelForRocket, type ProceduralId } from './procedural';
+import type { ProceduralId } from './procedural';
+
+type ProceduralModule = typeof import('./procedural');
+let proceduralP: Promise<ProceduralModule> | null = null;
+/** Procedural craft builders + NASA PBR tweaks: code-split, fetched with the first 3D model. */
+const loadProcedural = () => (proceduralP ??= import('./procedural'));
 
 export type GlbModelId =
   | 'iss'
@@ -453,6 +459,7 @@ export class SpacecraftManager {
   }
 
   /** Lazily build the lightweight procedural space PBR environment map once on first 3D craft load. */
+  private proc: ProceduralModule | null = null;
   private ensureEnvMap(): Texture {
     if (this.envMap) return this.envMap;
     const pmrem = new PMREMGenerator(this.renderer);
@@ -503,7 +510,9 @@ export class SpacecraftManager {
       import('three/examples/jsm/loaders/DRACOLoader.js'),
       import('three/examples/jsm/loaders/KTX2Loader.js'),
       import('three/examples/jsm/libs/meshopt_decoder.module.js'),
-    ]).then(([{ GLTFLoader }, { DRACOLoader }, { KTX2Loader }, { MeshoptDecoder }]) => {
+      loadProcedural(),
+    ]).then(([{ GLTFLoader }, { DRACOLoader }, { KTX2Loader }, { MeshoptDecoder }, proc]) => {
+      this.proc = proc;
       this.dracoLoader = new DRACOLoader();
       this.dracoLoader.setDecoderPath('/assets/draco/');
 
@@ -555,9 +564,16 @@ export class SpacecraftManager {
         for (const m of mats) {
           if (m && (m as MeshStandardMaterial).isMeshStandardMaterial) {
             const std = m as MeshStandardMaterial;
-            if (spec.url) enhanceNasaPbrMaterial(modelId, std);
+            if (spec.url) {
+              if (!this.proc) throw new Error('procedural module not loaded before a GLB model');
+              this.proc.enhanceNasaPbrMaterial(modelId, std);
+            }
             std.envMap = env;
             std.envMapIntensity = 0.7;
+            // NASA GLBs mark most parts alphaMode BLEND + doubleSided. three.js draws transparent double-sided
+            // meshes in two passes and flags `needsUpdate` for each, re-deriving the shader program per mesh per
+            // frame (~1,100 times a frame for the ISS: 28 fps). One pass keeps the look and the program cached.
+            if (std.transparent && std.side === DoubleSide) std.forceSinglePass = true;
             if (std.metalness > 0.88 && std.roughness < 0.12) std.roughness = 0.16;
             std.needsUpdate = true;
             materials.push(std);
@@ -577,9 +593,11 @@ export class SpacecraftManager {
 
     let p: Promise<LoadedTemplate>;
     if (spec.procedural) {
-      const env = this.ensureEnvMap();
-      const raw = buildProceduralCraft(spec.procedural, env);
-      p = Promise.resolve(this.normalizeRaw(modelId, raw, spec));
+      const id = spec.procedural;
+      p = loadProcedural().then((proc) => {
+        this.proc = proc;
+        return this.normalizeRaw(modelId, proc.buildProceduralCraft(id, this.ensureEnvMap()), spec);
+      });
     } else if (spec.url) {
       p = this.ensureLoaders()
         .then((loader) => loader.loadAsync(spec.url!))
@@ -969,4 +987,16 @@ export class SpacecraftManager {
       this.spaceAmbient.intensity = 0;
     }
   }
+}
+
+/** Match live Launch Library 2 rocket name to its real launch vehicle 3D model. */
+export function modelForRocket(rocketName: string | undefined): ProceduralId | 'rocket' {
+  const r = (rocketName ?? '').toLowerCase();
+  if (/falcon/.test(r)) return 'falcon9';
+  if (/soyuz/.test(r)) return 'soyuz';
+  if (/long march|cz-|chang zheng|kinetica|kuaizhou|ceres|zhuque|jielong/.test(r)) return 'longmarch';
+  if (/electron/.test(r)) return 'electron';
+  if (/ariane|vega|lvm3|gslv|pslv|vulcan|atlas|h3|h-ii|new glenn/.test(r)) return 'ariane';
+  if (/sls|saturn|artemis/.test(r)) return 'rocket';
+  return 'falcon9';
 }

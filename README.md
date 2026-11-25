@@ -129,6 +129,15 @@ Satellite dossier → **Ride along** follows the satellite in space.
 - `src/layers/` — instanced GPU layers; satellites are propagated with SGP4 in a worker and extrapolated
   on the GPU with two-body gravity between updates.
 - `src/ui/` — panel, timeline, charts. `src/audio/` — WebAudio synthesis, no samples.
+- Loading: progressive boot (4K maps + 6′ elevation first, 8K / 3′ / 1′ patches stream in after the first frame),
+  images decoded with `createImageBitmap` and elevation in `globe/height.worker.ts` (off the main thread), one GPU
+  upload per frame, single-channel masks as R8/RG8, shaders linked in parallel (`Renderer.compileAsync`). Vendor
+  chunks (`three`, `three-fx`, `astro`); Broadcast, Snapshot, procedural craft and the GLTF/Draco/KTX2 loaders load
+  on demand. `server/serve.ts` serves brotli/gzip, immutable caching for hashed files, ETag revalidation.
+- `scripts/perf/` — real-Chrome probes on the hardware GPU (they run the gateway on a temp copy of `.cache/`):
+  `boot.mjs` (cold start), `load.mjs` (all layers + leak cycles, WebGL memory accounting), `jank.mjs`
+  (dropped frames at display rate), `regress.mjs` (feature regression suite). Set `ATLAS_APP_ROOT` to probe another
+  checkout. Results land in `reports/perf/`.
 - `scripts/build_assets.py` — rebuilds `public/assets/` from the raw NASA/HYG sources (see header).
 - `scripts/build_terrain.py` — builds the elevation assets from NOAA ETOPO 2022 OPeNDAP blocks and checks them
   (Everest, Elbrus, Mont Blanc, Aconcagua, Mariana Trench, Baku).

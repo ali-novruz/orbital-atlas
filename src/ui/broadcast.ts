@@ -6,7 +6,7 @@
  * active cyclone/volcano, polar aurora peak, and live Sun (3D limb + NASA SDO AIA 193 Å).
  */
 import { MathUtils, Vector3 } from 'three';
-import { DEG, EARTH_RADIUS_KM, latLonToLocal, localToLatLon, siderealAngle, subSolarPoint } from '../astro/astro';
+import { DEG, EARTH_RADIUS_KM, latLonToLocal, siderealAngle, subSolarPoint } from '../astro/astro';
 import { clock } from '../core/clock';
 import type { CameraRig, CinematicDrift, View } from '../core/rig';
 import { feeds, type EonetEvent, type Quake } from '../data/feeds';
@@ -1087,8 +1087,4 @@ export class BroadcastDirector {
       },
     };
   }
-}
-
-export function nadirLatLonOf(pos: Vector3, earthAngle: number) {
-  return localToLatLon(pos.clone().applyAxisAngle(Y_AXIS, -earthAngle));
 }

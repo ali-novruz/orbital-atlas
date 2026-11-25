@@ -532,6 +532,7 @@ export class Earth {
       t.magFilter = LinearFilter;
     }
     tex.height.anisotropy = Math.min(aniso, 8);
+    tex.landSoft.minFilter = LinearMipmapLinearFilter;
     this.material = new ShaderMaterial({
       vertexShader: SURFACE_VERT,
       fragmentShader: SURFACE_FRAG,
@@ -600,6 +601,42 @@ export class Earth {
     this.clouds.renderOrder = 2;
     this.clouds.frustumCulled = false;
     this.group.add(this.clouds);
+  }
+
+  /** Swap in sharper surface maps (progressive boot: 4K first, 8K once streamed in). Old textures are freed. */
+  setSurfaceMaps(maps: { day?: Texture; lights?: Texture; ocean?: Texture }, renderer: WebGLRenderer) {
+    const aniso = renderer.capabilities.getMaxAnisotropy();
+    if (maps.day) maps.day.colorSpace = SRGBColorSpace;
+    for (const [k, u] of [['day', 'dayMap'], ['lights', 'lightsMap'], ['ocean', 'oceanMap']] as const) {
+      const t = maps[k];
+      if (!t) continue;
+      t.anisotropy = aniso;
+      t.minFilter = LinearMipmapLinearFilter;
+      t.magFilter = LinearFilter;
+      const prev = this.material.uniforms[u].value as Texture;
+      this.material.uniforms[u].value = t;
+      if (prev !== t) prev.dispose();
+    }
+  }
+
+  /** Swap the global elevation texture (the caller installs its CPU ground grid). */
+  setHeight(tex: DataTexture, renderer: WebGLRenderer) {
+    tex.anisotropy = Math.min(renderer.capabilities.getMaxAnisotropy(), 8);
+    const prev = this.material.uniforms.heightMap.value as DataTexture;
+    this.material.uniforms.heightMap.value = tex;
+    this.cloudMaterial.uniforms.heightMap.value = tex;
+    (this.material.uniforms.heightSize.value as Vector2).set(tex.image.width, tex.image.height);
+    if (prev !== tex) prev.dispose();
+  }
+
+  setPatches(p: HeightPatches) {
+    const u = this.material.uniforms;
+    const prev = u.patchMap.value as DataTexture;
+    u.patchMap.value = p.tex;
+    (u.patchSize.value as Vector2).set(p.tex.image.width, p.tex.image.height);
+    u.pRect.value = p.rects;
+    u.pGeo.value = p.geos;
+    if (prev !== p.tex) prev.dispose();
   }
 
   setClouds(tex: Texture, renderer: WebGLRenderer) {

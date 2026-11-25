@@ -2,7 +2,7 @@
  * ORBITAL ATLAS application: wires renderer, sky, Earth, live layers, camera, UI and sound.
  */
 import { LineBasicMaterial, MathUtils, Matrix4, Quaternion, ShaderMaterial, Texture, TextureLoader, Timer, Vector3 } from 'three';
-import { AU_KM, DEG, EARTH_RADIUS_KM, localToLatLon, moonState, precessionMatrix, siderealAngle, subSolarPoint, sunVector } from './astro/astro';
+import { AU_KM, DEG, EARTH_RADIUS_KM, localToLatLon, nadirLatLonOf, moonState, precessionMatrix, siderealAngle, subSolarPoint, sunVector } from './astro/astro';
 import { sound } from './audio/sound';
 import { clock } from './core/clock';
 import { Renderer } from './core/renderer';
@@ -10,7 +10,8 @@ import { CameraRig, type View } from './core/rig';
 import { feeds, server, statusBus, type EonetEvent, type FeedName, type Quake } from './data/feeds';
 import { Atmosphere } from './globe/atmosphere';
 import { Earth } from './globe/earth';
-import { loadHeightPatches, loadHeightTexture, relief, RELIEF_MAX, RELIEF_MIN } from './globe/relief';
+import { emptyHeightPatches, loadHeightPatches, loadHeightTexture, relief, RELIEF_MAX, RELIEF_MIN } from './globe/relief';
+import { loadBitmapTexture, nextFrame, restoreBitmapsOnContextLoss, uploadAndRelease } from './core/textures';
 import { AircraftLayer } from './layers/aircraft';
 import { AuroraLayer } from './layers/aurora';
 import { EventLayer } from './layers/events';
@@ -23,12 +24,12 @@ import { toScreen } from './layers/types';
 import { Moon, Sun } from './space/bodies';
 import { Sky, type Constellation, type StarCatalog } from './space/sky';
 import { jwstPosition, MODEL_SPECS, modelForSatellite, NORAD_CHANDRA, NORAD_FERMI, NORAD_HUBBLE, NORAD_TIANGONG, SpacecraftManager } from './space/spacecraft';
-import { h, ICONS, svgIcon } from './ui/dom';
+import { h, ICONS, setText, svgIcon } from './ui/dom';
 import { ago, dur, latLon, nf0, utcClock, utcDate } from './ui/format';
 import { eventCategoryLabel, feedInfo, getLang, onLangChange, satGroupLabel, setLang, tr, type Lang } from './ui/i18n';
 import { trb } from './ui/i18n-broadcast';
-import { BroadcastDirector, nadirLatLonOf } from './ui/broadcast';
-import { SnapshotController, type SnapshotTelemetry } from './ui/snapshot';
+import type { BroadcastDirector } from './ui/broadcast';
+import type { SnapshotController, SnapshotTelemetry } from './ui/snapshot';
 import { Panel, titleCase } from './ui/panel';
 import { Timeline } from './ui/timeline';
 import { Planets, PLANETS } from './sky/planets';
@@ -110,8 +111,13 @@ export class App {
   private soundBtn!: HTMLButtonElement;
   private broadcastSatIndex = -1;
   private chromeWasHidden = false;
-  broadcast!: BroadcastDirector;
-  snapshot!: SnapshotController;
+  /** Mission Broadcast and Snapshot/Poster are code-split: loaded on first use (and prefetched when idle). */
+  broadcast: BroadcastDirector | null = null;
+  snapshot: SnapshotController | null = null;
+  private broadcastP: Promise<BroadcastDirector> | null = null;
+  private snapshotP: Promise<SnapshotController> | null = null;
+  private toggleSound!: () => Promise<boolean>;
+  private broadcastWanted = false;
   private currentNewsItem: { title: string; site: string; published: string; url: string } | null = null;
   private bootEl!: HTMLElement;
   private bootSub!: HTMLElement;
@@ -125,9 +131,14 @@ export class App {
   private lastClick = { t: 0, x: 0, y: 0 };
   private skyOffTimer = 0;
   private leavingSky = false;
+  private firstFrame = false;
+  private stationIdx: number[] = [];
+  private stationIdxFor: unknown = null;
+  private hiRes = false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.R = new Renderer(canvas);
+    restoreBitmapsOnContextLoss(this.R.renderer, (s) => (this.R.suspended = s));
     this.rig = new CameraRig(this.R.camera, canvas);
     this.ctx = {
       date: new Date(),
@@ -145,8 +156,9 @@ export class App {
   // ---------------------------------------------------------------- boot ----
   async start() {
     this.buildBoot();
-    const loader = new TextureLoader();
-    const res = this.R.maxTexture >= 8192 ? '8k' : '4k';
+    // Progressive boot: the opening shot only needs 4K maps and the 6' elevation grid (~11 MB, decoded off the
+    // main thread). 8K maps, the 3' grid and the 1' mountain patches stream in after the first frame.
+    this.hiRes = this.R.maxTexture >= 8192;
     let done = 0;
     const total = 11;
     const step = <T>(p: Promise<T>) =>
@@ -155,24 +167,26 @@ export class App {
         this.bootBar.style.width = `${(done / total) * 60}%`;
         return v;
       });
-    const [day, lights, height, lift, ocean, landSoft, skyTex, moonTex, stars, consts, tectonicsData] = await Promise.all([
-      step(loadTex(loader, `/assets/earth_day_${res}.jpg`)),
-      step(loadTex(loader, `/assets/earth_lights_${res}.jpg`)),
-      // NOAA ETOPO 2022 elevation + bathymetry (7200×3600, or 3600×1800 when 8k textures aren't available)
-      step(loadHeightTexture(`/assets/earth_height_${res === '8k' ? 'hi' : 'lo'}.bin`)),
-      step(loadTex(loader, '/assets/earth_lift.png')),
-      step(loadTex(loader, `/assets/earth_ocean_${res}.png`)),
-      step(loadTex(loader, '/assets/earth_landsoft.png')),
-      step(loadTex(loader, `/assets/sky_${res}.jpg`)),
-      step(loadTex(loader, '/assets/moon_4k.jpg')),
+    const [day, lights, heightMap, lift, ocean, landSoft, skyTex, moonTex, stars, consts, tectonicsData] = await Promise.all([
+      step(loadBitmapTexture('/assets/earth_day_4k.jpg', { srgb: true })),
+      step(loadBitmapTexture('/assets/earth_lights_4k.jpg', { channels: 'r' })),
+      // NOAA ETOPO 2022 elevation + bathymetry, 3600×1800 first (7200×3600 follows when 8K textures are supported)
+      step(loadHeightTexture('/assets/earth_height_lo.bin')),
+      step(loadTex(new TextureLoader(), '/assets/earth_lift.png')),
+      step(loadBitmapTexture('/assets/earth_ocean_4k.png', { channels: 'r' })),
+      step(loadBitmapTexture('/assets/earth_landsoft.png', { channels: 'r' })),
+      step(loadBitmapTexture('/assets/sky_4k.jpg', { srgb: true })),
+      step(loadBitmapTexture('/assets/moon_4k.jpg', { srgb: true })),
       step(loadJson<StarCatalog>('/assets/stars.json')),
       step(loadJson<Constellation[]>('/assets/constellations.json')),
       step(loadJson<TectonicData>('/assets/tectonics.json')),
     ]);
 
+    performance.mark('atlas:assets');
     relief.setLift(lift);
-    // 1 arc-min patches over the big ranges (after the global grid: they raise it to their summits).
-    const patches = await loadHeightPatches('/assets/earth_height_patches.bin');
+    heightMap.applyGround();
+    const height = heightMap.tex;
+    const patches = emptyHeightPatches();
     this.rig.groundAt = (n) => relief.groundAtLocal(n);
     this.atmosphere = new Atmosphere();
     this.earth = new Earth({ day, lights, ocean, landSoft, height, patches }, this.R.renderer, this.atmosphere.scatterUniforms);
@@ -193,11 +207,21 @@ export class App {
     this.planets = new Planets(this.R.renderer.getPixelRatio());
     this.sky.group.add(this.planets.points);
 
+    performance.mark('atlas:scene');
     this.wireFeeds();
     this.buildUI();
     this.bindInput();
-    // Pre-compile all shaders so the first frames don't hitch.
-    this.R.renderer.compile(this.R.scene, this.R.camera);
+    performance.mark('atlas:ui');
+    // Upload the boot textures one per frame and link the visible shaders in parallel (KHR_parallel_shader_compile)
+    // so the first rendered frame doesn't stall on decode / upload / link.
+    for (const t of [day, lights, ocean, landSoft, skyTex, moonTex]) {
+      uploadAndRelease(this.R.renderer, t);
+      await nextFrame();
+    }
+    this.R.renderer.initTexture(height); // DataTexture: keeps its data, nothing to release
+    await nextFrame();
+    await this.R.compileAsync();
+    performance.mark('atlas:compiled');
 
     const params = new URLSearchParams(location.search);
     if (params.has('plates') || params.has('tectonics')) {
@@ -221,12 +245,19 @@ export class App {
     this.bootBar.style.width = '100%';
     await new Promise((r) => setTimeout(r, intro ? 700 : 0));
     this.bootEl.classList.add('done');
+    performance.mark('atlas:ready');
     if (intro) {
       this.rig.flyTo(startView, 7);
       setTimeout(() => document.body.classList.remove('hide-ui'), 4200);
     } else document.body.classList.remove('hide-ui');
     setTimeout(() => this.bootEl.remove(), 1600);
     (window as any).__atlas = this;
+    void this.warmHiddenShaders()
+      .then(() => this.upgradeAssets())
+      .then(() => {
+        // Warm the code-split feature chunks while idle so Broadcast / Snapshot open instantly.
+        requestIdleCallback(() => void Promise.all([import('./ui/broadcast'), import('./ui/snapshot')]));
+      });
     // Deep link: ?jwst opens the James Webb Space Telescope at Sun-Earth L2.
     if (params.has('jwst')) {
       jwstPosition(clock.now(), sunVector(clock.date(), this.sunDir).dir, this.spacecraft.jwstPos);
@@ -249,8 +280,82 @@ export class App {
     if (params.has('ambient') || params.has('broadcast')) {
       const stopId = params.get('stop') ?? undefined;
       const delay = intro ? 2600 : 120;
-      setTimeout(() => this.startBroadcast(stopId), delay);
+      setTimeout(() => this.startBroadcast(stopId).catch(() => {}), delay); // failure reported by chunkFailed
     }
+  }
+
+  /** Link the programs of layers that start hidden (aircraft, plates, sky watch, near space…) so toggling them later doesn't hitch. */
+  private async warmHiddenShaders() {
+    const hidden: { visible: boolean }[] = [];
+    this.R.scene.traverse((o) => {
+      // Lights stay as they are: they are part of every program's key (NUM_*_LIGHTS).
+      if (!o.visible && !(o as { isLight?: boolean }).isLight) {
+        o.visible = true;
+        hidden.push(o);
+      }
+    });
+    const ready = this.R.compileAsync();
+    for (const o of hidden) o.visible = false;
+    await ready;
+    performance.mark('atlas:shaders-warm');
+  }
+
+  /** Stream in the full-resolution maps after the first frame; each GPU upload gets its own frame. */
+  private async upgradeAssets() {
+    const R = this.R.renderer;
+    const fail = (what: string) => (e: Error) => {
+      console.error(`[assets] ${what} failed to load; staying on the lower-resolution data`, e);
+      this.toast(tr().assetUpgradeFailed, `${what}: ${e.message}`);
+    };
+    const patchesP = loadHeightPatches('/assets/earth_height_patches.bin');
+    if (this.hiRes) {
+      const heightP = loadHeightTexture('/assets/earth_height_hi.bin');
+      const maps = [
+        loadBitmapTexture('/assets/earth_day_8k.jpg', { srgb: true }).then(async (t) => {
+          await nextFrame();
+          this.earth.setSurfaceMaps({ day: t }, R);
+          uploadAndRelease(R, t);
+        }).catch(fail('8K day map')),
+        loadBitmapTexture('/assets/earth_lights_8k.jpg', { channels: 'r' }).then(async (t) => {
+          await nextFrame();
+          this.earth.setSurfaceMaps({ lights: t }, R);
+          uploadAndRelease(R, t);
+        }).catch(fail('8K city lights')),
+        loadBitmapTexture('/assets/earth_ocean_8k.png', { channels: 'r' }).then(async (t) => {
+          await nextFrame();
+          this.earth.setSurfaceMaps({ ocean: t }, R);
+          uploadAndRelease(R, t);
+        }).catch(fail('8K ocean mask')),
+        loadBitmapTexture('/assets/sky_8k.jpg', { srgb: true }).then(async (t) => {
+          await nextFrame();
+          this.sky.setMap(t);
+          uploadAndRelease(R, t);
+        }).catch(fail('8K star map')),
+      ];
+      try {
+        const hm = await heightP;
+        await nextFrame();
+        hm.applyGround();
+        this.earth.setHeight(hm.tex, R);
+        this.tectonics.setHeightMap(hm.tex);
+        R.initTexture(hm.tex);
+        performance.mark('atlas:height-hi');
+      } catch (e) {
+        fail('ETOPO 3′ elevation')(e as Error);
+      }
+      await Promise.all(maps);
+    }
+    try {
+      const p = await patchesP;
+      await nextFrame();
+      R.initTexture(p.tex);
+      p.raiseGround();
+      this.earth.setPatches(p);
+      performance.mark('atlas:patches');
+    } catch (e) {
+      fail('ETOPO 1′ mountain patches')(e as Error);
+    }
+    performance.mark('atlas:full-res');
   }
 
   private buildBoot() {
@@ -360,29 +465,32 @@ export class App {
 
     for (const f of Object.values(feeds)) if (f.name !== 'aircraft') f.start();
     // Clouds: live 3-hourly IR composite (night/fallback) + NASA GIBS VIIRS daily visible COT (day side).
+    // Decoded off the main thread and uploaded on their own frame (4096×2048 maps would otherwise stall a frame).
     const loadClouds = () =>
-      new TextureLoader().load(
-        `/api/clouds?ts=${Date.now()}`,
-        (t) => {
+      loadBitmapTexture(`/api/clouds?ts=${Date.now()}`, { channels: 'r' }).then(
+        async (t) => {
+          await nextFrame();
           const wasOff = this.cloudsUserOff;
           this.earth.setClouds(t, this.R.renderer);
+          // Upload now that the sampler is configured (wrap / anisotropy are baked in at upload time).
+          uploadAndRelease(this.R.renderer, t);
           if (wasOff || this.skyMode) this.earth.setCloudsVisible(false);
           this.refreshRail();
         },
-        undefined,
-        () => console.warn('[clouds] live IR cloud map unavailable'),
+        (e) => console.warn('[clouds] live IR cloud map unavailable', e),
       );
     const loadDayClouds = () =>
-      new TextureLoader().load(
-        `/api/clouds-day?ts=${Date.now()}`,
-        (t) => {
+      loadBitmapTexture(`/api/clouds-day?ts=${Date.now()}`, { channels: 'rg' }).then(
+        async (t) => {
+          await nextFrame();
           const wasOff = this.cloudsUserOff;
           this.earth.setDayClouds(t, this.R.renderer);
+          // Upload now that the sampler is configured (wrap / anisotropy are baked in at upload time).
+          uploadAndRelease(this.R.renderer, t);
           if (wasOff || this.skyMode) this.earth.setCloudsVisible(false);
           this.refreshRail();
         },
-        undefined,
-        () => console.warn('[clouds] NASA GIBS VIIRS day cloud map unavailable; using IR fallback'),
+        (e) => console.warn('[clouds] NASA GIBS VIIRS day cloud map unavailable; using IR fallback', e),
       );
     loadClouds();
     loadDayClouds();
@@ -502,7 +610,7 @@ export class App {
     this.broadcastBtn = h('button.iconbtn', { 'aria-pressed': 'false' }, svgIcon(ICONS.broadcast, 16)) as HTMLButtonElement;
     this.broadcastBtn.onclick = () => this.toggleBroadcast();
     this.snapBtn = h('button.iconbtn', {}, svgIcon(ICONS.camera, 16)) as HTMLButtonElement;
-    this.snapBtn.onclick = () => this.snapshot.toggleMenu(this.snapBtn);
+    this.snapBtn.onclick = () => void this.ensureSnapshot().then((sn) => sn.toggleMenu(this.snapBtn));
     const srcBtn = h('button.iconbtn', {}, svgIcon(ICONS.sources, 16)) as HTMLButtonElement;
     srcBtn.onclick = () => this.sources.classList.toggle('open');
     const hideBtn = h('button.iconbtn.hide-btn', {}, svgIcon(ICONS.hide, 16)) as HTMLButtonElement;
@@ -510,58 +618,7 @@ export class App {
     layersBtn.onclick = () => document.body.classList.toggle('show-rail');
     hideBtn.onclick = () => this.toggleChrome();
 
-    this.broadcast = new BroadcastDirector({
-      rig: this.rig,
-      sats: this.sats,
-      quakes: this.quakes,
-      events: this.events,
-      aurora: this.aurora,
-      getSunDir: () => this.sunDir,
-      getCloudsVisible: () => this.earth.cloudsOn,
-      setCloudsVisible: (v) => this.earth.setCloudsVisible(v),
-      latLonOfWorld: (w) => this.latLonOfWorld(w),
-      sunlitAzimuth: (p) => this.sunlitAzimuth(p),
-      setBroadcastSatIndex: (idx) => {
-        this.broadcastSatIndex = idx;
-      },
-      setHighlights: ({ quakeId = null, eventId = null, satIndex = -1 }) => {
-        this.quakes.select(quakeId);
-        this.events.select(eventId);
-        this.sats.select(satIndex);
-      },
-      isSoundOn: () => this.soundBtn.getAttribute('aria-pressed') === 'true',
-      toggleSound,
-      openSnapshotMenu: (anchor) => this.snapshot.toggleMenu(anchor),
-      onStateChange: (active) => {
-        this.broadcastBtn.setAttribute('aria-pressed', String(active));
-        if (active) {
-          this.chromeWasHidden = this.ui.style.opacity === '0';
-          this.sources.classList.remove('open');
-          this.snapshot.close();
-          document.body.classList.remove('show-rail');
-          this.ui.style.opacity = '';
-          this.ui.style.pointerEvents = '';
-          this.labelsEl.style.opacity = '';
-          this.tooltip.classList.remove('on');
-        } else {
-          if (this.chromeWasHidden) {
-            this.ui.style.opacity = '0';
-            this.ui.style.pointerEvents = 'none';
-            this.labelsEl.style.opacity = '0';
-            this.chromeWasHidden = false;
-          }
-          this.refreshRail();
-        }
-      },
-    });
-
-    this.snapshot = new SnapshotController({
-      captureCanvas: (scale) => this.R.captureFrame(this.ctx.t, scale, (pr) => this.setShaderPixelRatio(pr)),
-      getCaptureSize: (scale) => this.R.captureDimensions(scale),
-      getTelemetry: () => this.getSnapshotTelemetry(),
-      toast: (title, body) => this.toast(title, body),
-      tickSound: () => sound.tick(),
-    });
+    this.toggleSound = toggleSound;
 
     const langBtns: [Lang, HTMLButtonElement][] = (['az', 'en'] as const).map((code) => {
       const b = h('button', {
@@ -703,21 +760,19 @@ export class App {
       this.skyHud,
       this.skyNext,
       this.deepHud,
-      this.broadcast.el,
-      this.snapshot.menu,
     );
     this.skyNext.onclick = () => {
       const p = this.watch.upcoming()[0];
       if (p) this.watchPass(p);
     };
-    document.body.append(this.labelsEl, this.tooltip, this.snapshot.flashEl);
+    document.body.append(this.labelsEl, this.tooltip);
     applyLocale();
     onLangChange(applyLocale);
     setInterval(() => {
       this.panel.tick();
       this.watch.tick();
       this.updateSkyHud();
-      this.broadcast.tick();
+      this.broadcast?.tick();
     }, 1000);
     onLangChange(() => {
       this.updateSkyHud();
@@ -1389,21 +1444,109 @@ export class App {
     this.tourBtn.replaceChildren(svgIcon(ICONS.tour, 16));
   }
 
+  /** A failed chunk download is reported and forgotten, so the next attempt fetches it again. */
+  private chunkFailed(what: string, reset: () => void) {
+    return (e: Error) => {
+      reset();
+      console.error(`[chunk] ${what} failed to load`, e);
+      this.toast(tr().fatalStart(`${what}: ${e.message}`), '');
+      throw e;
+    };
+  }
+
+  private ensureBroadcast(): Promise<BroadcastDirector> {
+    this.broadcastP ??= import('./ui/broadcast').then(({ BroadcastDirector }) => {
+      const b = new BroadcastDirector({
+        rig: this.rig,
+        sats: this.sats,
+        quakes: this.quakes,
+        events: this.events,
+        aurora: this.aurora,
+        getSunDir: () => this.sunDir,
+        getCloudsVisible: () => this.earth.cloudsOn,
+        setCloudsVisible: (v) => this.earth.setCloudsVisible(v),
+        latLonOfWorld: (w) => this.latLonOfWorld(w),
+        sunlitAzimuth: (p) => this.sunlitAzimuth(p),
+        setBroadcastSatIndex: (idx) => {
+          this.broadcastSatIndex = idx;
+        },
+        setHighlights: ({ quakeId = null, eventId = null, satIndex = -1 }) => {
+          this.quakes.select(quakeId);
+          this.events.select(eventId);
+          this.sats.select(satIndex);
+        },
+        isSoundOn: () => this.soundBtn.getAttribute('aria-pressed') === 'true',
+        toggleSound: this.toggleSound,
+        openSnapshotMenu: (anchor) => void this.ensureSnapshot().then((sn) => sn.toggleMenu(anchor)),
+        onStateChange: (active) => {
+          this.broadcastBtn.setAttribute('aria-pressed', String(active));
+          if (active) {
+            this.chromeWasHidden = this.ui.style.opacity === '0';
+            this.sources.classList.remove('open');
+            this.snapshot?.close();
+            document.body.classList.remove('show-rail');
+            this.ui.style.opacity = '';
+            this.ui.style.pointerEvents = '';
+            this.labelsEl.style.opacity = '';
+            this.tooltip.classList.remove('on');
+          } else {
+            if (this.chromeWasHidden) {
+              this.ui.style.opacity = '0';
+              this.ui.style.pointerEvents = 'none';
+              this.labelsEl.style.opacity = '0';
+              this.chromeWasHidden = false;
+            }
+            this.refreshRail();
+          }
+        },
+      });
+      this.ui.append(b.el);
+      this.broadcast = b;
+      return b;
+    }, this.chunkFailed('Mission Broadcast', () => (this.broadcastP = null)));
+    return this.broadcastP;
+  }
+
+  private ensureSnapshot(): Promise<SnapshotController> {
+    this.snapshotP ??= import('./ui/snapshot').then(({ SnapshotController }) => {
+      const sn = new SnapshotController({
+        captureCanvas: (scale) => this.R.captureFrame(this.ctx.t, scale, (pr) => this.setShaderPixelRatio(pr)),
+        getCaptureSize: (scale) => this.R.captureDimensions(scale),
+        getTelemetry: () => this.getSnapshotTelemetry(),
+        toast: (title, body) => this.toast(title, body),
+        tickSound: () => sound.tick(),
+      });
+      this.ui.append(sn.menu);
+      document.body.append(sn.flashEl);
+      this.snapshot = sn;
+      return sn;
+    }, this.chunkFailed('Snapshot', () => (this.snapshotP = null)));
+    return this.snapshotP;
+  }
+
   startBroadcast(stopId?: string) {
-    if (this.broadcast.active) return;
-    this.stopTour();
-    if (this.skyMode) this.exitSky(false);
-    this.following = null;
-    this.selection = null;
-    this.broadcast.start(stopId);
+    this.broadcastWanted = true;
+    return this.ensureBroadcast().then((b) => {
+      // Cancelled (second B / Esc) while the chunk was still loading.
+      if (b.active || !this.broadcastWanted) return;
+      this.stopTour();
+      if (this.skyMode) this.exitSky(false);
+      this.following = null;
+      this.selection = null;
+      b.start(stopId);
+    });
   }
 
   toggleBroadcast() {
-    if (this.broadcast.active) {
+    if (this.broadcast?.active) {
       this.broadcast.stop();
       return;
     }
-    this.startBroadcast();
+    if (this.broadcastP && !this.broadcast && this.broadcastWanted) {
+      this.broadcastWanted = false; // still loading: a second press cancels
+      return;
+    }
+    this.startBroadcast().catch(() => {}); // failure already reported by chunkFailed
   }
 
   private setShaderPixelRatio(pr: number) {
@@ -1704,6 +1847,7 @@ export class App {
           this.snapshot.close();
           return;
         }
+        this.broadcastWanted = false; // also cancels a Broadcast whose chunk is still loading
         if (this.broadcast?.active) {
           this.broadcast.stop();
           return;
@@ -1722,7 +1866,8 @@ export class App {
       } else if (k === 'b') this.toggleBroadcast();
       else if (k === 'p') {
         e.preventDefault();
-        void this.snapshot.capture(e.shiftKey ? 'clean' : 'poster');
+        const mode = e.shiftKey ? 'clean' : 'poster';
+        void this.ensureSnapshot().then((sn) => sn.capture(mode));
       } else if (k === 'f' && this.broadcast?.active) {
         if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
         else void document.documentElement.requestFullscreen?.().catch(() => {});
@@ -1867,8 +2012,16 @@ export class App {
     // Crewed stations (hide label when riding right alongside the 3D station)
     const camPos = this.R.camera.position;
     if (this.sats.visible && this.sats.ready && this.sats.groupVisible[0]) {
-      this.sats.metas.forEach((m, i) => {
-        if (m.cat !== 'station' || !/ISS \(ZARYA\)|CSS \(TIANHE\)/.test(m.name)) return;
+      // The two crewed stations' indices, found once per catalogue (was a 15.8k-entry scan every frame).
+      if (this.stationIdxFor !== this.sats.metas) {
+        this.stationIdxFor = this.sats.metas;
+        this.stationIdx = [];
+        this.sats.metas.forEach((m, i) => {
+          if (m.cat === 'station' && /ISS \(ZARYA\)|CSS \(TIANHE\)/.test(m.name)) this.stationIdx.push(i);
+        });
+      }
+      this.stationIdx.forEach((i) => {
+        const m = this.sats.metas[i];
         const w = this.sats.worldOf(i);
         if (this.rig.view.kind === 'target' && camPos.distanceTo(w) < 0.14) return;
         if (camPos.length() > 25) return; // near space: they sit on top of the Earth label
@@ -2380,16 +2533,22 @@ export class App {
     this.R.bloom.strength = this.watch?.scene.local.visible ? 0.12 : 0.25 + 0.45 * Math.min(1, Math.max(0, (alt - 0.1) / 1.2));
     this.earth.material.uniforms.nightGain.value = 1.6 + 0.8 * Math.min(1, alt / 1.5);
     this.R.render(ctx.t);
+    if (!this.firstFrame) {
+      this.firstFrame = true;
+      performance.mark('atlas:first-frame');
+    }
 
     this.updateLabels();
     this.updateDeepHud();
     this.timeline.draw();
-    this.clockT.textContent = utcClock(ctx.now);
-    this.clockD.textContent = utcDate(ctx.now);
+    // Only touch the DOM when the text changes: per-frame writes force style recalc every frame.
+    setText(this.clockT, utcClock(ctx.now));
+    setText(this.clockD, utcDate(ctx.now));
     const live = clock.live;
     const t = tr();
-    this.liveDot.className = `live-dot${live ? '' : ' off'}`;
-    this.liveDot.textContent = live ? t.statusLive : clock.rate === 0 ? t.statusPaused : clock.rate !== 1 ? `${clock.rate}×` : clock.offset() > 0 ? t.statusAhead : t.statusReplay;
+    const dotCls = `live-dot${live ? '' : ' off'}`;
+    if (this.liveDot.className !== dotCls) this.liveDot.className = dotCls;
+    setText(this.liveDot, live ? t.statusLive : clock.rate === 0 ? t.statusPaused : clock.rate !== 1 ? `${clock.rate}×` : clock.offset() > 0 ? t.statusAhead : t.statusReplay);
   };
 }
 

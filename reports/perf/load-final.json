@@ -1,0 +1,229 @@
+{
+  "label": "final",
+  "scenarios": {
+    "global": {
+      "fps": 607,
+      "frameMsP50": 0.5,
+      "frameMsP95": 9.3,
+      "frameMsMax": 52.9,
+      "drawCalls": 1,
+      "primitives": 1,
+      "programs": 45,
+      "threeGeometries": 18,
+      "threeTextures": 25,
+      "jsHeapMB": 161,
+      "gl": {
+        "textures": 29,
+        "textureMB": 673.2,
+        "buffers": 72,
+        "bufferMB": 28.4,
+        "renderbuffers": 2,
+        "renderbufferMB": 15.8,
+        "totalMB": 717.4,
+        "unknownFormats": []
+      },
+      "winGpu": {
+        "dedicatedMB": 970,
+        "sharedMB": 65
+      }
+    },
+    "himalaya": {
+      "fps": 553,
+      "frameMsP50": 0.7,
+      "frameMsP95": 12.1,
+      "frameMsMax": 24.7,
+      "drawCalls": 1,
+      "primitives": 1,
+      "programs": 47,
+      "threeGeometries": 73,
+      "threeTextures": 28,
+      "jsHeapMB": 157,
+      "gl": {
+        "textures": 32,
+        "textureMB": 678.5,
+        "buffers": 292,
+        "bufferMB": 28.6,
+        "renderbuffers": 2,
+        "renderbufferMB": 15.8,
+        "totalMB": 722.9,
+        "unknownFormats": []
+      },
+      "winGpu": {
+        "dedicatedMB": 954,
+        "sharedMB": 49
+      }
+    },
+    "issFollow": {
+      "fps": 251,
+      "frameMsP50": 3.8,
+      "frameMsP95": 4.8,
+      "frameMsMax": 8.5,
+      "drawCalls": 1,
+      "primitives": 1,
+      "programs": 57,
+      "threeGeometries": 834,
+      "threeTextures": 138,
+      "jsHeapMB": 196,
+      "gl": {
+        "textures": 142,
+        "textureMB": 706.7,
+        "buffers": 3240,
+        "bufferMB": 34.3,
+        "renderbuffers": 2,
+        "renderbufferMB": 15.8,
+        "totalMB": 756.8,
+        "unknownFormats": [
+          "0x8e8c",
+          "0x8e8d"
+        ]
+      },
+      "winGpu": {
+        "dedicatedMB": 950,
+        "sharedMB": 53
+      }
+    },
+    "nearSpace": {
+      "fps": 732,
+      "frameMsP50": 1.3,
+      "frameMsP95": 1.9,
+      "frameMsMax": 7.6,
+      "drawCalls": 1,
+      "primitives": 1,
+      "programs": 57,
+      "threeGeometries": 844,
+      "threeTextures": 138,
+      "jsHeapMB": 236,
+      "gl": {
+        "textures": 142,
+        "textureMB": 706.7,
+        "buffers": 3295,
+        "bufferMB": 35.5,
+        "renderbuffers": 2,
+        "renderbufferMB": 15.8,
+        "totalMB": 758.1,
+        "unknownFormats": [
+          "0x8e8c",
+          "0x8e8d"
+        ]
+      },
+      "winGpu": {
+        "dedicatedMB": 962,
+        "sharedMB": 52
+      }
+    }
+  },
+  "cycles": [
+    {
+      "fps": 562,
+      "frameMsP50": 0.9,
+      "frameMsP95": 8.5,
+      "frameMsMax": 19,
+      "drawCalls": 1,
+      "primitives": 1,
+      "programs": 58,
+      "threeGeometries": 876,
+      "threeTextures": 139,
+      "jsHeapMB": 190,
+      "gl": {
+        "textures": 143,
+        "textureMB": 707,
+        "buffers": 3392,
+        "bufferMB": 35.8,
+        "renderbuffers": 2,
+        "renderbufferMB": 15.8,
+        "totalMB": 758.6,
+        "unknownFormats": [
+          "0x8e8c",
+          "0x8e8d"
+        ]
+      },
+      "winGpu": {
+        "dedicatedMB": 1018,
+        "sharedMB": 75
+      }
+    },
+    {
+      "fps": 579,
+      "frameMsP50": 1,
+      "frameMsP95": 7.3,
+      "frameMsMax": 19,
+      "drawCalls": 1,
+      "primitives": 1,
+      "programs": 58,
+      "threeGeometries": 876,
+      "threeTextures": 139,
+      "jsHeapMB": 189,
+      "gl": {
+        "textures": 143,
+        "textureMB": 707,
+        "buffers": 3392,
+        "bufferMB": 35.8,
+        "renderbuffers": 2,
+        "renderbufferMB": 15.8,
+        "totalMB": 758.6,
+        "unknownFormats": [
+          "0x8e8c",
+          "0x8e8d"
+        ]
+      },
+      "winGpu": {
+        "dedicatedMB": 989,
+        "sharedMB": 87
+      }
+    },
+    {
+      "fps": 580,
+      "frameMsP50": 1,
+      "frameMsP95": 6.2,
+      "frameMsMax": 19.1,
+      "drawCalls": 1,
+      "primitives": 1,
+      "programs": 58,
+      "threeGeometries": 899,
+      "threeTextures": 139,
+      "jsHeapMB": 195,
+      "gl": {
+        "textures": 143,
+        "textureMB": 707,
+        "buffers": 3460,
+        "bufferMB": 40,
+        "renderbuffers": 2,
+        "renderbufferMB": 15.8,
+        "totalMB": 762.8,
+        "unknownFormats": [
+          "0x8e8c",
+          "0x8e8d"
+        ]
+      },
+      "winGpu": {
+        "dedicatedMB": 1033,
+        "sharedMB": 86
+      }
+    }
+  ],
+  "errors": [],
+  "layers": {
+    "sats": true,
+    "quakes": true,
+    "plates": true,
+    "events": true,
+    "aurora": true,
+    "launches": true,
+    "aircraft": true,
+    "aircraftRows": 10710,
+    "clouds": true,
+    "near": true
+  },
+  "layersAfter": {
+    "sats": true,
+    "quakes": true,
+    "plates": true,
+    "events": true,
+    "aurora": true,
+    "launches": true,
+    "aircraft": true,
+    "aircraftRows": 10710,
+    "clouds": true,
+    "near": true
+  }
+}

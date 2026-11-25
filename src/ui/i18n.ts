@@ -71,6 +71,7 @@ export interface Translations {
   canvasAria: string;
   bootSubtitle: string;
   fatalStart: (msg: string) => string;
+  assetUpgradeFailed: string;
 
   // Top bar
   brandSubtitle: string;
@@ -321,6 +322,7 @@ const EN: Translations = {
     'Orbital Atlas — a live 3D view of Earth, every tracked satellite, earthquakes, storms, fires, aurora and space weather, updated from public scientific feeds.',
   canvasAria: '3D view of Earth and near space',
   bootSubtitle: 'Connecting to live Earth and space feeds',
+  assetUpgradeFailed: 'Full-resolution data failed to load — showing the lower-resolution version',
   fatalStart: (msg) => `Orbital Atlas could not start: ${msg}. Check that the server is running and reload.`,
 
   brandSubtitle: 'Earth and near space, live',
@@ -632,6 +634,7 @@ const AZ: Translations = {
     'Orbital Atlas — Yer kürəsi, izlənilən bütün peyklər, zəlzələlər, qasırğalar, yanğınlar, qütb parıltısı və kosmik havanın açıq elmi mənbələrdən canlı 3D görüntüsü.',
   canvasAria: 'Yer kürəsi və yaxın kosmosun 3D görüntüsü',
   bootSubtitle: 'Canlı Yer və kosmos məlumat axınlarına qoşulur',
+  assetUpgradeFailed: 'Tam ayırdetmə məlumatı yüklənmədi — aşağı ayırdetməli versiya göstərilir',
   fatalStart: (msg) => `Orbital Atlas işə düşə bilmədi: ${msg}. Serverin işlədiyini yoxlayın və səhifəni yeniləyin.`,
 
   brandSubtitle: 'Yer və yaxın kosmos, canlı',

@@ -196,6 +196,14 @@ export class Sky {
     this.group.add(this.constellations);
   }
 
+  /** Swap the deep-sky map (progressive boot: 4K first, 8K once streamed in); the old one is freed. */
+  setMap(tex: Texture) {
+    tex.colorSpace = SRGBColorSpace;
+    const prev = this.skyMaterial.uniforms.map.value as Texture;
+    this.skyMaterial.uniforms.map.value = tex;
+    if (prev !== tex) prev.dispose();
+  }
+
   update(time: number) {
     this.starMaterial.uniforms.time.value = time;
   }

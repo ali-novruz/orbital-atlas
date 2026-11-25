@@ -10,7 +10,6 @@
  */
 import {
   DataTexture,
-  DataUtils,
   HalfFloatType,
   LinearFilter,
   LinearMipmapLinearFilter,
@@ -23,6 +22,8 @@ import {
   Vector3,
   Vector4,
 } from 'three';
+import type { GlobalResult, HeightRequest, HeightResponse, PatchResult } from './height.worker';
+import HeightWorker from './height.worker?worker';
 
 export const EARTH_M = 6371000;
 export const LIFT_MAX_M = 9000;
@@ -231,51 +232,52 @@ export interface HeightPatches {
   rects: Vector4[];
   /** Geographic cell-edge bounds per patch in degrees (lon0, lat0, lon1, lat1). */
   geos: Vector4[];
+  /** Raises the CPU ground grid to the patch summits; call after the global grid it applies to is in place. */
+  raiseGround(): void;
+}
+
+let heightWorker: Worker | null = null;
+let heightReq = 0;
+const heightPending = new Map<number, { resolve: (r: GlobalResult | PatchResult) => void; reject: (e: Error) => void }>();
+function decodeHeight(kind: HeightRequest['kind'], url: string): Promise<GlobalResult | PatchResult> {
+  if (!heightWorker) {
+    heightWorker = new HeightWorker();
+    heightWorker.onmessage = (e: MessageEvent<HeightResponse>) => {
+      const p = heightPending.get(e.data.id);
+      if (!p) throw new Error(`height worker: unknown request ${e.data.id}`);
+      heightPending.delete(e.data.id);
+      if (e.data.ok) p.resolve(e.data.result);
+      else p.reject(new Error(e.data.error));
+    };
+    // A crashed worker fails every request in flight and is replaced on the next call.
+    const fail = (why: string) => {
+      const err = new Error(`height worker failed: ${why}`);
+      heightWorker?.terminate();
+      heightWorker = null;
+      for (const p of heightPending.values()) p.reject(err);
+      heightPending.clear();
+    };
+    heightWorker.onerror = (e) => fail(e.message);
+    heightWorker.onmessageerror = () => fail('undecodable message');
+  }
+  const id = ++heightReq;
+  return new Promise((resolve, reject) => {
+    heightPending.set(id, { resolve, reject });
+    heightWorker!.postMessage({ id, kind, url } satisfies HeightRequest);
+  });
 }
 
 /**
  * Full-resolution (1 arc-min ≈ 1.8 km) ETOPO 2022 atlas for the Himalaya-Tibet, Caucasus, Alps and Andes.
- * Also raises the CPU ground grid to these summits (camera clamp / near plane).
+ * Decoded in a worker.
  */
 export async function loadHeightPatches(url: string): Promise<HeightPatches> {
-  const r = await fetch(url);
-  if (!r.ok || !r.body) throw new Error(`Could not load ${url} (${r.status})`);
-  const buf = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-  const dv = new DataView(buf);
-  const magic = String.fromCharCode(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint8(3));
-  if (magic !== 'ETPP') throw new Error(`${url}: not an ETPP patch atlas`);
-  const W = dv.getUint16(4, true);
-  const H = dv.getUint16(6, true);
-  const n = dv.getUint32(8, true);
-  const rects: Vector4[] = [];
-  const geos: Vector4[] = [];
-  const cells: { x: number; y: number; w: number; h: number; g: Vector4 }[] = [];
-  for (let i = 0; i < n; i++) {
-    const o = 12 + i * 24;
-    const x = dv.getUint16(o, true);
-    const y = dv.getUint16(o + 2, true);
-    const w = dv.getUint16(o + 4, true);
-    const h = dv.getUint16(o + 6, true);
-    const g = new Vector4(dv.getFloat32(o + 8, true), dv.getFloat32(o + 12, true), dv.getFloat32(o + 16, true), dv.getFloat32(o + 20, true));
-    rects.push(new Vector4(x / W, y / H, (x + w) / W, (y + h) / H));
-    geos.push(g);
-    cells.push({ x, y, w, h, g });
-  }
-  const delta = new Int16Array(buf, 12 + n * 24, W * H);
-  const m = new Int16Array(W * H);
-  for (let y = 0; y < H; y++) {
-    let acc = 0;
-    const o = y * W;
-    for (let x = 0; x < W; x++) {
-      acc += delta[o + x];
-      m[o + x] = acc;
-    }
-  }
-  for (const c of cells) relief.raiseGround(m, W, c.x, c.y, c.w, c.h, c.g);
-  const lut = halfLut();
-  const half = new Uint16Array(W * H);
-  for (let i = 0; i < half.length; i++) half[i] = lut[m[i] + 32768];
-  const tex = new DataTexture(half, W, H, RedFormat, HalfFloatType);
+  const r = (await decodeHeight('patches', url)) as PatchResult;
+  const { W, H } = r;
+  const rects = r.cells.map((c) => new Vector4(c.x / W, c.y / H, (c.x + c.w) / W, (c.y + c.h) / H));
+  const geos = r.cells.map((c) => new Vector4(...c.g));
+  let heights: Int16Array | null = r.heights;
+  const tex = new DataTexture(r.half, W, H, RedFormat, HalfFloatType);
   tex.minFilter = LinearFilter;
   tex.magFilter = LinearFilter;
   tex.generateMipmaps = false;
@@ -284,74 +286,40 @@ export async function loadHeightPatches(url: string): Promise<HeightPatches> {
   tex.unpackAlignment = 2;
   tex.flipY = false;
   tex.needsUpdate = true;
-  return { tex, rects, geos };
+  return {
+    tex,
+    rects,
+    geos,
+    raiseGround() {
+      if (!heights) throw new Error('patch heights already applied');
+      for (let i = 0; i < r.cells.length; i++) {
+        const c = r.cells[i];
+        relief.raiseGround(heights, W, c.x, c.y, c.w, c.h, geos[i]);
+      }
+      heights = null; // 24 MB: only needed once
+    },
+  };
 }
 
-/** Elevation texture: signed metres in R16F with an explicit (CPU) mip chain. Row 0 = south (v = 0). */
-export async function loadHeightTexture(url: string): Promise<DataTexture> {
-  const r = await fetch(url);
-  if (!r.ok || !r.body) throw new Error(`Could not load ${url} (${r.status})`);
-  const buf = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-  const head = new DataView(buf, 0, 12);
-  const magic = String.fromCharCode(head.getUint8(0), head.getUint8(1), head.getUint8(2), head.getUint8(3));
-  if (magic !== 'ETP1') throw new Error(`${url}: not an ETP1 height file`);
-  const w = head.getUint16(4, true);
-  const h = head.getUint16(6, true);
-  const delta = new Int16Array(buf, 12, w * h);
-  // Undo row-delta coding.
-  const m = new Int16Array(w * h);
-  for (let y = 0; y < h; y++) {
-    let acc = 0;
-    const o = y * w;
-    for (let x = 0; x < w; x++) {
-      acc += delta[o + x];
-      m[o + x] = acc;
-    }
-  }
-  // Max-pooled CPU grid (4×4 cells) for camera / near-plane decisions.
-  const gw = Math.floor(w / 4);
-  const gh = Math.floor(h / 4);
-  const grid = new Int16Array(gw * gh);
-  for (let y = 0; y < gh; y++)
-    for (let x = 0; x < gw; x++) {
-      let mx = -32768;
-      for (let j = 0; j < 4; j++) {
-        const o = (y * 4 + j) * w + x * 4;
-        for (let i = 0; i < 4; i++) if (m[o + i] > mx) mx = m[o + i];
-      }
-      grid[y * gw + x] = mx;
-    }
-  relief.setGround(grid, gw, gh);
-  const lut = halfLut();
-  const toHalf = (src: Int16Array) => {
-    const out = new Uint16Array(src.length);
-    for (let i = 0; i < src.length; i++) out[i] = lut[src[i] + 32768];
-    return out;
-  };
-  const mipmaps: { data: Uint16Array; width: number; height: number }[] = [{ data: toHalf(m), width: w, height: h }];
-  let cur = m;
-  let cw = w;
-  let ch = h;
-  while (cw > 1 || ch > 1) {
-    const nw = Math.max(1, cw >> 1);
-    const nh = Math.max(1, ch >> 1);
-    const nxt = new Int16Array(nw * nh);
-    for (let y = 0; y < nh; y++) {
-      const y0 = Math.min(ch - 1, y * 2);
-      const y1 = Math.min(ch - 1, y * 2 + 1);
-      for (let x = 0; x < nw; x++) {
-        const x0 = Math.min(cw - 1, x * 2);
-        const x1 = Math.min(cw - 1, x * 2 + 1);
-        nxt[y * nw + x] = (cur[y0 * cw + x0] + cur[y0 * cw + x1] + cur[y1 * cw + x0] + cur[y1 * cw + x1]) >> 2;
-      }
-    }
-    mipmaps.push({ data: toHalf(nxt), width: nw, height: nh });
-    cur = nxt;
-    cw = nw;
-    ch = nh;
-  }
-  const tex = new DataTexture(mipmaps[0].data, w, h, RedFormat, HalfFloatType);
-  tex.mipmaps = mipmaps as unknown as DataTexture['mipmaps'];
+/** Placeholder until the 1' patches stream in: no patch covers any point (pGeo has zero area). */
+export function emptyHeightPatches(): HeightPatches {
+  const tex = new DataTexture(new Uint16Array(1), 1, 1, RedFormat, HalfFloatType);
+  tex.needsUpdate = true;
+  const zero = () => [0, 1, 2, 3].map(() => new Vector4(0, 0, 0, 0));
+  return { tex, rects: zero(), geos: zero(), raiseGround() {} };
+}
+
+export interface HeightMap {
+  tex: DataTexture;
+  /** Installs this grid's max-pooled CPU copy as the camera / near-plane ground. */
+  applyGround(): void;
+}
+
+/** Elevation texture: signed metres in R16F with an explicit mip chain (decoded in a worker). Row 0 = south (v = 0). */
+export async function loadHeightTexture(url: string): Promise<HeightMap> {
+  const r = (await decodeHeight('global', url)) as GlobalResult;
+  const tex = new DataTexture(r.mips[0].data, r.w, r.h, RedFormat, HalfFloatType);
+  tex.mipmaps = r.mips as unknown as DataTexture['mipmaps'];
   tex.generateMipmaps = false;
   tex.minFilter = LinearMipmapLinearFilter;
   tex.magFilter = LinearFilter;
@@ -360,13 +328,5 @@ export async function loadHeightTexture(url: string): Promise<DataTexture> {
   tex.unpackAlignment = 2;
   tex.flipY = false;
   tex.needsUpdate = true;
-  return tex;
-}
-
-let _lut: Uint16Array | null = null;
-function halfLut() {
-  if (_lut) return _lut;
-  _lut = new Uint16Array(65536);
-  for (let i = 0; i < 65536; i++) _lut[i] = DataUtils.toHalfFloat(i - 32768);
-  return _lut;
+  return { tex, applyGround: () => relief.setGround(r.grid, r.gw, r.gh) };
 }

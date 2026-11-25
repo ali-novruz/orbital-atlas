@@ -276,46 +276,47 @@ export class SnapshotController {
     ctx.lineTo(W - padX, ruleY);
     ctx.stroke();
 
-    const sans = `'Inter Tight Variable', 'Inter', system-ui, sans-serif`;
-    const serif = `'Newsreader Variable', Georgia, serif`;
+    const sans = `'IBM Plex Sans', system-ui, sans-serif`;
+    const serif = `'Source Serif 4 Variable', Georgia, serif`;
+    const mono = `'IBM Plex Mono', ui-monospace, monospace`;
 
     // Bottom-left: live dot + status/date eyebrow
     const eyebrowY = H - padY - Math.round(62 * k);
-    const dotR = Math.max(3, 4.5 * k);
+    const dotR = Math.max(3, 4 * k);
     ctx.beginPath();
     ctx.arc(padX + dotR, eyebrowY - Math.round(4 * k), dotR, 0, Math.PI * 2);
-    ctx.fillStyle = tel.live ? '#f2b45a' : '#8ea0b8';
+    ctx.fillStyle = tel.live ? '#e0a64b' : '#8a97aa';
     ctx.fill();
 
-    ctx.font = `500 ${Math.round(13.5 * k)}px ${sans}`;
-    ctx.fillStyle = '#d3dfef';
+    ctx.font = `500 ${Math.round(13 * k)}px ${mono}`;
+    ctx.fillStyle = '#cfd8e4';
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'left';
     const eyebrow = `${tel.statusTag}   ·   ${utcDate(tel.timestampMs)}   ·   ${utcClock(tel.timestampMs)} UTC`;
     ctx.fillText(eyebrow, padX + dotR * 2 + Math.round(10 * k), eyebrowY);
 
-    // Focus subject title (editorial italic serif)
+    // Focus subject title (upright cartographic serif)
     const titleY = H - padY - Math.round(24 * k);
-    ctx.font = `italic 400 ${Math.round(32 * k)}px ${serif}`;
-    ctx.fillStyle = '#f4f8ff';
+    ctx.font = `400 ${Math.round(31 * k)}px ${serif}`;
+    ctx.fillStyle = '#eceff4';
     const maxTitleW = W - padX * 2 - Math.round(340 * k);
     ctx.fillText(truncateCanvasText(ctx, tel.title, Math.max(240, maxTitleW)), padX, titleY);
 
     // Coordinates & orbital telemetry line
     const subY = H - padY;
-    ctx.font = `400 ${Math.round(14.5 * k)}px ${sans}`;
-    ctx.fillStyle = '#a9b8cc';
+    ctx.font = `400 ${Math.round(13.5 * k)}px ${mono}`;
+    ctx.fillStyle = '#9aa5b4';
     const coordLine = tel.metric ? `${tel.coords}   ·   ${tel.metric}` : tel.coords;
     ctx.fillText(coordLine, padX, subY);
 
     // Bottom-right signature & scientific source attribution
     ctx.textAlign = 'right';
-    ctx.font = `italic 400 ${Math.round(22 * k)}px ${serif}`;
-    ctx.fillStyle = 'rgba(233, 238, 245, 0.92)';
+    ctx.font = `400 ${Math.round(21 * k)}px ${serif}`;
+    ctx.fillStyle = 'rgba(236, 239, 244, 0.92)';
     ctx.fillText('Orbital Atlas', W - padX, titleY);
 
-    ctx.font = `500 ${Math.round(12.5 * k)}px ${sans}`;
-    ctx.fillStyle = 'rgba(163, 176, 194, 0.85)';
+    ctx.font = `500 ${Math.round(11.5 * k)}px ${sans}`;
+    ctx.fillStyle = 'rgba(154, 165, 180, 0.85)';
     ctx.fillText(tel.source.toUpperCase(), W - padX, subY);
 
     ctx.restore();

@@ -646,7 +646,7 @@ export class GeoDock {
     const Y = (elev: number) => padT + ph - ((elev - lo) / (hi - lo)) * ph;
 
     // Horizontal grid lines & elevation ticks
-    ctx.font = '10px "Inter Tight Variable", sans-serif';
+    ctx.font = '9.5px "IBM Plex Mono", ui-monospace, monospace';
     ctx.textAlign = 'right';
     const ticks = [lo, (lo + hi) / 2, hi];
     if (lo < 0 && hi > 0) ticks.push(0);

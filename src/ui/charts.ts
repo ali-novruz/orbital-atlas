@@ -10,7 +10,7 @@ function setup(canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d')!;
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, hgt);
-  ctx.font = '10px "Inter Tight Variable", sans-serif';
+  ctx.font = '9.5px "IBM Plex Mono", ui-monospace, monospace';
   return { ctx, w, h: hgt };
 }
 

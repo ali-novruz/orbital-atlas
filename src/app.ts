@@ -881,6 +881,19 @@ export class App {
       this.refreshSources();
     };
 
+    const toolCluster = h(
+      'div.tool-cluster',
+      {},
+      layersBtn,
+      this.tourBtn,
+      this.broadcastBtn,
+      this.snapBtn,
+      this.soundBtn,
+      srcBtn,
+      hideBtn,
+    );
+    const topTools = h('div.top-tools', {}, toolCluster, langSwitch);
+
     const top = h(
       'header.topbar',
       {},
@@ -888,14 +901,7 @@ export class App {
       this.modeSwitchEl,
       h('div.spacer'),
       search,
-      layersBtn,
-      this.tourBtn,
-      this.broadcastBtn,
-      this.snapBtn,
-      this.soundBtn,
-      srcBtn,
-      langSwitch,
-      hideBtn,
+      topTools,
       h('div.clock', {}, h('div.t.num', {}, this.clockT, h('small', {}, 'UTC')), h('div.d', {}, this.clockD, this.liveDot)),
     );
 
@@ -1203,12 +1209,13 @@ export class App {
       key?: string;
       expand?: () => void;
     }) => {
+      const wideMeta = !opts.err && opts.meta.length > 13;
       const b = h(
-        'button.layer',
+        `button.layer${wideMeta ? '.wide-meta' : ''}`,
         { 'aria-pressed': String(opts.on), style: `--c:${opts.color}`, title: opts.err ?? (opts.key ? s.toggleLayerKey(opts.key) : '') },
         h('span.sw'),
         h('span.name', {}, opts.label),
-        h(`span.meta.num${opts.err ? '.err' : ''}`, {}, opts.err ? s.metaUnavailable : opts.meta),
+        h(`span.meta${wideMeta ? '' : '.num'}${opts.err ? '.err' : ''}`, {}, opts.err ? s.metaUnavailable : opts.meta),
       );
       b.onclick = (e) => {
         if (opts.expand && (e as MouseEvent).altKey) return opts.expand();
@@ -1285,7 +1292,7 @@ export class App {
           };
           sub.append(b);
         });
-        const more = h('button', { style: 'margin:0 0 4px 36px;color:var(--ink-3);font-size:12px', 'aria-expanded': String(this.railState.satsOpen) }, this.railState.satsOpen ? s.hideGroups : s.showGroups);
+        const more = h('button.sub-toggle', { 'aria-expanded': String(this.railState.satsOpen) }, this.railState.satsOpen ? s.hideGroups : s.showGroups);
         more.onclick = () => {
           this.railState.satsOpen = !this.railState.satsOpen;
           this.refreshRail();

@@ -876,7 +876,7 @@ export function drawClimatogram(canvas: HTMLCanvasElement, data: ClimateNormalsD
   const yT = (t: number) => padT + ph - ((t - tMin) / Math.max(1, tMax - tMin)) * ph;
   const yP = (p: number) => padT + ph - (Math.min(p, pCeil) / Math.max(1, pCeil)) * ph;
 
-  ctx.font = '10px "Inter Tight Variable", system-ui, sans-serif';
+  ctx.font = '9.5px "IBM Plex Mono", ui-monospace, monospace';
 
   // Horizontal gridlines & dual axis labels
   const ticks = 4;

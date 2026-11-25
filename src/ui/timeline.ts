@@ -175,25 +175,31 @@ export class Timeline {
     const ctx = c.getContext('2d')!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, hh);
-    ctx.font = '10.5px "Inter Tight Variable", sans-serif';
+    ctx.font = '10px "IBM Plex Mono", ui-monospace, monospace';
     const base = hh - 14;
 
     // Day grid (UTC midnights)
     const { t0, t1 } = this.range();
     const firstDay = Math.ceil(t0 / DAY) * DAY;
+    let lastLabelRight = -Infinity;
     for (let d = firstDay; d <= t1; d += DAY) {
       const x = this.xOf(d, w);
-      ctx.strokeStyle = 'rgba(170,196,232,0.09)';
+      ctx.strokeStyle = 'rgba(214,224,240,0.08)';
       ctx.beginPath();
       ctx.moveTo(x, 2);
       ctx.lineTo(x, base);
       ctx.stroke();
-      ctx.fillStyle = 'rgba(107,122,144,0.95)';
       const label = utcWeekdayDay(d);
-      ctx.fillText(label, x + 4, hh - 2);
+      const tw = ctx.measureText(label).width;
+      const lx = x + 4;
+      if (lx >= lastLabelRight + 10 && lx + tw <= w - 4) {
+        ctx.fillStyle = 'rgba(130,145,166,0.9)';
+        ctx.fillText(label, lx, hh - 2);
+        lastLabelRight = lx + tw;
+      }
     }
     // Baseline
-    ctx.strokeStyle = 'rgba(170,196,232,0.18)';
+    ctx.strokeStyle = 'rgba(214,224,240,0.20)';
     ctx.beginPath();
     ctx.moveTo(8, base + 0.5);
     ctx.lineTo(w - 8, base + 0.5);
@@ -205,11 +211,11 @@ export class Timeline {
       const th = this.tickH(q.mag, hh);
       const ageH = (sim - q.time) / 3.6e6;
       const future = ageH < 0;
-      let col = ageH < 3 ? '#fff0d0' : ageH < 72 ? '#ff8a3d' : '#d8402a';
-      if (future) col = 'rgba(163,176,194,0.25)';
+      let col = ageH < 3 ? '#f4e6c8' : ageH < 72 ? '#e27b4b' : '#c94a36';
+      if (future) col = 'rgba(154,165,180,0.24)';
       ctx.strokeStyle = col;
       ctx.globalAlpha = future ? 1 : q.mag >= 5 ? 1 : 0.65;
-      ctx.lineWidth = q === this.hoverQ ? 2.5 : q.mag >= 6 ? 2 : 1;
+      ctx.lineWidth = q === this.hoverQ ? 2.2 : q.mag >= 6 ? 1.8 : 1;
       ctx.beginPath();
       ctx.moveTo(x, base);
       ctx.lineTo(x, base - th);
@@ -217,7 +223,7 @@ export class Timeline {
       if (q.mag >= 6 && !future) {
         ctx.fillStyle = col;
         ctx.beginPath();
-        ctx.arc(x, base - th, 2.5, 0, Math.PI * 2);
+        ctx.arc(x, base - th, 2.2, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -229,18 +235,18 @@ export class Timeline {
       const t = Date.parse(l.net);
       if (t < t0 || t > t1) continue;
       const x = this.xOf(t, w);
-      ctx.fillStyle = '#f2b45a';
+      ctx.fillStyle = '#e0a64b';
       ctx.beginPath();
       ctx.moveTo(x, base - 9);
-      ctx.lineTo(x - 4, base - 2);
-      ctx.lineTo(x + 4, base - 2);
+      ctx.lineTo(x - 3.5, base - 2);
+      ctx.lineTo(x + 3.5, base - 2);
       ctx.closePath();
       ctx.fill();
     }
 
     // Wall-clock now
     const xn = this.xOf(now, w);
-    ctx.strokeStyle = 'rgba(242,180,90,0.55)';
+    ctx.strokeStyle = 'rgba(224,166,75,0.5)';
     ctx.setLineDash([2, 3]);
     ctx.beginPath();
     ctx.moveTo(xn, 0);
@@ -250,7 +256,7 @@ export class Timeline {
 
     // Sim cursor
     const xs = Math.min(Math.max(this.xOf(sim, w), 8), w - 8);
-    ctx.strokeStyle = clock.live ? '#f2b45a' : '#ffffff';
+    ctx.strokeStyle = clock.live ? '#e0a64b' : '#eceff4';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(xs, 0);
@@ -258,7 +264,7 @@ export class Timeline {
     ctx.stroke();
     ctx.fillStyle = ctx.strokeStyle;
     ctx.beginPath();
-    ctx.arc(xs, base, 3.5, 0, Math.PI * 2);
+    ctx.arc(xs, base, 3, 0, Math.PI * 2);
     ctx.fill();
 
     // Header label

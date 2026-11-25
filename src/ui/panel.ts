@@ -235,7 +235,7 @@ export class Panel {
           'button.list',
           { style: 'display:block;width:100%;text-align:left', onclick: () => this.hooks.selectQuake(strongest) },
           h('div.row', {}, h('span.dim', {}, s.strongestQuake24h), h('span.mag.num', {}, `M${strongest.mag.toFixed(1)}`)),
-          h('div', { style: 'font-family:var(--serif);font-style:italic;font-size:16px;margin-top:2px' }, strongest.place ?? s.unknownLocation),
+          h('div.quake-lead', {}, strongest.place ?? s.unknownLocation),
           h('div.muted', {}, `${ago(strongest.time)} · ${s.kmDeep(nf0.format(strongest.depth))}`),
         ),
       );

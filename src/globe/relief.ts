@@ -10,6 +10,7 @@
  */
 import {
   DataTexture,
+  DataUtils,
   HalfFloatType,
   LinearFilter,
   LinearMipmapLinearFilter,
@@ -22,7 +23,7 @@ import {
   Vector3,
   Vector4,
 } from 'three';
-import type { GlobalResult, HeightRequest, HeightResponse, PatchResult } from './height.worker';
+import type { GlobalResult, HeightRequest, HeightResponse, PatchCell, PatchResult } from './height.worker';
 import HeightWorker from './height.worker?worker';
 
 export const EARTH_M = 6371000;
@@ -102,12 +103,97 @@ class Relief {
   private ground: Int16Array | null = null;
   private groundW = 0;
   private groundH = 0;
+  private elevHalf: Uint16Array | null = null;
+  private elevW = 0;
+  private elevH = 0;
+  private patchHalf: Uint16Array | null = null;
+  private patchW = 0;
+  private patchCells: PatchCell[] = [];
+  onElevationChange: (() => void) | null = null;
 
   /** CPU copy of the elevation, max-pooled (cells never lower than any summit inside them); row 0 = south. */
   setGround(grid: Int16Array, w: number, h: number) {
     this.ground = grid;
     this.groundW = w;
     this.groundH = h;
+  }
+
+  /** Store a reference to the global ETOPO 2022 R16F height buffer (zero extra RAM) for exact elevation sampling. */
+  setGlobalElevation(half: Uint16Array, w: number, h: number) {
+    this.elevHalf = half;
+    this.elevW = w;
+    this.elevH = h;
+    this.onElevationChange?.();
+  }
+
+  /** Store a reference to the 1-arc-min mountain patch atlas (Caucasus, Himalaya, Alps, Andes) for exact profiles. */
+  setPatchElevation(half: Uint16Array, W: number, _H: number, cells: PatchCell[]) {
+    this.patchHalf = half;
+    this.patchW = W;
+    this.patchCells = cells;
+    this.onElevationChange?.();
+  }
+
+  /** True once at least the global elevation grid is decoded. */
+  get hasElevation() {
+    return this.elevHalf !== null;
+  }
+
+  /**
+   * Exact signed elevation / bathymetry in metres at (latDeg, lonDeg) from ETOPO 2022.
+   * Uses the 1-arc-min mountain patches (1 m precision, e.g. Caspian -28 m → Caucasus +5600 m → Black Sea)
+   * whenever the point falls inside a patch, and bilinearly falls back to the global 3'/6' grid elsewhere.
+   */
+  elevationAt(latDeg: number, lonDeg: number): number {
+    const lon = ((((lonDeg + 180) % 360) + 360) % 360) - 180;
+    const lat = Math.max(-90, Math.min(90, latDeg));
+
+    // 1. Check 1-arc-min patches first (Himalaya-Tibet, Caucasus, Alps, Andes).
+    if (this.patchHalf && this.patchCells.length) {
+      const H = this.patchHalf;
+      const W = this.patchW;
+      for (let i = 0; i < this.patchCells.length; i++) {
+        const c = this.patchCells[i];
+        const [lon0, lat0, lon1, lat1] = c.g;
+        if (lon >= lon0 && lon <= lon1 && lat >= lat0 && lat <= lat1) {
+          const u = ((lon - lon0) / (lon1 - lon0)) * c.w - 0.5;
+          const v = ((lat - lat0) / (lat1 - lat0)) * c.h - 0.5;
+          const x0 = Math.max(0, Math.min(c.w - 1, Math.floor(u)));
+          const y0 = Math.max(0, Math.min(c.h - 1, Math.floor(v)));
+          const x1 = Math.min(c.w - 1, x0 + 1);
+          const y1 = Math.min(c.h - 1, y0 + 1);
+          const fx = Math.max(0, Math.min(1, u - x0));
+          const fy = Math.max(0, Math.min(1, v - y0));
+          const r0 = (c.y + y0) * W + c.x;
+          const r1 = (c.y + y1) * W + c.x;
+          const h00 = DataUtils.fromHalfFloat(H[r0 + x0]);
+          const h10 = DataUtils.fromHalfFloat(H[r0 + x1]);
+          const h01 = DataUtils.fromHalfFloat(H[r1 + x0]);
+          const h11 = DataUtils.fromHalfFloat(H[r1 + x1]);
+          return (h00 * (1 - fx) + h10 * fx) * (1 - fy) + (h01 * (1 - fx) + h11 * fx) * fy;
+        }
+      }
+    }
+
+    // 2. Global 3' / 6' ETOPO 2022 grid (row 0 = south).
+    if (!this.elevHalf) return 0;
+    const W = this.elevW;
+    const H = this.elevH;
+    const x = ((((lon + 180) / 360) % 1 + 1) % 1) * W - 0.5;
+    const y = ((lat + 90) / 180) * H - 0.5;
+    const x0 = Math.floor(x);
+    const y0 = Math.max(0, Math.min(H - 1, Math.floor(y)));
+    const y1 = Math.min(H - 1, y0 + 1);
+    const fx = x - x0;
+    const fy = Math.max(0, Math.min(1, y - y0));
+    const xa = ((x0 % W) + W) % W;
+    const xb = (xa + 1) % W;
+    const E = this.elevHalf;
+    const h00 = DataUtils.fromHalfFloat(E[y0 * W + xa]);
+    const h10 = DataUtils.fromHalfFloat(E[y0 * W + xb]);
+    const h01 = DataUtils.fromHalfFloat(E[y1 * W + xa]);
+    const h11 = DataUtils.fromHalfFloat(E[y1 * W + xb]);
+    return (h00 * (1 - fx) + h10 * fx) * (1 - fy) + (h01 * (1 - fx) + h11 * fx) * fy;
   }
 
   /** Max-merge a full-resolution patch (atlas rows from y, row 0 = south) into the CPU ground grid. */
@@ -296,6 +382,7 @@ export async function loadHeightPatches(url: string): Promise<HeightPatches> {
         const c = r.cells[i];
         relief.raiseGround(heights, W, c.x, c.y, c.w, c.h, geos[i]);
       }
+      relief.setPatchElevation(r.half, W, H, r.cells);
       heights = null; // 24 MB: only needed once
     },
   };
@@ -328,5 +415,11 @@ export async function loadHeightTexture(url: string): Promise<HeightMap> {
   tex.unpackAlignment = 2;
   tex.flipY = false;
   tex.needsUpdate = true;
-  return { tex, applyGround: () => relief.setGround(r.grid, r.gw, r.gh) };
+  return {
+    tex,
+    applyGround: () => {
+      relief.setGround(r.grid, r.gw, r.gh);
+      relief.setGlobalElevation(r.mips[0].data, r.w, r.h);
+    },
+  };
 }

@@ -18,6 +18,10 @@ import { EventLayer } from './layers/events';
 import { LaunchLayer, type PadGroup } from './layers/launches';
 import { QuakeLayer } from './layers/quakes';
 import { TECTONIC_TYPES, TectonicLayer, type TectonicData } from './layers/tectonics';
+import { GraticuleLayer, type GeoLabelItem } from './layers/geo/graticule';
+import { TimeZoneLayer } from './layers/geo/timezones';
+import { SeasonsLayer } from './layers/geo/seasons';
+import { MeasureLayer } from './layers/geo/measure';
 import { SAT_GROUPS, SatelliteLayer, type SatState } from './layers/satellites';
 import type { FrameCtx, Layer, Pick } from './layers/types';
 import { toScreen } from './layers/types';
@@ -27,6 +31,8 @@ import { jwstPosition, MODEL_SPECS, modelForSatellite, NORAD_CHANDRA, NORAD_FERM
 import { h, ICONS, setText, svgIcon } from './ui/dom';
 import { ago, dur, latLon, nf0, utcClock, utcDate } from './ui/format';
 import { eventCategoryLabel, feedInfo, getLang, onLangChange, satGroupLabel, setLang, tr, type Lang } from './ui/i18n';
+import { trg } from './ui/i18n-geo';
+import { GeoDock, type GeoToolTab } from './ui/geo-panel';
 import { trb } from './ui/i18n-broadcast';
 import type { BroadcastDirector } from './ui/broadcast';
 import type { SnapshotController, SnapshotTelemetry } from './ui/snapshot';
@@ -74,6 +80,10 @@ export class App {
   private pendingNeo: string | null = null;
   quakes = new QuakeLayer();
   tectonics = new TectonicLayer();
+  graticule = new GraticuleLayer();
+  timezones = new TimeZoneLayer();
+  seasons = new SeasonsLayer();
+  measure = new MeasureLayer();
   events = new EventLayer();
   aurora = new AuroraLayer();
   launches = new LaunchLayer();
@@ -81,6 +91,7 @@ export class App {
   aircraft = new AircraftLayer();
   layers: Layer[] = [];
   panel!: Panel;
+  geoDock!: GeoDock;
   timeline = new Timeline();
   selection: Pick | null = null;
   following: Pick | null = null;
@@ -197,10 +208,24 @@ export class App {
     this.moon = new Moon(moonTex);
     this.spacecraft = new SpacecraftManager(this.R.renderer);
     this.cis = new CislunarLayer(this.R.renderer.getPixelRatio());
-    this.earth.group.add(this.quakes.group, this.tectonics.group, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group);
+    this.earth.group.add(
+      this.quakes.group,
+      this.tectonics.group,
+      this.graticule.group,
+      this.timezones.group,
+      this.seasons.group,
+      this.measure.group,
+      this.events.group,
+      this.aurora.group,
+      this.launches.group,
+      this.aircraft.group,
+    );
     this.sats.earthGroup = this.earth.group;
     this.R.scene.add(this.sky.group, this.sun.mesh, this.earth.group, this.atmosphere.mesh, this.moon.group, this.sats.group, this.spacecraft.group, this.cis.group);
-    this.layers = [this.quakes, this.tectonics, this.events, this.aurora, this.launches, this.aircraft, this.sats];
+    this.layers = [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, this.events, this.aurora, this.launches, this.aircraft, this.sats];
+    relief.onElevationChange = () => {
+      if (this.measure.points.length) this.measure.rebuild();
+    };
     this.watch = new SkyWatch(this.sats, () => clock.now());
     this.watch.onChange = () => this.onWatchChange();
     this.earth.group.add(this.watch.scene.globe, this.watch.scene.local);
@@ -226,6 +251,15 @@ export class App {
     const params = new URLSearchParams(location.search);
     if (params.has('plates') || params.has('tectonics')) {
       this.tectonics.setVisible(true);
+      this.refreshRail();
+    }
+    const geoParam = params.get('geo');
+    if (geoParam) {
+      const tokens = geoParam.split(',').map((x) => x.trim().toLowerCase());
+      if (tokens.includes('grid')) this.graticule.setVisible(true);
+      if (tokens.includes('tz') || tokens.includes('timezones')) this.toggleGeoTool('timezones', true);
+      if (tokens.includes('seasons')) this.toggleGeoTool('seasons', true);
+      if (tokens.includes('measure')) this.toggleGeoTool('measure', true);
       this.refreshRail();
     }
     if (params.has('t')) clock.jumpTo(Date.parse(params.get('t')!));
@@ -748,6 +782,18 @@ export class App {
       if (this.R.camera.position.length() > 40) this.flyHome();
       else this.flyNearSpace();
     };
+    this.geoDock = new GeoDock({
+      timezones: this.timezones,
+      seasons: this.seasons,
+      measure: this.measure,
+      flyToLatLon: (lat, lon, dist, dur) => this.rig.flyTo({ kind: 'globe', lat, lon, dist: dist ?? 1.8 }, dur ?? 1.8),
+      onToolClose: (tab) => {
+        this.toggleGeoTool(tab, false);
+        sound.tick();
+      },
+      onRailSync: () => this.refreshRail(),
+      onTickSound: () => sound.tick(),
+    });
     this.deepHud.append(this.deepBtn, this.scaleBar);
     this.ui.append(
       top,
@@ -760,6 +806,7 @@ export class App {
       this.skyHud,
       this.skyNext,
       this.deepHud,
+      this.geoDock.el,
     );
     this.skyNext.onclick = () => {
       const p = this.watch.upcoming()[0];
@@ -773,6 +820,7 @@ export class App {
       this.watch.tick();
       this.updateSkyHud();
       this.broadcast?.tick();
+      this.geoDock.tick();
     }, 1000);
     onLangChange(() => {
       this.updateSkyHud();
@@ -954,8 +1002,65 @@ export class App {
         toggle: () => this.cis.setVisible(!this.cis.visible),
       }),
     );
+
+    // Cleanly grouped Cartography & Mathematical Geography layers/tools
+    const sg = trg();
+    const geoGroup = h(
+      'div.rail-group',
+      { 'data-group': 'geography' },
+      h('h2', {}, sg.sectionTitle),
+      layerRow({
+        label: sg.layerGrid,
+        color: '#f5c15d',
+        on: this.graticule.visible,
+        meta: sg.metaGrid,
+        toggle: () => this.graticule.setVisible(!this.graticule.visible),
+      }),
+      layerRow({
+        label: sg.layerTimezones,
+        color: '#7ec8ff',
+        on: this.timezones.visible,
+        meta: this.timezones.loading ? s.metaLoading : sg.metaTz,
+        toggle: () => this.toggleGeoTool('timezones', !this.timezones.visible),
+      }),
+      layerRow({
+        label: sg.layerSeasons,
+        color: '#ffab5e',
+        on: this.seasons.visible,
+        meta: sg.metaSeasons,
+        toggle: () => this.toggleGeoTool('seasons', !this.seasons.visible),
+      }),
+      layerRow({
+        label: sg.layerMeasure,
+        color: '#6ff0a8',
+        on: this.measure.visible,
+        meta: this.measure.points.length ? sg.metaMeasurePts(this.measure.points.length) : this.measure.visible ? '0' : sg.metaMeasureOff,
+        toggle: () => this.toggleGeoTool('measure', !this.measure.visible),
+      }),
+    );
+    rows.push(geoGroup);
     rows.push(this.reliefRow());
     this.rail.replaceChildren(...rows);
+    this.R.renderer.domElement.classList.toggle('measuring', this.measure.visible);
+  }
+
+  private toggleGeoTool(tab: GeoToolTab, on: boolean) {
+    if (tab === 'timezones') {
+      this.timezones.setVisible(on);
+      if (!on) this.timezones.clearSelection();
+    } else if (tab === 'seasons') {
+      this.seasons.setVisible(on);
+    } else if (tab === 'measure') {
+      this.measure.setVisible(on);
+      if (on && !this.measure.points.length) {
+        const sg = trg();
+        this.toast(sg.measureModeActiveToast, sg.measureModeActiveSub);
+      }
+    }
+    this.R.renderer.domElement.classList.toggle('measuring', this.measure.visible);
+    if (on) this.geoDock.focusTab(tab);
+    else this.geoDock.syncVisibility();
+    this.refreshRail();
   }
 
   /** Vertical exaggeration of the terrain: 1× (true scale) … 12× (dramatic), logarithmic slider. */
@@ -1256,7 +1361,8 @@ export class App {
   private updateDeepHud() {
     const cam = this.R.camera;
     const camD = cam.position.length();
-    const show = !this.skyMode && this.cis.visible && (camD > 5 || isDeep(this.selection));
+    const geoOpen = this.geoDock && !this.geoDock.el.hidden;
+    const show = !this.skyMode && !geoOpen && this.cis.visible && (camD > 5 || isDeep(this.selection));
     const d = trd();
     const far = camD > 40;
     const key = `${show}|${far}|${d.layer}`;
@@ -1796,6 +1902,35 @@ export class App {
         if (hit?.kind === 'satellite') this.select(hit, false);
         return;
       }
+      // Interactive Geography tools capture globe surface clicks directly so 15k satellites don't steal clicks
+      if (!this.geoDock.el.hidden && !this.geoDock.collapsed) {
+        const tab = this.geoDock.activeTab;
+        if (tab === 'measure' && this.measure.visible) {
+          const ll = this.surfaceAt(x, y);
+          if (ll) {
+            this.measure.addPoint(ll.lat, ll.lon);
+            sound.tick();
+            this.refreshRail();
+            return;
+          }
+        }
+        if (tab === 'timezones' && this.timezones.visible) {
+          const ll = this.surfaceAt(x, y);
+          if (ll) {
+            this.timezones.selectPoint(ll.lat, ll.lon);
+            sound.tick();
+            return;
+          }
+        }
+        if (tab === 'seasons' && this.seasons.visible) {
+          const ll = this.surfaceAt(x, y);
+          if (ll) {
+            this.seasons.setCustomPoint(ll.lat, ll.lon);
+            sound.tick();
+            return;
+          }
+        }
+      }
       const now = performance.now();
       const dbl = now - this.lastClick.t < 400 && Math.hypot(x - this.lastClick.x, y - this.lastClick.y) < 16;
       this.lastClick = { t: dbl ? 0 : now, x, y };
@@ -1810,7 +1945,9 @@ export class App {
       if (hit) {
         if (hit.kind === 'satellite') this.select(hit, false);
         else this.select(hit);
-      } else if (this.selection) this.select(null, false);
+        return;
+      }
+      if (this.selection) this.select(null, false);
     };
     this.rig.onHover = (x, y) => {
       if (this.broadcast?.active) return;
@@ -2077,6 +2214,21 @@ export class App {
         place(`c-${c.name}`, '.const', w, () => [c.name]);
       }
     }
+    // Cartography & Mathematical Geography floating labels
+    const geoItems: GeoLabelItem[] = [
+      ...this.graticule.getLabels(camPos, this.ctx.earthMatrix, this.rig.earthAngle),
+      ...this.timezones.getLabels(camPos, this.ctx.earthMatrix, this.rig.earthAngle),
+      ...this.seasons.getLabels(camPos, this.ctx.earthMatrix),
+      ...this.measure.getLabels(camPos, this.ctx.earthMatrix),
+    ];
+    for (const item of geoItems) {
+      place(item.key, item.cls, item.world, () => [item.text]);
+      const el = this.labelPool.get(item.key);
+      if (el) {
+        setText(el, item.text);
+        if (item.color) el.style.color = item.color;
+      }
+    }
     this.pruneLabels(used);
   }
 
@@ -2252,7 +2404,8 @@ export class App {
     if (on) this.earth.setCloudsVisible(false);
     else {
       this.earth.setCloudsVisible(!this.cloudsUserOff);
-      for (const l of [this.quakes, this.tectonics, this.events, this.aurora, this.launches, this.aircraft]) l.setVisible(l.visible);
+      for (const l of [this.quakes, this.tectonics, this.graticule, this.timezones, this.seasons, this.measure, this.events, this.aurora, this.launches, this.aircraft])
+        l.setVisible(l.visible);
     }
     this.tooltip.classList.remove('on');
     this.updateSkyHud();
@@ -2284,7 +2437,8 @@ export class App {
     sc.local.visible = onGround;
     sc.globe.visible = !this.skyMode;
     if (this.skyMode) {
-      for (const g of [this.quakes.group, this.tectonics.group, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group]) g.visible = false;
+      for (const g of [this.quakes.group, this.tectonics.group, this.graticule.group, this.timezones.group, this.seasons.group, this.measure.group, this.events.group, this.aurora.group, this.launches.group, this.aircraft.group])
+        g.visible = false;
       this.planets.update(this.ctx.date);
     }
     // Sun in the observer's local (East, Up, South) frame.

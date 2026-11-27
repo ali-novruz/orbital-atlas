@@ -57,7 +57,7 @@ export const INTERIOR: InteriorLayer[] = [
     vs: [3.2, 3.9],
     desc: {
       en: 'The thin rigid skin: 5–10 km under the oceans, 30–70 km under the continents (thickest beneath Tibet). Together with the uppermost mantle it forms the lithospheric plates.',
-      az: 'Nazik bərk örtük: okeanlar altında 5–10 km, materiklər altında 30–70 km (ən qalın Tibet altında). Mantiyanın ən üst hissəsi ilə birlikdə litosfer plitələrini əmələ gətirir.',
+      az: 'Nazik bərk örtük: okeanlar altında 5–10 km, materiklər altında 30–70 km (ən qalın Tibet altında). Mantiyanın ən üst hissəsi ilə birlikdə litosfer lövhələrini əmələ gətirir.',
     },
     boundary: { name: { en: 'Mohorovičić discontinuity (Moho)', az: 'Mohoroviçiç səthi (Moxo)' }, depth: 35, by: { en: 'Andrija Mohorovičić, 1909', az: 'Andriya Mohoroviçiç, 1909' } },
   },
@@ -76,7 +76,7 @@ export const INTERIOR: InteriorLayer[] = [
     vs: [4.5, 4.8],
     desc: {
       en: 'Its slow creep (cm per year) carries the plates. The weak, partly molten asthenosphere under the lithosphere is the low-velocity zone where seismic waves slow down.',
-      az: 'Onun yavaş axını (ildə bir neçə sm) plitələri hərəkətə gətirir. Litosfer altındakı zəif, qismən ərimiş astenosfer seysmik dalğaların yavaşladığı aşağı sürət zonasıdır.',
+      az: 'Onun yavaş axını (ildə bir neçə sm) lövhələri hərəkətə gətirir. Litosfer altındakı zəif, qismən ərimiş astenosfer seysmik dalğaların yavaşladığı aşağı sürət zonasıdır.',
     },
   },
   {
@@ -94,7 +94,7 @@ export const INTERIOR: InteriorLayer[] = [
     vs: [4.9, 5.6],
     desc: {
       en: 'Bounded by the 410 km and 660 km seismic discontinuities, where olivine changes crystal structure. Its minerals can store water in their lattice; subducting slabs often stall here.',
-      az: '410 km və 660 km seysmik sərhədləri arasında yerləşir; burada olivinin kristal quruluşu dəyişir. Mineralları kristal qəfəsində su saxlaya bilir; batan plitələr çox vaxt burada ilişib qalır.',
+      az: '410 km və 660 km seysmik sərhədləri arasında yerləşir; burada olivinin kristal quruluşu dəyişir. Mineralları kristal qəfəsində su saxlaya bilir; batan lövhələr çox vaxt burada ilişib qalır.',
     },
   },
   {

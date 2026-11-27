@@ -99,7 +99,7 @@ try {
       const pins = await p.evaluate(() => [...document.querySelectorAll('.geo-pin')].map((e) => e.textContent));
       const card = await p.evaluate(() => document.querySelector('[data-lesson-next]')?.closest('section,div.st-card,div')?.textContent ?? '');
       await p.screenshot({ path: path.join(outDir, `lesson3-${lang}.png`) });
-      const ok = pins.some((t) => /Bazardüzü \+4,466 m/.test(t)) && pins.some((t) => /Elbrus \+5,642 m/.test(t)) && pins.every((t) => /\+4,466|\+5,642|−28 m|ETOPO ~/.test(t));
+      const ok = pins.some((t) => /Bazardüzü \+4[, ]466 m/.test(t)) && pins.some((t) => /Elbrus \+5[, ]642 m/.test(t)) && pins.every((t) => /\+4[, ]466|\+5[, ]642|−28 m|ETOPO ~/.test(t));
       check(`lesson3-${lang}: pins agree with the lesson text`, ok && errors.length === 0, { pins, errors, card: card.slice(0, 80) });
       await ctx.close();
     }

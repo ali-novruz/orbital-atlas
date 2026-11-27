@@ -572,7 +572,7 @@ export const BIOMES: BiomeInfo[] = [
     name: { en: 'Taiga (Boreal forest)', az: 'Tayqa (Boreal meşələr)' },
     summary: {
       en: 'Earth’s largest terrestrial biome: a circumpolar belt of frost-hardy conifers across Siberia, Scandinavia, and Canada.',
-      az: 'Yer kürəsinin ən böyük quru biyomu: Sibir, Skandinaviya və Kanada boyunca uzanan şaxtaya davamlı iynəyarpaqlı qurşaq.',
+      az: 'Yer kürəsinin ən böyük quru biomu: Sibir, Skandinaviya və Kanada boyunca uzanan şaxtaya davamlı iynəyarpaqlı qurşaq.',
     },
     soil: {
       en: 'Podzols (ash-grey acidic soils) & permafrost-affected Gelisols with slow organic decay.',
@@ -678,7 +678,7 @@ export const BIOMES: BiomeInfo[] = [
       en: 'Snow leopard, yak, East Caucasian tur, Andean condor, vicuña, alpine ibex, marmot.',
       az: 'Qar bəbiri (irbis), yak, Dağıstan dağ keçisi (tur), And kondoru, vikunya, dağ marmotu.',
     },
-    climateLink: { en: 'ET / Cwb / Dsb · −6.5 °C per 1,000 m', az: 'ET / Cwb / Dsb · hər 1000 m-də −6.5 °C' },
+    climateLink: { en: 'ET / Cwb / Dsb · −6.5 °C per 1,000 m', az: 'ET / Cwb / Dsb · hər 1000 m-də −6,5 °C' },
   },
   {
     id: 11,

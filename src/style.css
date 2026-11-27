@@ -2302,6 +2302,7 @@ body.broadcast-mode .studio-root,
   margin-bottom: 12px;
 }
 .st-rec { padding: 8px 11px; background: var(--cell); display: flex; flex-direction: column; gap: 2px; }
+.st-rec-for { grid-column: 1 / -1; padding: 6px 11px; background: var(--cell); font-size: 11.5px; color: var(--ink-2); }
 .st-rec-k { font-family: var(--mono); font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-3); }
 .st-rec-v { font-family: var(--mono); font-size: 18px; font-weight: 500; color: var(--sodium); }
 .st-sec-lbl { font-family: var(--mono); font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; font-weight: 500; color: var(--ink-3); margin: 0 0 6px; }
@@ -2495,7 +2496,16 @@ body.broadcast-mode .studio-root,
 }
 .qp-actions { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
 .qp-sub { font-size: 12px; color: var(--ink-2); }
-.qp-btns { display: flex; gap: 5px; }
+.qp-btns { display: flex; gap: 5px; flex-wrap: wrap; }
+.qp-hint-cost {
+  margin-left: 2px;
+  padding: 0 4px;
+  border-radius: 2px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--sodium);
+  background: rgba(224, 166, 75, 0.12);
+}
 .qp-hint {
   margin-top: 8px;
   padding: 7px 10px;
@@ -2504,6 +2514,17 @@ body.broadcast-mode .studio-root,
   border: 1px solid rgba(224, 166, 75, 0.35);
   border-left: 2px solid var(--sodium);
   color: #f3e0b8;
+  font-size: 12.5px;
+}
+.qp-hint p { margin: 0; }
+.qp-hint-note { display: block; margin-top: 3px; font-family: var(--mono); font-size: 10.5px; color: var(--sodium); }
+.qp-error {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 2px;
+  border: 1px solid rgba(224, 90, 63, 0.5);
+  background: rgba(224, 90, 63, 0.12);
+  color: #ffd2c8;
   font-size: 12.5px;
 }
 .qp-bar { position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: rgba(214, 224, 240, 0.1); }
@@ -2544,6 +2565,7 @@ body.broadcast-mode .studio-root,
 .qf-score { display: flex; align-items: baseline; gap: 10px; }
 .qf-dist { font-family: var(--mono); font-size: 12px; color: var(--ink-2); }
 .qf-pts { font-family: var(--mono); font-size: 15px; font-weight: 500; color: var(--qf-c); }
+.qf-hint-pen { font-family: var(--mono); font-size: 11.5px; color: var(--sodium); }
 
 .qf-note {
   margin-top: 10px;
@@ -2762,10 +2784,30 @@ body.studio-projector .st-lc-desc { font-size: 14px; }
   .st-facts > .st-fact:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .st-keyhint { display: none; }
 
-  .quiz-prompt { top: 128px; left: 10px; right: 10px; transform: none; width: auto; padding: 10px 12px; }
-  .qp-question { font-size: 17.5px; }
-  .quiz-feedback { left: 10px; right: 10px; bottom: 10px; transform: none; width: auto; padding: 12px 14px; }
+  /* Quiz on phones: one compact card anchored to the bottom (the globe centre, where targets are framed, stays
+     clear); the question card gives way to the answer card; every control is a ≥ 44 px touch target. */
+  .quiz-prompt { top: auto; bottom: 10px; left: 10px; right: 10px; transform: none; width: auto; padding: 8px 10px 10px; max-height: 29vh; overflow: auto; }
+  body.quiz-answered .quiz-prompt { display: none; }
+  .qp-top { gap: 8px; flex-wrap: nowrap; }
+  .qp-cat, .qp-proj, .qp-sub, .qp-exit-txt { display: none; }
+  .qp-stats { gap: 10px; }
+  .qp-question { margin-top: 4px; font-size: 16.5px; line-height: 1.22; }
+  .qp-actions { margin-top: 6px; }
+  .qp-btns { width: 100%; flex-wrap: nowrap; }
+  .qp-btns .st-pill { flex: 1 1 0; justify-content: center; min-height: 44px; padding: 0 8px; font-size: 12px; white-space: normal; text-align: center; line-height: 1.15; }
+  .qp-ctls .st-pill { min-height: 44px; min-width: 44px; justify-content: center; }
+  .qp-hint { margin-top: 6px; padding: 6px 9px; font-size: 12px; }
+  .quiz-feedback { left: 10px; right: 10px; bottom: 10px; transform: none; width: auto; padding: 10px 12px; max-height: 46vh; overflow: auto; }
+  .qf-target { font-size: 17px; }
+  .qf-note { margin-top: 8px; padding: 6px 9px; }
+  .qf-note p { font-size: 12.5px; line-height: 1.4; }
+  .qf-foot .btn { min-height: 44px; padding: 0 16px; }
+  .quiz-summary { top: calc(var(--mtop, 128px) + 6px); bottom: 10px; transform: translateX(-50%); max-height: none; }
   .qs-metrics { grid-template-columns: repeat(2, 1fr); }
+  .qs-row { min-height: 44px; }
+  .qs-actions .btn { min-height: 44px; }
+  .st-cat-btn, .st-rounds-btns .st-pill, .st-quiz-launch { min-height: 44px; }
+  .st-rounds-btns .st-pill { min-width: 44px; justify-content: center; }
 
   body.studio-stage-active .geodock,
   body.studio-stage-active .climatedock { top: 128px; left: 10px; right: 10px; bottom: auto; width: auto; max-height: calc(44vh - 138px); }
@@ -2779,3 +2821,89 @@ body.studio-projector .st-lc-desc { font-size: 14px; }
 
 /* Why a value reads "—" (missing upstream data), under human-geography dossiers and the compare table. */
 .hd-why { font-size: 11.5px; line-height: 1.45; margin: 8px 2px 0; color: var(--sodium); }
+
+/* Atlas light (always day): a Geography / Studio control only */
+.light-btn { display: none; }
+body[data-mode='geo'] .light-btn,
+body[data-mode='studio'] .light-btn { display: grid; }
+.light-btn[aria-pressed='true'] { color: var(--sodium); background: rgba(224, 166, 75, 0.12); }
+
+/* No WebGL 2: explanation screen (main.ts) */
+.webgl-error {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+  max-width: 620px;
+  margin: 0 auto;
+  padding: 32px 24px;
+  color: var(--ink, #e8edf5);
+  font-family: var(--sans, system-ui, sans-serif);
+  line-height: 1.5;
+}
+.webgl-error h1 { font-family: var(--serif, Georgia, serif); font-size: 28px; font-weight: 500; margin: 0; }
+.webgl-error p, .webgl-error li { font-size: 15px; color: var(--ink-2, #b8c2d2); margin: 0; }
+.webgl-error ul { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.webgl-error button {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0 20px;
+  border-radius: var(--r-ctl, 6px);
+  border: 1px solid var(--line, #2a3446);
+  background: rgba(224, 166, 75, 0.14);
+  color: var(--ink, #e8edf5);
+  font: inherit;
+  cursor: pointer;
+}
+.webgl-error .webgl-detail { font-family: var(--mono, monospace); font-size: 12px; opacity: 0.7; }
+
+/* ---- Phones: ≥44 px touch targets, folded briefing, overlays below the taller top bar ---------------------- */
+@media (max-width: 820px) {
+  :root { --mtop: 158px; } /* top of the free area under the three top-bar rows */
+  .topbar { gap: 6px; }
+  .tool-cluster { height: 44px; }
+  .iconbtn { width: 44px; height: 44px; }
+  /* Space-only tools are not shown in Geography / Studio (they would switch mode). */
+  body[data-mode='geo'] .tool-cluster .tour-btn,
+  body[data-mode='geo'] .tool-cluster .broadcast-btn,
+  body[data-mode='studio'] .tool-cluster .tour-btn,
+  body[data-mode='studio'] .tool-cluster .broadcast-btn { display: none; }
+  /* One language button: the language you can switch to. */
+  .lang-switch { height: auto; padding: 0; }
+  .lang-switch button { min-width: 44px; min-height: 44px; padding: 0 10px; font-size: 12px; }
+  .lang-switch button[aria-pressed='true'] { display: none; }
+  .mode-switch { height: auto; }
+  .mode-btn { min-height: 44px; font-size: 12.5px; }
+
+  .tabs button { min-height: 44px; }
+  .layer { min-height: 44px; }
+  .btn { min-height: 44px; }
+  .results button { min-height: 44px; }
+
+  .panel.collapsed { max-height: none; }
+  .panel.collapsed .body { display: none; }
+  .panel { max-height: 38vh; }
+  body[data-mode='geo'] .panel { max-height: 38vh; }
+
+  .toasts { top: var(--mtop); }
+  .show-rail .search,
+  .show-search .search { top: calc(var(--mtop) - 4px); }
+  .show-rail .rail { top: calc(var(--mtop) + 48px); max-height: calc(100vh - var(--mtop) - 58px); }
+  body[data-mode='geo'] .rail,
+  body[data-mode='geo'].show-rail .rail { max-height: calc(100vh - var(--mtop) - 58px); }
+  .skyhud { top: calc(var(--mtop) - 2px); }
+  .offline-banner { top: var(--mtop); }
+  body[data-mode='geo']:has(.geodock:not([hidden])) .panel,
+  body[data-mode='geo']:has(.climatedock:not([hidden])) .panel { top: calc(var(--mtop) + 2px); max-height: calc(58vh - var(--mtop) - 16px); }
+  .studio-hub { top: var(--mtop); }
+  .timeline { height: 112px; }
+  .warp button { min-height: 44px; min-width: 44px; }
+  .tl-live { min-height: 44px; min-width: 56px; }
+  .panel { bottom: 130px; }
+  .skynext { bottom: 130px; }
+  .deephud { bottom: 136px; }
+  body.studio-stage-active .geodock,
+  body.studio-stage-active .climatedock { top: var(--mtop); max-height: calc(44vh - var(--mtop) - 10px); }
+}

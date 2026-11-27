@@ -102,10 +102,10 @@ export const LESSONS: LessonPack[] = [
     },
     summary: {
       en: 'See why Earth’s 23.44° axial tilt creates solstices, equinoxes, midnight sun, and how Earth’s 15°/hour rotation defines 24 time zones.',
-      az: 'Yerin 23.44° ox meyilliliyinin fəsilləri, qütb gündüz-gecəsini necə yaratdığını və 15°/saat fırlanmanın 24 saat qurşağını necə formalaşdırdığını izləyin.',
+      az: 'Yerin 23,44° ox meyilliliyinin fəsilləri, qütb gündüz-gecəsini necə yaratdığını və 15°/saat fırlanmanın 24 saat qurşağını necə formalaşdırdığını izləyin.',
     },
     tags: [
-      { en: '23.44° Tilt', az: '23.44° meyil' },
+      { en: '23.44° Tilt', az: '23,44° meyil' },
       { en: 'Solstices', az: 'Gündönümləri' },
       { en: '24 Time Zones', az: '24 saat qurşağı' },
     ],
@@ -114,18 +114,18 @@ export const LESSONS: LessonPack[] = [
         id: 'equinox',
         title: {
           en: '23.44° Tilt & the Vernal Equinox (March 20)',
-          az: '23.44° ox meyili və Yaz gecə-gündüz bərabərliyi (20 mart)',
+          az: '23,44° ox meyili və Yaz gecə-gündüz bərabərliyi (20 mart)',
         },
         body: {
           en: 'Earth’s rotation axis stays tilted 23.44° relative to its orbital plane. On the March 20 equinox, the Sun sits directly over the Equator (0°): the terminator passes through both poles and day equals night (~12 h) across the entire planet.',
-          az: 'Yerin fırlanma oxu orbit müstəvisinə nəzərən 23.44° meyillidir. 20 mart gecə-gündüz bərabərliyində Günəş Ekvator (0°) üzərində zenitdə olur: işıqlanma dairəsi hər iki qütbdən keçir və bütün planetdə gecə ilə gündüz (~12 saat) bərabərləşir.',
+          az: 'Yerin fırlanma oxu orbit müstəvisinə nəzərən 23,44° meyillidir. 20 mart gecə-gündüz bərabərliyində Günəş Ekvator (0°) üzərində zenitdə olur: işıqlanma dairəsi hər iki qütbdən keçir və bütün planetdə gecə ilə gündüz (~12 saat) bərabərləşir.',
         },
         takeaway: {
           en: 'Equinoxes happen twice a year (March 20 & Sept 22) when neither pole leans toward the Sun.',
           az: 'İldə iki dəfə (20 mart və 22 sentyabr) qütblərin heç biri Günəşə meyil etmir və gecə-gündüz bərabər olur.',
         },
         facts: [
-          { label: { en: 'Axial tilt', az: 'Ox meyili' }, value: { en: '23.44°', az: '23.44°' } },
+          { label: { en: 'Axial tilt', az: 'Ox meyili' }, value: { en: '23.44°', az: '23,44°' } },
           { label: { en: 'Subsolar point', az: 'Zenit enliyi' }, value: { en: '0° Equator', az: '0° Ekvator' } },
           { label: { en: 'Global daylight', az: 'Gündüz uzunluğu' }, value: { en: '~12 h everywhere', az: 'Hər yerdə ~12 s' } },
         ],
@@ -143,14 +143,14 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'By June 21, the Northern Hemisphere tilts toward the Sun. Vertical rays strike the Tropic of Cancer (23.4°N). Notice the golden day-arc around Tromsø (69.6°N): the entire Arctic Circle stays in 24-hour sunlight while Antarctica lies in polar night.',
-          az: '21 iyunda Şimal yarımkürəsi Günəşə tərəf meyillənir və şüalar Şimal tropikinə (23.4° Şm) düz bucaqla düşür. Tromsyo (69.6° Şm) boyunca qızılı gündüz qövsünə baxın: bütün Şimal qütb dairəsi 24 saat günəş işığında qalır, Antarktidada isə qütb gecəsidir.',
+          az: '21 iyunda Şimal yarımkürəsi Günəşə tərəf meyillənir və şüalar Şimal tropikinə (23,4° Şm) düz bucaqla düşür. Tromsyo (69,6° Şm) boyunca qızılı gündüz qövsünə baxın: bütün Şimal qütb dairəsi 24 saat günəş işığında qalır, Antarktidada isə qütb gecəsidir.',
         },
         takeaway: {
           en: 'Seasons come from axial tilt—not distance to the Sun. Earth is actually farthest from the Sun in July!',
           az: 'Fəsilləri Günəşə məsafə yox, ox meyilliliyi yaradır — Yer iyulda Günəşdən əslində ən uzaq nöqtədə olur!',
         },
         facts: [
-          { label: { en: 'Sun at zenith', az: 'Günəş zenitdə' }, value: { en: '23.4°N (Cancer)', az: '23.4° Şm (Şimal tropiki)' } },
+          { label: { en: 'Sun at zenith', az: 'Günəş zenitdə' }, value: { en: '23.4°N (Cancer)', az: '23,4° Şm (Şimal tropiki)' } },
           { label: { en: 'Tromsø daylight', az: 'Tromsyo gündüzü' }, value: { en: '24 h (Polar day)', az: '24 s (Qütb gündüzü)' } },
           { label: { en: 'Baku daylight', az: 'Bakıda gündüz' }, value: { en: '~15 h 03 m', az: '~15 s 03 d' } },
         ],
@@ -168,14 +168,14 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'Six months later, the Southern Hemisphere leans into sunlight. The subsolar beacon reaches the Tropic of Capricorn (23.4°S): Australia and southern Africa enjoy summer while northern latitudes experience short winter days and long nights.',
-          az: 'Altı ay sonra Cənub yarımkürəsi Günəşə tərəf dönür. Zenit nöqtəsi Cənub tropikinə (23.4° C) çatır: Avstraliya və Cənubi Afrikada yay hökm sürür, şimal enliklərində isə ilin ən qısa günü və ən uzun gecəsi yaşanır.',
+          az: 'Altı ay sonra Cənub yarımkürəsi Günəşə tərəf dönür. Zenit nöqtəsi Cənub tropikinə (23,4° C) çatır: Avstraliya və Cənubi Afrikada yay hökm sürür, şimal enliklərində isə ilin ən qısa günü və ən uzun gecəsi yaşanır.',
         },
         takeaway: {
           en: 'Opposite hemispheres always have opposite seasons at the same instant.',
           az: 'Əks yarımkürələrdə eyni anda həmişə əks fəsillər yaşanır.',
         },
         facts: [
-          { label: { en: 'Sun at zenith', az: 'Günəş zenitdə' }, value: { en: '23.4°S (Capricorn)', az: '23.4° C (Cənub tropiki)' } },
+          { label: { en: 'Sun at zenith', az: 'Günəş zenitdə' }, value: { en: '23.4°S (Capricorn)', az: '23,4° C (Cənub tropiki)' } },
           { label: { en: 'Antarctica (78°S)', az: 'Antarktida (78° C)' }, value: { en: '24 h sunlight', az: '24 s qütb gündüzü' } },
           { label: { en: 'Baku daylight', az: 'Bakıda gündüz' }, value: { en: '~9 h 17 m', az: '~9 s 17 d' } },
         ],
@@ -218,14 +218,14 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'Baku sits near 49.9°E—geographically close to the 45°E (UTC+3) solar band—yet Azerbaijan uses UTC+04:00 year-round. That gives longer bright evenings after work and school, while true solar noon arrives around 12:40 local clock time.',
-          az: 'Bakı 49.9° Şq uzunluğunda yerləşir — riyazi günəş qurşağına görə 45° Şq (UTC+3) zonasına yaxındır, lakin Azərbaycan ilboyu UTC+04:00 qurşaq vaxtından istifadə edir. Buna görə həqiqi günəş günortası saat təxminən 12:40-da baş verir.',
+          az: 'Bakı 49,9° Şq uzunluğunda yerləşir — riyazi günəş qurşağına görə 45° Şq (UTC+3) zonasına yaxındır, lakin Azərbaycan ilboyu UTC+04:00 qurşaq vaxtından istifadə edir. Buna görə həqiqi günəş günortası saat təxminən 12:40-da baş verir.',
         },
         takeaway: {
           en: 'Political time zones bend around borders and economic convenience—not rigid 15° stripes.',
           az: 'Saat qurşaqları sərhədlər və iqtisadi rahatlıq nəzərə alınaraq riyazi 15° xətlərdən kənara çıxa bilir.',
         },
         facts: [
-          { label: { en: 'Baku longitude', az: 'Bakı uzunluğu' }, value: { en: '49.87°E', az: '49.87° Şq' } },
+          { label: { en: 'Baku longitude', az: 'Bakı uzunluğu' }, value: { en: '49.87°E', az: '49,87° Şq' } },
           { label: { en: 'Official zone', az: 'Rəsmi qurşaq' }, value: { en: 'UTC+04:00', az: 'UTC+04:00' } },
           { label: { en: 'Difference vs UTC', az: 'UTC ilə fərq' }, value: { en: '+4 hours', az: '+4 saat' } },
         ],
@@ -272,7 +272,7 @@ export const LESSONS: LessonPack[] = [
     quizCategory: 'mountains-rivers',
     title: {
       en: 'Plate Tectonics, Earthquakes & Ring of Fire',
-      az: 'Litosfer tavaları, zəlzələlər və Odlu halqa',
+      az: 'Litosfer lövhələri, zəlzələlər və Odlu halqa',
     },
     subtitle: {
       en: 'Dynamic Lithosphere & Seismic Belts',
@@ -292,18 +292,18 @@ export const LESSONS: LessonPack[] = [
         id: 'earth-interior',
         title: {
           en: 'Inside Earth: The Heat Engine of Plate Motion',
-          az: 'Yerin daxili quruluşu: tavaları hərəkət etdirən mühərrik',
+          az: 'Yerin daxili quruluşu: lövhələri hərəkət etdirən mühərrik',
         },
         body: {
           en: 'Beneath our thin crust (5–70 km) lies the 2,850 km rocky mantle slowly convecting over millions of years, heated from below by the liquid iron-nickel outer core and solid inner core. That slow thermal convection drags the lithospheric plates above.',
-          az: 'Nazik Yer qabığının (5–70 km) altında milyon illər ərzində yavaş konveksiya edən 2850 km qalınlıqlı mantiya yerləşir. Maye xarici nüvə və bərk daxili nüvədən gələn istilik litosfer tavalarını hərəkətə gətirir.',
+          az: 'Nazik Yer qabığının (5–70 km) altında milyon illər ərzində yavaş konveksiya edən 2850 km qalınlıqlı mantiya yerləşir. Maye xarici nüvə və bərk daxili nüvədən gələn istilik litosfer lövhələrini hərəkətə gətirir.',
         },
         takeaway: {
           en: 'Earth’s outer shell is not one solid piece—it floats in ~52 interlocking plates on the asthenosphere.',
           az: 'Yerin üst qabığı bütöv deyil — astenosfer üzərində hərəkət edən təxminən 52 tektonik lövhədən ibarətdir.',
         },
         facts: [
-          { label: { en: 'Earth radius', az: 'Yer radiusu' }, value: { en: '6,371 km', az: '6,371 km' } },
+          { label: { en: 'Earth radius', az: 'Yer radiusu' }, value: { en: '6,371 km', az: '6 371 km' } },
           { label: { en: 'Outer core', az: 'Xarici nüvə' }, value: { en: 'Liquid Fe–Ni', az: 'Maye Fe–Ni' } },
           { label: { en: 'Crust depth', az: 'Yer qabığı' }, value: { en: '5–70 km', az: '5–70 km' } },
         ],
@@ -341,14 +341,14 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'Around the Pacific rim, dense oceanic crust dives beneath continental and island-arc plates (subduction). This forms Earth’s deepest ocean trenches—like the Mariana Trench (10,984 m)—and fuels ~75% of the world’s active volcanoes.',
-          az: 'Sakit okean çevrəsi boyunca sıx okean qabığı materik və ada qövslərinin altına batır (subduksiya). Bu proses Yer kürəsinin ən dərin okean novlarını (Mariana novu — 10,984 m) və dünya vulkanlarının ~75%-ni formalaşdırır.',
+          az: 'Sakit okean çevrəsi boyunca sıx okean qabığı materik və ada qövslərinin altına batır (subduksiya). Bu proses Yer kürəsinin ən dərin okean novlarını (Mariana novu — 10 984 m) və dünya vulkanlarının ~75%-ni formalaşdırır.',
         },
         takeaway: {
           en: 'Subduction recycles old oceanic crust into the mantle, triggering megathrust quakes and volcanic arcs.',
           az: 'Subduksiya köhnə okean qabığını mantiyaya qaytarır, güclü zəlzələlər və vulkan qövsləri yaradır.',
         },
         facts: [
-          { label: { en: 'Challenger Deep', az: 'Çellencer çökəkliyi' }, value: { en: '10,984 m deep', az: '10,984 m dərinlik' } },
+          { label: { en: 'Challenger Deep', az: 'Çellencer çökəkliyi' }, value: { en: '10,984 m deep', az: '10 984 m dərinlik' } },
           { label: { en: 'Global volcanoes', az: 'Dünya vulkanları' }, value: { en: '~75% on Ring of Fire', az: '~75% Odlu halqada' } },
         ],
         view: { lat: 24, lon: 140, dist: 2.35 },
@@ -364,14 +364,14 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'Down the spine of the Atlantic Ocean, the North American and Eurasian plates pull apart at ~2.5 cm per year. Upwelling magma solidifies into fresh basalt crust—and in Iceland, the mid-ocean ridge actually rises above sea level.',
-          az: 'Atlantik okeanının ortası boyunca Şimali Amerika və Avrasiya lövhələri ildə ~2.5 sm bir-birindən uzaqlaşır. Qalxan maqma yeni bazalt qabığı yaradır — İslandiyada isə bu sualtı silsilə dəniz səviyyəsindən yuxarı çıxır.',
+          az: 'Atlantik okeanının ortası boyunca Şimali Amerika və Avrasiya lövhələri ildə ~2,5 sm bir-birindən uzaqlaşır. Qalxan maqma yeni bazalt qabığı yaradır — İslandiyada isə bu sualtı silsilə dəniz səviyyəsindən yuxarı çıxır.',
         },
         takeaway: {
           en: 'Divergent boundaries create new oceanic crust and widen ocean basins over geologic time.',
           az: 'Ayrılma (divergent) sərhədləri yeni okean qabığı yaradır və okean hövzələrini genişləndirir.',
         },
         facts: [
-          { label: { en: 'Spreading rate', az: 'Ayrılma sürəti' }, value: { en: '~2.5 cm / year', az: '~2.5 sm / il' } },
+          { label: { en: 'Spreading rate', az: 'Ayrılma sürəti' }, value: { en: '~2.5 cm / year', az: '~2,5 sm / il' } },
           { label: { en: 'Surface window', az: 'Quru çıxışı' }, value: { en: 'Iceland rift', az: 'İslandiya rifti' } },
         ],
         view: { lat: 54, lon: -26, dist: 2.35 },
@@ -387,14 +387,14 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'When two buoyant continental plates collide—India driving northward into Eurasia—neither easily subducts. Instead, crust crumples and thickens to ~70 km, pushing up the Tibetan Plateau and Mount Everest (8,849 m), which still rises millimetres every year.',
-          az: 'İki yüngül materik lövhəsi — Hindistan və Avrasiya — toqquşduqda heç biri asanlıqla batmır. Əvəzində Yer qabığı qırışaraq ~70 km qalınlaşır, Tibet yaylasını və bu gün də yüksələn Everest zirvəsini (8,849 m) qaldırır.',
+          az: 'İki yüngül materik lövhəsi — Hindistan və Avrasiya — toqquşduqda heç biri asanlıqla batmır. Əvəzində Yer qabığı qırışaraq ~70 km qalınlaşır, Tibet yaylasını və bu gün də yüksələn Everest zirvəsini (8 849 m) qaldırır.',
         },
         takeaway: {
           en: 'Folded young mountain belts mark active continental collisions.',
           az: 'Cavan qırışıq dağ sistemləri aktiv materik toqquşma zonalarının izidir.',
         },
         facts: [
-          { label: { en: 'Mount Everest', az: 'Everest zirvəsi' }, value: { en: '8,849 m', az: '8,849 m' } },
+          { label: { en: 'Mount Everest', az: 'Everest zirvəsi' }, value: { en: '8,849 m', az: '8 849 m' } },
           { label: { en: 'India drift', az: 'Hindistanın sürəti' }, value: { en: '~4–5 cm / yr N', az: 'İldə ~4–5 sm Şm' } },
         ],
         view: { lat: 28.5, lon: 86.5, dist: 1.55, hdg: 348 },
@@ -418,7 +418,7 @@ export const LESSONS: LessonPack[] = [
         },
         facts: [
           { label: { en: 'Driving plate', az: 'Təzyiq edən lövhə' }, value: { en: 'Arabian → Eurasian', az: 'Ərəbistan → Avrasiya' } },
-          { label: { en: 'Highest peaks', az: 'Ən uca zirvələr' }, value: { en: 'Elbrus 5,642 m · Bazardüzü 4,466 m', az: 'Elbrus 5,642 m · Bazardüzü 4,466 m' } },
+          { label: { en: 'Highest peaks', az: 'Ən uca zirvələr' }, value: { en: 'Elbrus 5,642 m · Bazardüzü 4,466 m', az: 'Elbrus 5 642 m · Bazardüzü 4 466 m' } },
         ],
         view: { lat: 40.8, lon: 44.5, dist: 1.68 },
         relief: 4.2,
@@ -571,18 +571,18 @@ export const LESSONS: LessonPack[] = [
         id: 'biomes-overview',
         title: {
           en: 'Natural Zones (Biomes): Climate Written in Life',
-          az: 'Təbii zonalar (Biyomlar): iqlimin canlı xəritəsi',
+          az: 'Təbii zonalar (Biomlar): iqlimin canlı xəritəsi',
         },
         body: {
           en: 'Switch to the RESOLVE 2017 Biomes map: every climate belt nurtures a distinct ecosystem of soil, plants, and wildlife—from Equatorial rainforests (lateritic soils) to Eurasian steppes (fertile black chernozem) and Earth’s largest land biome, the Boreal Taiga.',
-          az: 'RESOLVE 2017 Biyomlar xəritəsinə baxın: hər iqlim qurşağı özünəməxsus torpaq, flora və fauna formalaşdırır — ekvatorial meşələrdən (laterit torpaq) Avrasiya çöllərinə (məhsuldar qara torpaq) və Yer kürəsinin ən böyük quru biyomu olan Tayqaya qədər.',
+          az: 'RESOLVE 2017 Biomlar xəritəsinə baxın: hər iqlim qurşağı özünəməxsus torpaq, flora və fauna formalaşdırır — ekvatorial meşələrdən (laterit torpaq) Avrasiya çöllərinə (məhsuldar qara torpaq) və Yer kürəsinin ən böyük quru biomu olan Tayqaya qədər.',
         },
         takeaway: {
           en: 'Biomes follow latitudinal zonation on plains and altitudinal zonation up tall mountain ranges.',
-          az: 'Biyomlar düzənliklərdə enlik zonallığına, yüksək dağlarda isə şaquli yüksəklik qurşaqlığına tabe olur.',
+          az: 'Biomlar düzənliklərdə enlik zonallığına, yüksək dağlarda isə şaquli yüksəklik qurşaqlığına tabe olur.',
         },
         facts: [
-          { label: { en: 'Largest land biome', az: 'Ən böyük quru biyomu' }, value: { en: 'Taiga (Boreal forest)', az: 'Tayqa (Boreal meşə)' } },
+          { label: { en: 'Largest land biome', az: 'Ən böyük quru biomu' }, value: { en: 'Taiga (Boreal forest)', az: 'Tayqa (Boreal meşə)' } },
           { label: { en: 'Richest biodiversity', az: 'Ən zəngin biomüxtəliflik' }, value: { en: 'Tropical rainforest', az: 'Ekvatorial yağış meşəsi' } },
         ],
         view: { lat: 46, lon: 55, dist: 3.0 },
@@ -622,7 +622,7 @@ export const LESSONS: LessonPack[] = [
         id: 'nile-sahara',
         title: {
           en: 'The Nile: A 6,650 km Lifeline Across the Sahara',
-          az: 'Nil çayı: Böyük Səhradan keçən 6,650 km-lik həyat xətti',
+          az: 'Nil çayı: Böyük Səhradan keçən 6 650 km-lik həyat xətti',
         },
         body: {
           en: 'Fed by Lake Victoria (White Nile) and the Ethiopian Highlands (Blue Nile), the Nile flows northward across the hyper-arid Sahara into the Mediterranean Sea—sustaining one of humanity’s oldest civilizations along a green ribbon of fertile silt.',
@@ -633,7 +633,7 @@ export const LESSONS: LessonPack[] = [
           az: 'Tranzit çaylar rütubətli dağlıq ərazilərdə başlayaraq quraq səhralardan keçib axır.',
         },
         facts: [
-          { label: { en: 'Length', az: 'Uzunluğu' }, value: { en: '~6,650 km', az: '~6,650 km' } },
+          { label: { en: 'Length', az: 'Uzunluğu' }, value: { en: '~6,650 km', az: '~6 650 km' } },
           { label: { en: 'Mouth', az: 'Mənsəbi' }, value: { en: 'Mediterranean Sea', az: 'Aralıq dənizi' } },
         ],
         view: { lat: 21, lon: 31, dist: 2.35 },
@@ -649,15 +649,15 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'Rising high in the Peruvian Andes and flowing east across the equatorial rainforest lowland, the Amazon discharges ~209,000 m³/s into the Atlantic Ocean—roughly one-fifth of all river freshwater entering Earth’s oceans.',
-          az: 'Peru Andlarından başlayıb ekvatorial düzənliklə şərqə axan Amazon çayı Atlantik okeanına saniyədə ~209,000 m³ su tökür — bu, dünya okeanına axan bütün çay sularının təxminən beşdə biridir.',
+          az: 'Peru Andlarından başlayıb ekvatorial düzənliklə şərqə axan Amazon çayı Atlantik okeanına saniyədə ~209 000 m³ su tökür — bu, dünya okeanına axan bütün çay sularının təxminən beşdə biridir.',
         },
         takeaway: {
           en: 'The Amazon drains ~7 million km² under daily equatorial rain, giving it unmatched discharge.',
           az: 'Amazon ~7 milyon km² hövzədən ilboyu ekvatorial yağış sularını toplayır və sululuğuna görə dünyada birincidir.',
         },
         facts: [
-          { label: { en: 'Mean discharge', az: 'Orta su sərfi' }, value: { en: '~209,000 m³/s', az: '~209,000 m³/s' } },
-          { label: { en: 'Basin area', az: 'Hövzə sahəsi' }, value: { en: '~7.0 million km²', az: '~7.0 mln km²' } },
+          { label: { en: 'Mean discharge', az: 'Orta su sərfi' }, value: { en: '~209,000 m³/s', az: '~209 000 m³/s' } },
+          { label: { en: 'Basin area', az: 'Hövzə sahəsi' }, value: { en: '~7.0 million km²', az: '~7,0 mln km²' } },
         ],
         view: { lat: -5, lon: -62, dist: 2.45 },
         relief: 2.0,
@@ -672,15 +672,15 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'Averaging over 4,500 m elevation, the Tibetan Plateau and Himalayan glaciers store vast snow and ice reserves. From this single high roof radiate the Yangtze, Yellow River, Mekong, Ganges, and Indus—water sources for billions of people.',
-          az: 'Orta hündürlüyü 4,500 m-dən yuxarı olan Tibet yaylası və Himalay buzlaqları nəhəng şirin su ehtiyatı saxlayır. Yantszı, Huanxe, Mekonq, Qanq və Hind çayları məhz bu yüksək mənbədən başlayır.',
+          az: 'Orta hündürlüyü 4 500 m-dən yuxarı olan Tibet yaylası və Himalay buzlaqları nəhəng şirin su ehtiyatı saxlayır. Yantszı, Huanxe, Mekonq, Qanq və Hind çayları məhz bu yüksək mənbədən başlayır.',
         },
         takeaway: {
           en: 'High mountain plateaus act as continental water towers feeding major downstream river plains.',
           az: 'Yüksək dağ yaylaları qitələrin əsas su qülləsi rolunu oynayır və aşağı düzənlikləri qidalandırır.',
         },
         facts: [
-          { label: { en: 'Mean elevation', az: 'Orta hündürlük' }, value: { en: '~4,500 m', az: '~4,500 m' } },
-          { label: { en: 'Yangtze length', az: 'Yantszı uzunluğu' }, value: { en: '6,300 km (Asia #1)', az: '6,300 km (Asiya #1)' } },
+          { label: { en: 'Mean elevation', az: 'Orta hündürlük' }, value: { en: '~4,500 m', az: '~4 500 m' } },
+          { label: { en: 'Yangtze length', az: 'Yantszı uzunluğu' }, value: { en: '6,300 km (Asia #1)', az: '6 300 km (Asiya #1)' } },
         ],
         view: { lat: 31, lon: 93, dist: 2.25 },
         relief: 4.5,
@@ -695,15 +695,15 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'Carved inside an active continental rift zone in Siberia, Lake Baikal plunges 1,642 m deep—holding roughly 20% of Earth’s unfrozen surface freshwater (23,615 km³), more than all five North American Great Lakes combined.',
-          az: 'Sibirdə aktiv materik rift zonasında yerləşən Baykal gölü 1,642 m dərinliyə çatır və Yer kürəsinin donmamış səth şirin sularının təxminən 20%-ni (23,615 km³) özündə saxlayır.',
+          az: 'Sibirdə aktiv materik rift zonasında yerləşən Baykal gölü 1 642 m dərinliyə çatır və Yer kürəsinin donmamış səth şirin sularının təxminən 20%-ni (23 615 km³) özündə saxlayır.',
         },
         takeaway: {
           en: 'Tectonic rift lakes (Baikal, Tanganyika) are narrow, ancient, and extraordinarily deep.',
           az: 'Tektonik rift gölləri (Baykal, Tanqanika) uzunsov, qədim və son dərəcə dərin olur.',
         },
         facts: [
-          { label: { en: 'Max depth', az: 'Maks. dərinlik' }, value: { en: '1,642 m (#1)', az: '1,642 m (#1)' } },
-          { label: { en: 'Water volume', az: 'Su həcmi' }, value: { en: '23,615 km³', az: '23,615 km³' } },
+          { label: { en: 'Max depth', az: 'Maks. dərinlik' }, value: { en: '1,642 m (#1)', az: '1 642 m (#1)' } },
+          { label: { en: 'Water volume', az: 'Su həcmi' }, value: { en: '23,615 km³', az: '23 615 km³' } },
         ],
         view: { lat: 53.5, lon: 108.2, dist: 1.75 },
         relief: 2.8,
@@ -718,15 +718,15 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'Here the Nazca oceanic plate dives under South America. Within just a few hundred kilometres, Earth’s surface leaps from the deep Peru–Chile Trench (about −5,900 m on this section, −8,065 m at its deepest off northern Chile) up to Mount Aconcagua (6,961 m), then drops onto the Argentine Pampas. The ETOPO profile below shows it live; its 1′ grid cells average the summit, so the curve tops out lower than the surveyed height on the pin.',
-          az: 'Burada Naska okean lövhəsi Cənubi Amerikanın altına batır. Cəmi bir neçə yüz kilometr məsafədə relyef dərin Peru–Çili novundan (bu kəsikdə təxminən −5,900 m, ən dərin yerində, Şimali Çili yaxınlığında −8,065 m) Akonkaqua zirvəsinə (6,961 m) yüksəlir, sonra isə Pampas düzənliyinə enir. Aşağıdakı ETOPO profili bunu canlı göstərir; 1′ şəbəkə xanaları zirvəni ortaladığı üçün əyri pindəki ölçülmüş hündürlükdən aşağıda zirvələnir.',
+          az: 'Burada Naska okean lövhəsi Cənubi Amerikanın altına batır. Cəmi bir neçə yüz kilometr məsafədə relyef dərin Peru–Çili novundan (bu kəsikdə təxminən −5 900 m, ən dərin yerində, Şimali Çili yaxınlığında −8 065 m) Akonkaqua zirvəsinə (6 961 m) yüksəlir, sonra isə Pampas düzənliyinə enir. Aşağıdakı ETOPO profili bunu canlı göstərir; 1′ şəbəkə xanaları zirvəni ortaladığı üçün əyri pindəki ölçülmüş hündürlükdən aşağıda zirvələnir.',
         },
         takeaway: {
           en: 'Ocean trenches and young coastal mountain chains often sit side by side along subduction margins.',
           az: 'Okean novları və cavan sahil dağ silsilələri subduksiya sərhədlərində yan-yana formalaşır.',
         },
         facts: [
-          { label: { en: 'Andes length', az: 'Andların uzunluğu' }, value: { en: '~7,000 km (#1 on land)', az: '~7,000 km (quruda #1)' } },
-          { label: { en: 'Aconcagua', az: 'Akonkaqua' }, value: { en: '6,961 m', az: '6,961 m' } },
+          { label: { en: 'Andes length', az: 'Andların uzunluğu' }, value: { en: '~7,000 km (#1 on land)', az: '~7 000 km (quruda #1)' } },
+          { label: { en: 'Aconcagua', az: 'Akonkaqua' }, value: { en: '6,961 m', az: '6 961 m' } },
         ],
         view: { lat: -31.8, lon: -69.6, dist: 1.68 },
         relief: 4.5,
@@ -741,14 +741,14 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'Across the North European and East European Plains, gentle gradients produce wide navigable rivers. The Volga (3,531 km) is Europe’s longest river—draining into the landlocked Caspian Sea—while the Danube crosses 10 countries on its path to the Black Sea.',
-          az: 'Şərqi və Mərkəzi Avropa düzənliklərində az meyillilik gəmiçilik üçün əlverişli böyük çaylar yaradır. Avropanın ən uzun çayı olan Volqa (3,531 km) axarsız Xəzər dənizinə, Dunay isə 10 ölkədən keçərək Qara dənizə tökülür.',
+          az: 'Şərqi və Mərkəzi Avropa düzənliklərində az meyillilik gəmiçilik üçün əlverişli böyük çaylar yaradır. Avropanın ən uzun çayı olan Volqa (3 531 km) axarsız Xəzər dənizinə, Dunay isə 10 ölkədən keçərək Qara dənizə tökülür.',
         },
         takeaway: {
           en: 'Plain rivers flow slowly with wide meanders and serve as vital inland transport corridors.',
           az: 'Düzənlik çayları sakit axır, geniş dərələr yaradır və mühüm nəqliyyat dəhlizlərinə çevrilir.',
         },
         facts: [
-          { label: { en: 'Volga length', az: 'Volqa uzunluğu' }, value: { en: '3,531 km (to Caspian)', az: '3,531 km (Xəzərə)' } },
+          { label: { en: 'Volga length', az: 'Volqa uzunluğu' }, value: { en: '3,531 km (to Caspian)', az: '3 531 km (Xəzərə)' } },
           { label: { en: 'Danube countries', az: 'Dunay ölkələri' }, value: { en: '10 nations', az: '10 ölkə' } },
         ],
         view: { lat: 49, lon: 34, dist: 2.25 },
@@ -815,7 +815,7 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'Opened in 1869 across Egypt’s Sinai Isthmus, the 193 km sea-level Suez Canal links the Mediterranean and Red Seas. Together with Bab el-Mandeb at the Red Sea’s southern gate, it cuts ~7,000–9,000 km off the voyage around southern Africa’s Cape of Good Hope.',
-          az: '1869-cu ildə açılmış 193 km uzunluqlu Süveyş kanalı Aralıq dənizi ilə Qırmızı dənizi birləşdirir. Qırmızı dənizin cənub qapısı Babül-Məndəblə birlikdə Ümid burnu ətrafından dövrə vurmağa nisbətən yolu ~7,000–9,000 km qısaldır.',
+          az: '1869-cu ildə açılmış 193 km uzunluqlu Süveyş kanalı Aralıq dənizi ilə Qırmızı dənizi birləşdirir. Qırmızı dənizin cənub qapısı Babül-Məndəblə birlikdə Ümid burnu ətrafından dövrə vurmağa nisbətən yolu ~7 000–9 000 km qısaldır.',
         },
         takeaway: {
           en: 'When Red Sea shipping diverts around Africa, voyages add 10–14 days and higher freight costs.',
@@ -884,7 +884,7 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'Unlike flat sea-level Suez, the 82 km Panama Canal (opened 1914) uses huge freshwater lock chambers fed by Lake Gatún to lift vessels 26 metres above sea level and lower them into the opposite ocean—saving ~13,000 km around Cape Horn.',
-          az: 'Dəniz səviyyəsində olan Süveyşdən fərqli olaraq, 82 km-lik Panama kanalı (1914) Qatun gölünün şirin suyu ilə işləyən şlüzlər vasitəsilə gəmiləri 26 m yuxarı qaldırıb digər okeana endirir — Horn burnu yolunu ~13,000 km qısaldır.',
+          az: 'Dəniz səviyyəsində olan Süveyşdən fərqli olaraq, 82 km-lik Panama kanalı (1914) Qatun gölünün şirin suyu ilə işləyən şlüzlər vasitəsilə gəmiləri 26 m yuxarı qaldırıb digər okeana endirir — Horn burnu yolunu ~13 000 km qısaldır.',
         },
         takeaway: {
           en: 'Freshwater locks make Panama sensitive to drought—proving climate directly affects global shipping.',
@@ -915,7 +915,7 @@ export const LESSONS: LessonPack[] = [
         },
         facts: [
           { label: { en: 'Caspian hub', az: 'Xəzər qovşağı' }, value: { en: 'Baku–Alat ↔ Aktau', az: 'Bakı–Ələt ↔ Aktau' } },
-          { label: { en: 'Bosphorus width', az: 'Bosforun ən dar yeri' }, value: { en: '~0.7 km (narrowest)', az: '~0.7 km (ən dar)' } },
+          { label: { en: 'Bosphorus width', az: 'Bosforun ən dar yeri' }, value: { en: '~0.7 km (narrowest)', az: '~0,7 km (ən dar)' } },
         ],
         view: { lat: 41.2, lon: 48.0, dist: 2.05 },
         relief: 2.2,
@@ -960,15 +960,15 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'Covering 86,600 km² on the western shore of the Caspian Sea, Azerbaijan sits at the historic meeting point of Eastern Europe and Western Asia. It shares land borders with five neighbours—Russia, Georgia, Armenia, Iran, and Türkiye (via Nakhchivan)—plus maritime boundaries across the Caspian.',
-          az: 'Xəzər dənizinin qərb sahilində 86,600 km² ərazini əhatə edən Azərbaycan Şərqi Avropa ilə Qərbi Asiyanın qovşağında yerləşir. Beş ölkə ilə quru sərhədi var — Rusiya, Gürcüstan, Ermənistan, İran və Türkiyə (Naxçıvan vasitəsilə) — həmçinin Xəzərdə dəniz qonşuları mövcuddur.',
+          az: 'Xəzər dənizinin qərb sahilində 86 600 km² ərazini əhatə edən Azərbaycan Şərqi Avropa ilə Qərbi Asiyanın qovşağında yerləşir. Beş ölkə ilə quru sərhədi var — Rusiya, Gürcüstan, Ermənistan, İran və Türkiyə (Naxçıvan vasitəsilə) — həmçinin Xəzərdə dəniz qonşuları mövcuddur.',
         },
         takeaway: {
           en: 'Despite being landlocked from the open ocean, the Caspian and Caucasus give Azerbaijan a pivotal Eurasian position.',
           az: 'Açıq dünya okeanına birbaşa çıxışı olmasa da, Xəzər və Qafqaz mövqeyi Azərbaycana mühüm Avrasiya rolu qazandırır.',
         },
         facts: [
-          { label: { en: 'Area', az: 'Sahəsi' }, value: { en: '86,600 km²', az: '86,600 km²' } },
-          { label: { en: 'Capital', az: 'Paytaxt' }, value: { en: 'Baku (40.4°N, 49.9°E)', az: 'Bakı (40.4° Şm, 49.9° Şq)' } },
+          { label: { en: 'Area', az: 'Sahəsi' }, value: { en: '86,600 km²', az: '86 600 km²' } },
+          { label: { en: 'Capital', az: 'Paytaxt' }, value: { en: 'Baku (40.4°N, 49.9°E)', az: 'Bakı (40,4° Şm, 49,9° Şq)' } },
           { label: { en: 'Land neighbours', az: 'Quru qonşuları' }, value: { en: '5 (RU, GE, AM, IR, TR)', az: '5 (RU, GE, AM, IR, TR)' } },
         ],
         view: { lat: 40.3, lon: 47.6, dist: 1.48 },
@@ -984,16 +984,16 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'At ~371,000 km², the Caspian is the largest enclosed inland body of water on Earth—geologically a remnant of the ancient Paratethys Ocean. Its surface sits ~28 metres below global sea level, deepening to 1,025 m in the South Caspian basin off Azerbaijan’s coast.',
-          az: 'Təxminən 371,000 km² sahəsi ilə Xəzər Yer kürəsinin ən böyük qapalı su hövzəsidir — geoloji cəhətdən qədim Paratetis okeanının qalığıdır. Səviyyəsi dünya okeanından ~28 m aşağıdır, cənub çökəkliyində isə dərinlik 1,025 m-ə çatır.',
+          az: 'Təxminən 371 000 km² sahəsi ilə Xəzər Yer kürəsinin ən böyük qapalı su hövzəsidir — geoloji cəhətdən qədim Paratetis okeanının qalığıdır. Səviyyəsi dünya okeanından ~28 m aşağıdır, cənub çökəkliyində isə dərinlik 1 025 m-ə çatır.',
         },
         takeaway: {
           en: 'Fed mostly by the Volga (~80%) and the Kura, the Caspian loses water solely through evaporation.',
           az: 'Əsasən Volqa (~80%) və Kür çayları ilə qidalanan Xəzərdən su yalnız buxarlanma yolu ilə çıxır.',
         },
         facts: [
-          { label: { en: 'Surface area', az: 'Sahəsi' }, value: { en: '~371,000 km² (#1)', az: '~371,000 km² (#1)' } },
+          { label: { en: 'Surface area', az: 'Sahəsi' }, value: { en: '~371,000 km² (#1)', az: '~371 000 km² (#1)' } },
           { label: { en: 'Water level', az: 'Səviyyəsi' }, value: { en: '≈ −28 m below ocean', az: '≈ −28 m (okeandan aşağı)' } },
-          { label: { en: 'Max depth', az: 'Maks. dərinlik' }, value: { en: '1,025 m (South basin)', az: '1,025 m (Cənub çökəkliyi)' } },
+          { label: { en: 'Max depth', az: 'Maks. dərinlik' }, value: { en: '1,025 m (South basin)', az: '1 025 m (Cənub çökəkliyi)' } },
         ],
         view: { lat: 41.2, lon: 51.0, dist: 1.72 },
         relief: 2.5,
@@ -1004,25 +1004,25 @@ export const LESSONS: LessonPack[] = [
         id: 'greater-caucasus',
         title: {
           en: 'Greater Caucasus & Mount Bazardüzü (4,466 m)',
-          az: 'Böyük Qafqaz və Bazardüzü zirvəsi (4,466 m)',
+          az: 'Böyük Qafqaz və Bazardüzü zirvəsi (4 466 m)',
         },
         body: {
           en: 'Stretching ~1,200 km from the Black Sea to the Absheron Peninsula, the Greater Caucasus forms a dramatic alpine wall along northern Azerbaijan. Mount Bazardüzü (4,466 m), Shahdag (4,243 m), and Tufandag (4,191 m) shield the country from harsh Arctic air masses. The profile below runs from the Caspian (−28 m) to Elbrus (5,642 m); pins give the surveyed summit heights, while the ETOPO curve (1′ grid cells) peaks a few hundred metres lower because each cell averages its slopes.',
-          az: 'Qara dənizdən Abşeron yarımadasınadək ~1,200 km uzanan Böyük Qafqaz Azərbaycanın şimalında möhtəşəm dağ səddi yaradır. Bazardüzü (4,466 m), Şahdağ (4,243 m) və Tufandağ (4,191 m) soyuq şimal hava kütlələrinin qarşısını kəsir. Aşağıdakı profil Xəzərdən (−28 m) Elbrusa (5,642 m) qədər uzanır; pinlər zirvələrin ölçülmüş hündürlüyünü göstərir, ETOPO əyrisi (1′ şəbəkə xanaları) isə hər xana yamacları ortaladığı üçün bir neçə yüz metr aşağıda zirvələnir.',
+          az: 'Qara dənizdən Abşeron yarımadasınadək ~1 200 km uzanan Böyük Qafqaz Azərbaycanın şimalında möhtəşəm dağ səddi yaradır. Bazardüzü (4 466 m), Şahdağ (4 243 m) və Tufandağ (4 191 m) soyuq şimal hava kütlələrinin qarşısını kəsir. Aşağıdakı profil Xəzərdən (−28 m) Elbrusa (5 642 m) qədər uzanır; pinlər zirvələrin ölçülmüş hündürlüyünü göstərir, ETOPO əyrisi (1′ şəbəkə xanaları) isə hər xana yamacları ortaladığı üçün bir neçə yüz metr aşağıda zirvələnir.',
         },
         takeaway: {
           en: 'The Greater Caucasus is both a tectonic young fold mountain barrier and a major climatic divider.',
           az: 'Böyük Qafqaz həm cavan qırışıq dağ sistemi, həm də mühüm iqlim səddidir.',
         },
         facts: [
-          { label: { en: 'Highest in Azerbaijan', az: 'Azərbaycanın ən uca zirvəsi' }, value: { en: 'Bazardüzü · 4,466 m', az: 'Bazardüzü · 4,466 m' } },
-          { label: { en: 'Highest in Caucasus', az: 'Qafqazın ən uca zirvəsi' }, value: { en: 'Elbrus · 5,642 m', az: 'Elbrus · 5,642 m' } },
+          { label: { en: 'Highest in Azerbaijan', az: 'Azərbaycanın ən uca zirvəsi' }, value: { en: 'Bazardüzü · 4,466 m', az: 'Bazardüzü · 4 466 m' } },
+          { label: { en: 'Highest in Caucasus', az: 'Qafqazın ən uca zirvəsi' }, value: { en: 'Elbrus · 5,642 m', az: 'Elbrus · 5 642 m' } },
         ],
         view: { lat: 41.35, lon: 47.7, dist: 1.24, hdg: 340 },
         relief: 5.5,
         layers: { landforms: true, measure: true, clouds: false },
         focus: { kind: 'measurePreset', id: 'caucasus' },
-        beacon: { lat: 41.2206, lon: 47.8583, label: { en: 'Bazardüzü · 4,466 m', az: 'Bazardüzü · 4,466 m' }, color: '#6ff0a8' },
+        beacon: { lat: 41.2206, lon: 47.8583, label: { en: 'Bazardüzü · 4,466 m', az: 'Bazardüzü · 4 466 m' }, color: '#6ff0a8' },
       },
       {
         id: 'lesser-caucasus',
@@ -1031,16 +1031,16 @@ export const LESSONS: LessonPack[] = [
           az: 'Kiçik Qafqaz, Qarabağ yaylası və Talış dağları',
         },
         body: {
-          en: 'Framing western and southwestern Azerbaijan stand the Lesser Caucasus ranges—Murovdag (Gamishdag 3,724 m), Shahdag, and the Karabakh volcanic plateau—plus the Zangezur Range bordering Nakhchivan (Gapijig 3,904 m) and the lush Talysh Mountains in the southeast.',
-          az: 'Azərbaycanın qərb və cənub-qərbini Kiçik Qafqaz silsilələri — Murovdağ (Gamışdağ 3,724 m), Qarabağ vulkanik yaylası — həmçinin Naxçıvan boyu Zəngəzur silsiləsi (Qapıcıq 3,904 m) və cənub-şərqdə rütubətli Talış dağları əhatə edir.',
+          en: 'Framing western and southwestern Azerbaijan stand the Lesser Caucasus ranges—Murovdag (Qamishdag 3,724 m), Shahdag, and the Karabakh volcanic plateau—plus the Zangezur Range bordering Nakhchivan (Gapijig 3,904 m) and the lush Talysh Mountains in the southeast.',
+          az: 'Azərbaycanın qərb və cənub-qərbini Kiçik Qafqaz silsilələri — Murovdağ (Qamışdağ 3 724 m), Şahdağ silsiləsi, Qarabağ vulkanik yaylası — həmçinin Naxçıvan boyu Zəngəzur silsiləsi (Qapıcıq 3 904 m) və cənub-şərqdə rütubətli Talış dağları əhatə edir.',
         },
         takeaway: {
           en: 'Nearly 60% of Azerbaijan is mountainous or foothills, surrounding a broad central lowland.',
           az: 'Azərbaycan ərazisinin təxminən 60%-i dağlıq və dağətəyi sahələrdən ibarətdir, mərkəzdə isə geniş ovalıq yerləşir.',
         },
         facts: [
-          { label: { en: 'Murovdag highest', az: 'Murovdağ zirvəsi' }, value: { en: 'Gamishdag · 3,724 m', az: 'Gamışdağ · 3,724 m' } },
-          { label: { en: 'Zangezur highest', az: 'Zəngəzur zirvəsi' }, value: { en: 'Gapijig · 3,904 m', az: 'Qapıcıq · 3,904 m' } },
+          { label: { en: 'Murovdag highest', az: 'Murovdağ zirvəsi' }, value: { en: 'Qamishdag · 3,724 m', az: 'Qamışdağ · 3 724 m' } },
+          { label: { en: 'Zangezur highest', az: 'Zəngəzur zirvəsi' }, value: { en: 'Gapijig · 3,904 m', az: 'Qapıcıq · 3 904 m' } },
         ],
         view: { lat: 40.0, lon: 46.2, dist: 1.32, hdg: 12 },
         relief: 5.0,
@@ -1055,15 +1055,15 @@ export const LESSONS: LessonPack[] = [
         },
         body: {
           en: 'Between the Greater and Lesser Caucasus opens the broad Kura–Aras Lowland, much of which lies below global ocean level down to −28 m near the Caspian. The Kura (1,515 km) and its largest tributary the Aras (1,072 km) meet at Sabirabad and nourish Azerbaijan’s main agricultural plains and Mingachevir Reservoir.',
-          az: 'Böyük və Kiçik Qafqaz arasında geniş Kür–Araz ovalığı uzanır; şərq hissəsi dünya okeanı səviyyəsindən aşağıdadır (−28 m-dək). Kür (1,515 km) və onun əsas qolu Araz (1,072 km) Sabirabadda birləşərək ölkənin əsas kənd təsərrüfatı düzənliklərini və Mingəçevir su anbarını qidalandırır.',
+          az: 'Böyük və Kiçik Qafqaz arasında geniş Kür–Araz ovalığı uzanır; şərq hissəsi dünya okeanı səviyyəsindən aşağıdadır (−28 m-dək). Kür (1 515 km) və onun əsas qolu Araz (1 072 km) Sabirabadda birləşərək ölkənin əsas kənd təsərrüfatı düzənliklərini və Mingəçevir su anbarını qidalandırır.',
         },
         takeaway: {
           en: 'Mountain snowmelt and rivers turn an otherwise semi-arid lowland into productive irrigated farmland.',
           az: 'Dağ qarları və çay suları yarımsəhra iqlimli Kür–Araz ovalığını məhsuldar suvarılan əkinçilik bölgəsinə çevirir.',
         },
         facts: [
-          { label: { en: 'Kura length', az: 'Kür çayının uzunluğu' }, value: { en: '1,515 km', az: '1,515 km' } },
-          { label: { en: 'Aras length', az: 'Araz çayının uzunluğu' }, value: { en: '1,072 km', az: '1,072 km' } },
+          { label: { en: 'Kura length', az: 'Kür çayının uzunluğu' }, value: { en: '1,515 km', az: '1 515 km' } },
+          { label: { en: 'Aras length', az: 'Araz çayının uzunluğu' }, value: { en: '1,072 km', az: '1 072 km' } },
           { label: { en: 'Key reservoir', az: 'Əsas su anbarı' }, value: { en: 'Mingachevir', az: 'Mingəçevir' } },
         ],
         view: { lat: 40.25, lon: 47.6, dist: 1.38 },
@@ -1078,15 +1078,15 @@ export const LESSONS: LessonPack[] = [
           az: 'İqlim müxtəlifliyi: yarımsəhradan subtropik və alp qurşağına',
         },
         body: {
-          en: 'Thanks to elevation ranging from −28 m to 4,466 m and the Caspian Sea’s influence, Azerbaijan hosts 9 of the world’s 11 classic climate types on a compact territory: dry semi-desert in Kura–Aras and Absheron (BSk), lush humid subtropical rain in Lankaran–Talysh (Cfa, >1,200 mm/yr, relict Hyrcanian forests), and cold alpine tundra (ET) on high Caucasus ridges.',
-          az: 'Relyefin −28 m-dən 4,466 m-dək dəyişməsi və Xəzərin təsiri sayəsində kiçik ərazidə dünyanın 11 əsas iqlim tipindən 9-u cəmlənib: Kür–Araz və Abşeronda quru yarımsəhra (BSk), Lənkəran–Talış zonasında rütubətli subtropik (Cfa, >1,200 mm/il, relikt Hirkan meşələri) və uca zirvələrdə soyuq dağ tundrası (ET).',
+          en: 'Thanks to elevation ranging from −28 m to 4,466 m and the Caspian Sea’s influence, Azerbaijan hosts 9 of the world’s 11 classic climate types on a compact territory: dry semi-desert in Kura–Aras and Absheron (BSk), lush humid subtropical rain in Lankaran–Talysh (Csa: humid subtropical with a dry summer, >1,200 mm/yr, relict Hyrcanian forests), and cold alpine tundra (ET) on high Caucasus ridges.',
+          az: 'Relyefin −28 m-dən 4 466 m-dək dəyişməsi və Xəzərin təsiri sayəsində kiçik ərazidə dünyanın 11 əsas iqlim tipindən 9-u cəmlənib: Kür–Araz və Abşeronda quru yarımsəhra (BSk), Lənkəran–Talış zonasında rütubətli subtropik (Csa: quru yaylı, >1 200 mm/il, relikt Hirkan meşələri) və uca zirvələrdə soyuq dağ tundrası (ET).',
         },
         takeaway: {
           en: 'In Azerbaijan, driving just 200 km takes you from semi-desert plains to rainforest-like Hyrcanian hills or snowy alpine peaks.',
           az: 'Azərbaycanda cəmi 200 km məsafədə yarımsəhradan rütubətli Hirkan meşələrinə və ya qarlı alp zirvələrinə keçmək mümkündür.',
         },
         facts: [
-          { label: { en: 'Lankaran rain', az: 'Lənkəran yağıntısı' }, value: { en: '1,200–1,600 mm/yr', az: '1,200–1,600 mm/il' } },
+          { label: { en: 'Lankaran rain', az: 'Lənkəran yağıntısı' }, value: { en: '1,200–1,600 mm/yr', az: '1 200–1 600 mm/il' } },
           { label: { en: 'Absheron / Kura', az: 'Abşeron / Kür–Araz' }, value: { en: '200–300 mm/yr (BSk)', az: '200–300 mm/il (BSk)' } },
           { label: { en: 'Climate types', az: 'İqlim tipləri' }, value: { en: '9 of 11 classic types', az: '11 tipdən 9-u' } },
         ],
@@ -1094,7 +1094,7 @@ export const LESSONS: LessonPack[] = [
         relief: 3.2,
         layers: { koppen: true, cities: true, clouds: false },
         focus: { kind: 'koppenFilter', group: null, classId: null },
-        beacon: { lat: 38.75, lon: 48.85, label: { en: 'Lankaran · Humid Subtropical (Cfa)', az: 'Lənkəran · Rütubətli subtropik (Cfa)' }, color: '#6ff0a8' },
+        beacon: { lat: 38.75, lon: 48.85, label: { en: 'Lankaran · Subtropical, dry summer (Csa)', az: 'Lənkəran · Subtropik, quru yay (Csa)' }, color: '#6ff0a8' },
       },
       {
         id: 'az-corridor',

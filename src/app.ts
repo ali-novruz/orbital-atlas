@@ -33,7 +33,7 @@ import { Moon, Sun } from './space/bodies';
 import { Sky, type Constellation, type StarCatalog } from './space/sky';
 import { jwstPosition, MODEL_SPECS, modelForSatellite, NORAD_CHANDRA, NORAD_FERMI, NORAD_HUBBLE, NORAD_TIANGONG, SpacecraftManager } from './space/spacecraft';
 import { h, ICONS, setText, svgIcon } from './ui/dom';
-import { ago, dur, latLon, nf0, utcClock, utcDate } from './ui/format';
+import { fmtFixed, ago, dur, latLon, nf0, utcClock, utcDate } from './ui/format';
 import { eventCategoryLabel, feedInfo, getLang, launchTitle, onLangChange, satGroupLabel, setLang, tr, type Lang } from './ui/i18n';
 import { trg } from './ui/i18n-geo';
 import { GeoDock, type GeoToolTab } from './ui/geo-panel';
@@ -44,6 +44,7 @@ import { ClimateDock, climateDossier, type ClimateDockTab } from './ui/climate-p
 import { type CompareItem, HumanAtlas, itemPoint, placeName } from './layers/human/atlas';
 import type { Cable, Chokepoint, City, Corridor, Country } from './layers/human/data';
 import { haversineKm } from './layers/human/data';
+import { lite, whenIdle } from './core/device';
 import { trh } from './ui/i18n-human';
 import { cableDossier, cityDossier, compareDossier, countryDist, countryDossier, fmtBig, tradeDossier, worldTab, type HumanUiHooks } from './ui/human-panel';
 import { trb } from './ui/i18n-broadcast';
@@ -114,7 +115,7 @@ export class App {
   climateDock!: ClimateDock;
   human!: HumanAtlas;
   humanUi!: HumanUiHooks;
-  /** Lessons & Quiz: its code (lesson tours, 55 quiz questions) is a separate chunk, fetched when Studio first opens. */
+  /** Lessons & Quiz: its code (lesson tours, 61 quiz questions) is a separate chunk, fetched when Studio first opens. */
   studio?: StudioController;
   private studioP: Promise<StudioController> | null = null;
   /** Geography layers that were on when the app last left for Space (put back when Geography / Studio opens). */
@@ -153,6 +154,18 @@ export class App {
   private broadcastBtn!: HTMLButtonElement;
   private snapBtn!: HTMLButtonElement;
   private soundBtn!: HTMLButtonElement;
+  private lightBtn!: HTMLButtonElement;
+  /** Geography / Studio "Atlas light" (always day). On by default; the choice is remembered. */
+  private atlasLightOn = localStorage.getItem(ATLAS_LIGHT_KEY) !== 'sun';
+  /** 0 = live Sun … 1 = atlas light; eased every frame so switching mode or toggling is a smooth sweep. */
+  private atlasMix = 0;
+  /** Light direction actually given to the globe, clouds and atmosphere (the live Sun, or the atlas headlight). */
+  private globeLight = new Vector3(1, 0, 0);
+  private tmpHead = new Vector3();
+  private tmpUp = new Vector3();
+  private tmpRight = new Vector3();
+  private tmpQ = new Quaternion();
+  private tmpQ0 = new Quaternion();
   private broadcastSatIndex = -1;
   private chromeWasHidden = false;
   /** Mission Broadcast and Snapshot/Poster are code-split: loaded on first use (and prefetched when idle). */
@@ -202,7 +215,8 @@ export class App {
     this.buildBoot();
     // Progressive boot: the opening shot only needs 4K maps and the 6' elevation grid (~11 MB, decoded off the
     // main thread). 8K maps, the 3' grid and the 1' mountain patches stream in after the first frame.
-    this.hiRes = this.R.maxTexture >= 8192;
+    // Lite profile (phones, low-end hardware): stay on the 4K maps and the 6′ grid; see core/device.ts.
+    this.hiRes = !lite && this.R.maxTexture >= 8192;
     let done = 0;
     const total = 11;
     const step = <T>(p: Promise<T>) =>
@@ -361,12 +375,18 @@ export class App {
       if (tk.includes('trade')) void this.toggleHumanLayer('trade', true);
     }
     const countryParam = params.get('country');
-    if (countryParam) {
-      void this.human.ensureCountries().then(() => {
-        const c = this.human.byA3.get(countryParam.toUpperCase());
-        if (c) this.select(this.human.countryPick(c));
-      });
-    }
+    // ?country=AZE: the opening shot itself lands on the country (selecting it before the intro flight would be
+    // overridden by that flight), so wait for the outlines here; they load in parallel with the shader compile.
+    const deepCountry = countryParam
+      ? await this.human.ensureCountries().then(
+          () => this.human.byA3.get(countryParam.toUpperCase()) ?? null,
+          (e) => {
+            console.error('[deep link] country outlines failed to load', e);
+            return null;
+          },
+        )
+      : null;
+    if (countryParam && !deepCountry) console.warn(`[deep link] unknown country code "${countryParam}"`);
     const compareParam = params.get('compare');
     if (compareParam) {
       void Promise.all([this.human.ensureCountries(), this.human.ensureCities()]).then(() => {
@@ -387,7 +407,11 @@ export class App {
     const ss = subSolarPoint(clock.date());
     // Opening shot: start far out over the day/night line, then descend.
     const startView: View = { kind: 'globe', lat: 16, lon: ss.lon + 58, dist: 4.5 };
-    if (params.has('lat')) {
+    if (deepCountry) {
+      startView.lat = deepCountry.label[1];
+      startView.lon = deepCountry.label[0];
+      startView.dist = countryDist(deepCountry);
+    } else if (params.has('lat')) {
       startView.lat = Number(params.get('lat'));
       startView.lon = Number(params.get('lon'));
       startView.dist = Number(params.get('dist') ?? 3.2);
@@ -395,6 +419,12 @@ export class App {
     }
     const intro = !reducedMotion && !params.has('nointro');
     this.rig.set(intro ? { ...startView, dist: 30, lon: startView.lon - 55 } : { ...startView });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden || !this.loopParked) return;
+      this.loopParked = false;
+      this.timer.reset();
+      requestAnimationFrame(this.loop);
+    });
     this.loop();
 
     this.bootBar.style.width = '100%';
@@ -407,11 +437,12 @@ export class App {
     } else document.body.classList.remove('hide-ui');
     setTimeout(() => this.bootEl.remove(), 1600);
     (window as any).__atlas = this;
+    if (deepCountry) this.select(this.human.countryPick(deepCountry), false); // the camera is already on its way
     void this.warmHiddenShaders()
       .then(() => this.upgradeAssets())
       .then(() => {
         // Warm the code-split feature chunks while idle so Broadcast / Snapshot open instantly.
-        requestIdleCallback(() => void Promise.all([import('./ui/broadcast'), import('./ui/snapshot')]));
+        whenIdle(() => void Promise.all([import('./ui/broadcast'), import('./ui/snapshot')]));
       });
     // Deep link: ?physio=…,interior opens the Earth's-interior cutaway.
     if (params.get('physio')?.toLowerCase().includes('interior')) this.toggleInterior(true);
@@ -490,7 +521,8 @@ export class App {
       console.error(`[assets] ${what} failed to load; staying on the lower-resolution data`, e);
       this.toast(tr().assetUpgradeFailed, `${what}: ${e.message}`);
     };
-    const patchesP = loadHeightPatches('/assets/earth_height_patches.bin');
+    // The 1′ mountain patches (~8 MB) only pay off with the full-resolution maps.
+    const patchesP = lite ? null : loadHeightPatches('/assets/earth_height_patches.bin');
     if (this.hiRes) {
       const heightP = loadHeightTexture('/assets/earth_height_hi.bin');
       const maps = [
@@ -531,15 +563,17 @@ export class App {
       }
       await Promise.all(maps);
     }
-    try {
-      const p = await patchesP;
-      await nextFrame();
-      R.initTexture(p.tex);
-      p.raiseGround();
-      this.earth.setPatches(p);
-      performance.mark('atlas:patches');
-    } catch (e) {
-      fail('ETOPO 1′ mountain patches')(e as Error);
+    if (patchesP) {
+      try {
+        const p = await patchesP;
+        await nextFrame();
+        R.initTexture(p.tex);
+        p.raiseGround();
+        this.earth.setPatches(p);
+        performance.mark('atlas:patches');
+      } catch (e) {
+        fail('ETOPO 1′ mountain patches')(e as Error);
+      }
     }
     performance.mark('atlas:full-res');
   }
@@ -650,7 +684,9 @@ export class App {
     statusBus.on(() => this.refreshSources());
     statusBus.on(() => this.refreshFeedHealth());
 
-    for (const f of Object.values(feeds)) if (f.name !== 'aircraft') f.start();
+    // Geography / Studio only draw quakes and natural events; the other space feeds start the first time Space opens.
+    for (const n of GEO_FEEDS) feeds[n].start();
+    if (bootMode() === 'space') this.startSpaceFeeds();
     // Clouds: live 3-hourly IR composite (night/fallback) + NASA GIBS VIIRS daily visible COT (day side).
     // Decoded off the main thread and uploaded on their own frame (4096×2048 maps would otherwise stall a frame).
     const loadClouds = () =>
@@ -691,6 +727,51 @@ export class App {
     });
   }
 
+  setAtlasLight(on: boolean) {
+    this.atlasLightOn = on;
+    localStorage.setItem(ATLAS_LIGHT_KEY, on ? 'atlas' : 'sun');
+    this.syncLightBtn();
+    sound.tick();
+  }
+
+  private syncLightBtn() {
+    if (!this.lightBtn) return;
+    const s = tr();
+    this.lightBtn.setAttribute('aria-pressed', String(this.atlasLightOn));
+    this.lightBtn.setAttribute('aria-label', s.btnAtlasLightAria);
+    this.lightBtn.title = this.atlasLightOn ? s.btnAtlasLightOnTitle : s.btnAtlasLightOffTitle;
+  }
+
+  /**
+   * Atlas light for Geography / Studio: a headlight from the upper left of the view (classic north-west hillshade)
+   * instead of the real Sun, eased in and out. Space, the sky view and the Seasons tool always use the real Sun.
+   */
+  private updateGlobeLight(dt: number) {
+    const want = this.atlasLightOn && this.mode !== 'space' && !this.skyMode && !this.seasons.visible ? 1 : 0;
+    this.atlasMix = reducedMotion ? want : this.atlasMix + (want - this.atlasMix) * (1 - Math.exp(-dt * 2.2));
+    if (Math.abs(want - this.atlasMix) < 1e-3) this.atlasMix = want;
+    if (this.atlasMix === 0) {
+      this.globeLight.copy(this.sunDir);
+    } else {
+      const cam = this.R.camera;
+      this.tmpUp.set(0, 1, 0).applyQuaternion(cam.quaternion);
+      this.tmpRight.set(1, 0, 0).applyQuaternion(cam.quaternion);
+      const head = this.tmpHead.copy(cam.position).normalize().addScaledVector(this.tmpUp, 0.55).addScaledVector(this.tmpRight, -0.45).normalize();
+      // Rotate the real Sun toward the headlight along the great circle between them.
+      this.tmpQ.setFromUnitVectors(this.sunDir, head);
+      this.tmpQ0.identity().slerp(this.tmpQ, this.atlasMix);
+      this.globeLight.copy(this.sunDir).applyQuaternion(this.tmpQ0).normalize();
+    }
+    this.earth.material.uniforms.atlasLight.value = this.atlasMix;
+  }
+
+  private spaceFeedsStarted = false;
+  private startSpaceFeeds() {
+    if (this.spaceFeedsStarted) return;
+    this.spaceFeedsStarted = true;
+    for (const f of Object.values(feeds)) if (f.name !== 'aircraft' && !GEO_FEEDS.includes(f.name as FeedName)) f.start();
+  }
+
   private announceQuakes(list: Quake[]) {
     const first = this.seenQuakes.size === 0;
     const fresh = list.filter((q) => !this.seenQuakes.has(q.id));
@@ -699,7 +780,7 @@ export class App {
     for (const q of fresh.sort((a, b) => a.time - b.time)) {
       if (Date.now() - q.time > 3 * 3600_000) continue;
       sound.quake(q.mag);
-      if (q.mag >= 4.5) this.toast(tr().quakeToastTitle(q.mag.toFixed(1)), q.place ?? '', () => this.selectQuake(q));
+      if (q.mag >= 4.5) this.toast(tr().quakeToastTitle(fmtFixed(q.mag, 1)), q.place ?? '', () => this.selectQuake(q));
     }
   }
 
@@ -728,7 +809,7 @@ export class App {
     }) as HTMLInputElement;
     const results = h('div.results.glass', { role: 'listbox' });
     let active = 0;
-    let items: { label: string; kind: string; go: () => void }[] = [];
+    let items: SearchItem[] = [];
     const renderResults = () => {
       results.replaceChildren(
         ...(items.length
@@ -745,7 +826,8 @@ export class App {
                   },
                 },
                 h('span', {}, it.label),
-                h('span.k', {}, it.kind),
+                // A result that lives in the other workspace says so, so picking it never switches mode by surprise.
+                h('span.k', {}, it.opens && it.opens !== this.mode ? `${it.kind} → ${trst().modes[it.opens]}` : it.kind),
               ),
             )
           : [h('div.empty', {}, input.value ? tr().searchEmpty : '')]),
@@ -764,7 +846,10 @@ export class App {
         const places = await this.searchPlaces(q);
         if (input.value.trim() !== q) return;
         const sync = this.search(q);
-        items = sync.length ? [...sync.slice(0, 6), ...places, ...sync.slice(6)] : places;
+        // One row per real place: a geocoder hit within 30 km of an atlas city / country result is the same place.
+        const near = (a: SearchItem, b: SearchItem) => a.lat != null && b.lat != null && haversineKm(a.lat, a.lon!, b.lat, b.lon!) < 30;
+        const fresh = places.filter((p) => !sync.some((x) => near(x, p)));
+        items = sync.length ? [...sync.slice(0, 6), ...fresh, ...sync.slice(6)] : fresh;
         renderResults();
       }, 220);
     });
@@ -798,9 +883,10 @@ export class App {
       return on;
     };
     this.soundBtn.onclick = () => void toggleSound();
-    this.tourBtn = h('button.iconbtn', { 'aria-pressed': 'false' }, svgIcon(ICONS.tour, 16)) as HTMLButtonElement;
+    this.tourBtn = h('button.iconbtn.tour-btn', { 'aria-pressed': 'false' }, svgIcon(ICONS.tour, 16)) as HTMLButtonElement;
+    this.lightBtn = h('button.iconbtn.light-btn', { 'aria-pressed': String(this.atlasLightOn), onclick: () => this.setAtlasLight(!this.atlasLightOn) }, svgIcon(ICONS.sun, 16)) as HTMLButtonElement;
     this.tourBtn.onclick = () => (this.touring ? this.stopTour() : this.startTour());
-    this.broadcastBtn = h('button.iconbtn', { 'aria-pressed': 'false' }, svgIcon(ICONS.broadcast, 16)) as HTMLButtonElement;
+    this.broadcastBtn = h('button.iconbtn.broadcast-btn', { 'aria-pressed': 'false' }, svgIcon(ICONS.broadcast, 16)) as HTMLButtonElement;
     this.broadcastBtn.onclick = () => this.toggleBroadcast();
     this.snapBtn = h('button.iconbtn', {}, svgIcon(ICONS.camera, 16)) as HTMLButtonElement;
     this.snapBtn.onclick = () => void this.ensureSnapshot().then((sn) => sn.toggleMenu(this.snapBtn));
@@ -878,6 +964,7 @@ export class App {
       this.soundBtn.title = s.btnSoundTitle;
       this.tourBtn.setAttribute('aria-label', s.btnTourAria);
       this.tourBtn.title = s.btnTourTitle;
+      this.syncLightBtn();
       const sb = trb();
       this.broadcastBtn.setAttribute('aria-label', sb.btnBroadcastAria);
       this.broadcastBtn.title = sb.btnBroadcastTitle;
@@ -911,6 +998,7 @@ export class App {
       {},
       searchBtn,
       layersBtn,
+      this.lightBtn,
       this.tourBtn,
       this.broadcastBtn,
       this.snapBtn,
@@ -1152,6 +1240,8 @@ export class App {
       else this.panel.setAllowedTabs(['world', 'atlas']);
     }
 
+    // (buildUI's silent space→space call at boot must not start them: a Geography deep link would then load them all)
+    if (next === 'space' && (prev !== 'space' || !silent)) this.startSpaceFeeds();
     if (next === 'studio')
       this.ensureStudio().then(
         (st) => this.mode === 'studio' && st.setOpen(true),
@@ -2162,7 +2252,7 @@ export class App {
     const s = tr();
     const toT = (x: number) => Math.log(x / RELIEF_MIN) / Math.log(RELIEF_MAX / RELIEF_MIN);
     const fromT = (t: number) => RELIEF_MIN * Math.pow(RELIEF_MAX / RELIEF_MIN, t);
-    const fmt = (x: number) => (x < 1.05 ? s.reliefTrue : `${x < 10 ? x.toFixed(1).replace(/\.0$/, '') : x.toFixed(0)}×`);
+    const fmt = (x: number) => (x < 1.05 ? s.reliefTrue : `${x < 10 ? fmtFixed(x, 1).replace(/[.,]0$/, '') : x.toFixed(0)}×`);
     const val = h('span.meta.num', {}, fmt(relief.exaggeration));
     const input = h('input', {
       type: 'range',
@@ -2239,11 +2329,11 @@ export class App {
   }
 
   // ------------------------------------------------------------- search ----
-  private search(q: string) {
+  private search(q: string): SearchItem[] {
     const t = tr();
     const s = q.trim().toLowerCase();
     if (!s) return [];
-    const out: { label: string; kind: string; go: () => void }[] = [];
+    const out: SearchItem[] = [];
     if ('moon'.startsWith(s) || 'ay'.startsWith(s)) out.push({ label: t.theMoon, kind: t.searchKindBody, go: () => this.select(this.moonPick()) });
     if (
       'jwst'.startsWith(s) ||
@@ -2253,20 +2343,20 @@ export class App {
       'uebb'.startsWith(s) ||
       s === 'l2'
     ) {
-      out.push({ label: t.jwstTitle, kind: t.searchKindObservatory, go: () => this.select(this.jwstPick()) });
+      out.push({ label: t.jwstTitle, kind: t.searchKindObservatory, opens: 'space', go: () => this.select(this.jwstPick()) });
     }
     const d = trd();
-    if (s === 'l1' || 'lagrange'.startsWith(s) || 'laqranj'.startsWith(s)) out.push({ label: d.l1Title, kind: d.searchKindLagrange, go: () => this.select(this.cis.lPick('L1')) });
-    if (s === 'l2' || 'lagrange'.startsWith(s) || 'laqranj'.startsWith(s)) out.push({ label: d.l2Title, kind: d.searchKindLagrange, go: () => this.select(this.cis.lPick('L2')) });
+    if (s === 'l1' || 'lagrange'.startsWith(s) || 'laqranj'.startsWith(s)) out.push({ label: d.l1Title, kind: d.searchKindLagrange, opens: 'space', go: () => this.select(this.cis.lPick('L1')) });
+    if (s === 'l2' || 'lagrange'.startsWith(s) || 'laqranj'.startsWith(s)) out.push({ label: d.l2Title, kind: d.searchKindLagrange, opens: 'space', go: () => this.select(this.cis.lPick('L2')) });
     for (const c of this.cis.crafts) {
       if (c.c.id !== 'jwst' && (c.c.id.startsWith(s) || d.craftTitle[c.c.id].toLowerCase().startsWith(s)))
-        out.push({ label: d.craftTitle[c.c.id], kind: t.searchKindObservatory, go: () => this.select(this.cis.craftPick(c)) });
+        out.push({ label: d.craftTitle[c.c.id], kind: t.searchKindObservatory, opens: 'space', go: () => this.select(this.cis.craftPick(c)) });
     }
     for (const e of this.cis.flybys) {
       if (out.length > 8) break;
       const n = e.f.name.toLowerCase();
       if (n.includes(s) || e.f.des.toLowerCase().replace(/\s+/g, '').includes(s.replace(/\s+/g, '')))
-        out.push({ label: `${e.f.name} · ${((e.f.distAu * AU_KM) / LD_KM).toFixed(2)} LD`, kind: d.searchKindAsteroid, go: () => this.select(this.cis.flybyPick(e)) });
+        out.push({ label: `${e.f.name} · ${fmtFixed(((e.f.distAu * AU_KM) / LD_KM), 2)} LD`, kind: d.searchKindAsteroid, opens: 'space', go: () => this.select(this.cis.flybyPick(e)) });
     }
     for (const r of this.sats.findByName(s, 6)) {
       const lbl =
@@ -2279,12 +2369,12 @@ export class App {
               : r.meta.id === NORAD_FERMI
                 ? 'Fermi Space Telescope (GLAST)'
                 : r.meta.name;
-      out.push({ label: lbl, kind: t.searchKindSatellite(r.meta.id), go: () => this.select(this.satPick(r.index)) });
+      out.push({ label: lbl, kind: t.searchKindSatellite(r.meta.id), opens: 'space', go: () => this.select(this.satPick(r.index)) });
     }
     const words = (txt: string) => txt.toLowerCase().split(/[^a-z0-9]+/);
     const hit = (txt: string) => words(txt).some((w) => w.startsWith(s)) || (s.includes(' ') && txt.toLowerCase().includes(s));
     const quakes = this.quakes.quakes.filter((qk) => qk.place && hit(qk.place)).sort((a, b) => b.mag - a.mag);
-    for (const qk of quakes.slice(0, 5)) out.push({ label: `M${qk.mag.toFixed(1)} · ${qk.place}`, kind: t.searchKindEarthquake, go: () => this.selectQuake(qk) });
+    for (const qk of quakes.slice(0, 5)) out.push({ label: `M${fmtFixed(qk.mag, 1)} · ${qk.place}`, kind: t.searchKindEarthquake, go: () => this.selectQuake(qk) });
     for (const e of this.events.events) {
       if (out.length > 14) break;
       if (hit(e.title)) out.push({ label: e.title, kind: eventCategoryLabel(e.category), go: () => this.selectEvent(e) });
@@ -2295,21 +2385,34 @@ export class App {
       if (this.human.status.cities === 'idle') void this.human.ensureCities().catch(() => {});
       const sh = trh();
       for (const it of this.human.search(q, 6)) {
-        if (it.kind === 'country') out.push({ label: placeName(it.c.name), kind: sh.kindCountry, go: () => this.select(this.human.countryPick(it.c)) });
-        else {
-          const ctry = it.c.a3 ? this.human.byA3.get(it.c.a3) : null;
-          out.push({ label: [placeName(it.c.name), ctry ? placeName(ctry.name) : null].filter(Boolean).join(', '), kind: sh.kindCity, go: () => void this.selectCity(it.c) });
+        if (it.kind === 'country') {
+          const c = it.c;
+          out.push({ label: placeName(c.name), kind: sh.kindCountry, opens: 'geo', lat: c.label[1], lon: c.label[0], go: () => this.select(this.human.countryPick(c)) });
+        } else {
+          const city = it.c;
+          const ctry = city.a3 ? this.human.byA3.get(city.a3) : null;
+          const label = [placeName(city.name), ctry ? placeName(ctry.name) : null].filter(Boolean).join(', ');
+          // In Space a city is a place to watch the sky from (no mode switch); in Geography it opens the city dossier.
+          if (this.mode === 'space')
+            out.push({
+              label,
+              kind: trs().searchKindPlace,
+              lat: city.lat,
+              lon: city.lon,
+              go: () => this.setPlace({ name: placeName(city.name), sub: ctry ? placeName(ctry.name) : null, lat: city.lat, lon: city.lon, elevM: 0, timezone: null, source: 'search' }),
+            });
+          else out.push({ label, kind: sh.kindCity, lat: city.lat, lon: city.lon, go: () => void this.selectCity(city) });
         }
       }
     }
     for (const it of searchPhysio(this.physio.data, s, 6)) {
-      out.push({ label: it.item.name[getLang()], kind: kindLabel(it), go: () => this.selectPhysio(it) });
+      out.push({ label: it.item.name[getLang()], kind: kindLabel(it), opens: 'geo', go: () => this.selectPhysio(it) });
     }
     for (const p of this.launches.pads) {
       if (out.length > 16) break;
       const l = p.launches[0];
       if ([l.name, l.location, l.mission ?? ''].some((x) => x.toLowerCase().includes(s)))
-        out.push({ label: launchTitle(l), kind: t.searchKindLaunch, go: () => this.select(this.padPick(p)) });
+        out.push({ label: launchTitle(l), kind: t.searchKindLaunch, opens: 'space', go: () => this.select(this.padPick(p)) });
     }
     return out;
   }
@@ -2602,7 +2705,7 @@ export class App {
       taken.push({ x: sc.x, y: sc.y });
       shown++;
       const ld = (e.f.distAu * AU_KM) / LD_KM;
-      place(`d-${id}`, `.deep.neo${must ? '.sel' : ''}`, e.world, () => [h('span.lt', {}, e.f.name), h('span.ls', { style: `color:#${e.color.getHexString()}` }, `${ld.toFixed(2)} LD`)]);
+      place(`d-${id}`, `.deep.neo${must ? '.sel' : ''}`, e.world, () => [h('span.lt', {}, e.f.name), h('span.ls', { style: `color:#${e.color.getHexString()}` }, `${fmtFixed(ld, 2)} LD`)]);
     }
   }
 
@@ -2640,7 +2743,7 @@ export class App {
     if (iss >= 0) {
       stops.push({
         title: () => tr().tourIssTitle,
-        body: () => tr().tourIssBody(nf0.format((this.sats.worldOf(iss).length() - 1) * 6371), this.sats.velocityOf(iss).toFixed(2)),
+        body: () => tr().tourIssBody(nf0.format((this.sats.worldOf(iss).length() - 1) * 6371), fmtFixed(this.sats.velocityOf(iss), 2)),
         go: () => {
           const p = this.satPick(iss);
           this.select(p, false);
@@ -2650,7 +2753,7 @@ export class App {
       });
     }
     const day = this.quakes.quakes.filter((q) => Date.now() - q.time < 86400_000).sort((a, b) => b.mag - a.mag)[0];
-    if (day) stops.push({ title: () => tr().quakeToastTitle(day.mag.toFixed(1)), body: () => `${day.place} · ${ago(day.time)}`, go: () => this.selectQuake(day), hold: 11 });
+    if (day) stops.push({ title: () => tr().quakeToastTitle(fmtFixed(day.mag, 1)), body: () => `${day.place} · ${ago(day.time)}`, go: () => this.selectQuake(day), hold: 11 });
     for (const st of this.events.events.filter((e) => e.category === 'severeStorms').slice(0, 2)) {
       const g = st.geometry[st.geometry.length - 1];
       stops.push({ title: () => st.title, body: () => tr().tourStormBody(String(g.magnitude ?? ''), g.unit ?? '', ago(Date.parse(g.date))), go: () => this.selectEvent(st), hold: 11 });
@@ -2928,7 +3031,7 @@ export class App {
         return {
           title: titleCase(meta.name),
           coords: latLon(ll.lat, ll.lon),
-          metric: `${sb.snapAltLabel} ${nf0.format(alt)} km · ${this.sats.velocityOf(index).toFixed(2)} km/s`,
+          metric: `${sb.snapAltLabel} ${nf0.format(alt)} km · ${fmtFixed(this.sats.velocityOf(index), 2)} km/s`,
           source: 'CELESTRAK SGP4',
           timestampMs: now,
           statusTag,
@@ -2939,7 +3042,7 @@ export class App {
       if (sel.kind === 'quake') {
         const q = sel.data as Quake;
         return {
-          title: `M${q.mag.toFixed(1)} — ${q.place || s.unknownLocation}`,
+          title: `M${fmtFixed(q.mag, 1)} — ${q.place || s.unknownLocation}`,
           coords: latLon(q.lat, q.lon),
           metric: s.kmDeep(nf0.format(q.depth)),
           source: 'USGS SEISMIC',
@@ -3008,7 +3111,7 @@ export class App {
         const ld = (e.f.distAu * AU_KM) / LD_KM;
         return {
           title: e.f.name,
-          coords: `${ld.toFixed(2)} LD · ${e.f.vRel.toFixed(1)} km/s`,
+          coords: `${fmtFixed(ld, 2)} LD · ${fmtFixed(e.f.vRel, 1)} km/s`,
           source: 'NASA JPL HORIZONS',
           timestampMs: now,
           statusTag,
@@ -3020,7 +3123,7 @@ export class App {
         const L = sel.id === 'L1' ? this.cis.l1 : this.cis.l2;
         return {
           title: sel.id === 'L1' ? d.l1Title : d.l2Title,
-          coords: `${nf0.format(L.km)} km · ${(L.km / LD_KM).toFixed(2)} LD`,
+          coords: `${nf0.format(L.km)} km · ${fmtFixed((L.km / LD_KM), 2)} LD`,
           source: 'CR3BP · JPL HORIZONS',
           timestampMs: now,
           statusTag,
@@ -3057,7 +3160,7 @@ export class App {
         return {
           title: cp.placeName || latLon(cp.lat, cp.lon),
           coords: latLon(cp.lat, cp.lon),
-          metric: [cp.koppen?.code, tC != null ? `${tC.toFixed(1)}°C` : null].filter(Boolean).join(' · ') || undefined,
+          metric: [cp.koppen?.code, tC != null ? `${fmtFixed(tC, 1)}°C` : null].filter(Boolean).join(' · ') || undefined,
           source: 'OPEN-METEO · BECK 2023 · RESOLVE 2017',
           timestampMs: now,
           statusTag,
@@ -3087,7 +3190,7 @@ export class App {
       const km = camD * EARTH_RADIUS_KM;
       return {
         title: sb.snapFocusNearSpace,
-        coords: `${sb.snapDistLabel} ${(km / LD_KM).toFixed(2)} LD · ${nf0.format(km)} km`,
+        coords: `${sb.snapDistLabel} ${fmtFixed((km / LD_KM), 2)} LD · ${nf0.format(km)} km`,
         source: 'JPL HORIZONS · EPHEMERIS',
         timestampMs: now,
         statusTag,
@@ -3327,6 +3430,7 @@ export class App {
         this.broadcast.step(-1);
       } else if (k === 'l') clock.goLive();
       else if (k === 't') this.tourBtn.click();
+      else if (k === 'd' && this.mode !== 'space') this.setAtlasLight(!this.atlasLightOn);
       else if (k === 'm') this.soundBtn.click();
       else if (k === 'h' && !this.broadcast?.active) this.toggleChrome();
       else if (k === ' ') {
@@ -3392,7 +3496,7 @@ export class App {
     }
     if (p.kind === 'quake') {
       const q = p.data as Quake;
-      return [h('div.tt', {}, `M${q.mag.toFixed(1)} · ${q.place ?? ''}`), h('div.dim', {}, `${ago(q.time)} · ${s.kmDeep(nf0.format(q.depth))}`)];
+      return [h('div.tt', {}, `M${fmtFixed(q.mag, 1)} · ${q.place ?? ''}`), h('div.dim', {}, `${ago(q.time)} · ${s.kmDeep(nf0.format(q.depth))}`)];
     }
     if (p.kind === 'event') {
       const e = p.data as EonetEvent;
@@ -3425,11 +3529,11 @@ export class App {
     if (p.kind === 'asteroid') {
       const e = p.data as FlybyEntry;
       const ld = (e.f.distAu * AU_KM) / LD_KM;
-      return [h('div.tt', {}, e.f.name), h('div.dim.num', {}, `${trd().caTitle}: ${ld.toFixed(2)} LD · ${utcDate(e.f.ca)} · ${e.f.vRel.toFixed(1)} km/s`)];
+      return [h('div.tt', {}, e.f.name), h('div.dim.num', {}, `${trd().caTitle}: ${fmtFixed(ld, 2)} LD · ${utcDate(e.f.ca)} · ${fmtFixed(e.f.vRel, 1)} km/s`)];
     }
     if (p.kind === 'lpoint') {
       const L = p.id === 'L1' ? this.cis.l1 : this.cis.l2;
-      return [h('div.tt', {}, p.id === 'L1' ? trd().l1Title : trd().l2Title), h('div.dim.num', {}, `${nf0.format(L.km)} km · ${(L.km / LD_KM).toFixed(2)} LD`)];
+      return [h('div.tt', {}, p.id === 'L1' ? trd().l1Title : trd().l2Title), h('div.dim.num', {}, `${nf0.format(L.km)} km · ${fmtFixed((L.km / LD_KM), 2)} LD`)];
     }
     if (p.kind === 'probe') {
       const c = p.data as CraftEntry;
@@ -3558,7 +3662,7 @@ export class App {
     ) {
       const title =
         sel.kind === 'quake'
-          ? `M${(sel.data as Quake).mag.toFixed(1)}`
+          ? `M${fmtFixed((sel.data as Quake).mag, 1)}`
           : sel.kind === 'event'
             ? (sel.data as EonetEvent).title
             : sel.kind === 'launch'
@@ -3590,7 +3694,7 @@ export class App {
       const pk = this.climate.probePick();
       if (pk) {
         const tC = cp.api?.current?.temperatureC;
-        const lbl = [cp.placeName || latLon(cp.lat, cp.lon), tC != null ? `${tC.toFixed(1)}°C` : null, cp.koppen?.code].filter(Boolean).join(' · ');
+        const lbl = [cp.placeName || latLon(cp.lat, cp.lon), tC != null ? `${fmtFixed(tC, 1)}°C` : null, cp.koppen?.code].filter(Boolean).join(' · ');
         place(`clim-pin-${lbl}`, '.obs', pk.world(), () => [h('span.lt', {}, lbl)]);
       }
     }
@@ -3716,9 +3820,11 @@ export class App {
       const r = await fetch(`/api/geocode?q=${encodeURIComponent(q)}&lang=${getLang()}`);
       if (!r.ok) throw new Error(String(r.status));
       const list = (await r.json()) as { name: string; admin: string | null; country: string | null; lat: number; lon: number; elevation: number; timezone: string | null }[];
-      return list.map((g) => ({
+      return list.map((g): SearchItem => ({
         label: [g.name, g.admin && g.admin !== g.name ? g.admin : null, g.country].filter(Boolean).join(', '),
         kind: trs().searchKindPlace,
+        lat: g.lat,
+        lon: g.lon,
         go: () =>
           this.setPlace({
             name: g.name,
@@ -3944,7 +4050,7 @@ export class App {
     }
     PLANETS.forEach((pl, i) => {
       const wp = this.planets.positions[i].clone().applyMatrix4(m);
-      if (above(wp, 0.5)) place(`pl-${pl.key}`, '.planet', wp, () => [h('span.lt', {}, s.planets[pl.key]), h('span.ls.num', {}, `${this.planets.mags[i].toFixed(1)}m`)]);
+      if (above(wp, 0.5)) place(`pl-${pl.key}`, '.planet', wp, () => [h('span.lt', {}, s.planets[pl.key]), h('span.ls.num', {}, `${fmtFixed(this.planets.mags[i], 1)}m`)]);
     });
     // Moon and Sun
     if (above(this.moonPos)) place('moon', '.planet', this.moonPos, () => [h('span.lt', {}, tr().moonShort)]);
@@ -4022,7 +4128,7 @@ export class App {
     relief.setBlend(relief.blend + (target - relief.blend) * (1 - Math.exp(-dt * 3)));
     const alt = cam.position.length() - 1;
     relief.setCameraAltitude(alt);
-    this.earth.update(this.sunDir, this.ctx.t, cam.position);
+    this.earth.update(this.globeLight, this.ctx.t, cam.position);
     // Near plane follows the height above ground AND any close-up 3D spacecraft so nothing clips while keeping depth precision.
     const nadir = this.tmpNadir.copy(cam.position).applyAxisAngle(new Vector3(0, 1, 0), -this.rig.earthAngle).normalize();
     const above = Math.max(alt - relief.groundAtLocal(nadir), 0);
@@ -4079,7 +4185,13 @@ export class App {
   private farSatsActive = false;
 
   // ------------------------------------------------------------------ loop ----
+  /** Rendering stops while the tab is in the background and resumes on the next visible frame. */
+  private loopParked = false;
   private loop = () => {
+    if (document.hidden) {
+      this.loopParked = true;
+      return;
+    }
     requestAnimationFrame(this.loop);
     this.timer.update();
     const dt = Math.min(this.timer.getDelta(), 0.1);
@@ -4104,7 +4216,8 @@ export class App {
     this.sky.group.matrix.setPosition(this.R.camera.position);
     this.sky.group.matrixWorldNeedsUpdate = true;
 
-    this.atmosphere.update(this.sunDir);
+    this.updateGlobeLight(dt);
+    this.atmosphere.update(this.globeLight);
     this.moon.update(this.moonPos, this.sunDir);
     this.sky.update(ctx.t);
     this.physio.update(ctx);
@@ -4169,6 +4282,31 @@ export class App {
 }
 
 /** Picks that only exist in one workspace: selecting one from the other switches mode first (see select). */
+const ATLAS_LIGHT_KEY = 'orbital-atlas-light';
+
+/** A search result row. `opens` = the workspace picking it switches to; lat/lon lets duplicates be merged. */
+interface SearchItem {
+  label: string;
+  kind: string;
+  go: () => void;
+  opens?: AppMode;
+  lat?: number;
+  lon?: number;
+}
+
+/** Feeds Geography / Studio draw; everything else in `feeds` is Space-only and starts lazily. */
+const GEO_FEEDS: FeedName[] = ['quakes', 'events'];
+
+/** The mode the URL opens in (same rules as the deep-link block at the end of App.start). */
+function bootMode(): AppMode {
+  const p = new URLSearchParams(location.search);
+  const mode = p.get('mode')?.toLowerCase();
+  if (p.get('lesson') || p.has('quiz') || mode === 'studio') return 'studio';
+  const geoLink = ['geo', 'physio', 'climate', 'human', 'country', 'compare', 'probe'].some((k) => p.has(k));
+  if (mode === 'geo' || (!mode && geoLink)) return 'geo';
+  return 'space';
+}
+
 const GEO_ONLY = new Set<PickKind>(['physio', 'interior', 'climate', 'country', 'city', 'cable', 'trade', 'compare']);
 const SPACE_ONLY = new Set<PickKind>(['satellite', 'launch', 'aircraft', 'jwst', 'asteroid', 'lpoint', 'probe']);
 

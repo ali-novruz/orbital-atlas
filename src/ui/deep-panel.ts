@@ -3,7 +3,7 @@ import { feeds } from '../data/feeds';
 import { CRAFT_COLOR, type CislunarLayer, type CraftEntry, type FlybyEntry, type LPointId } from '../space/cislunar';
 import { AU, diameterRangeM, EARTH_R_KM, hermiteKm, LD_KM } from '../space/ephem';
 import { h } from './dom';
-import { ago, nf0, nf1, nf2, utcShortDate, utcStamp } from './format';
+import { ago, fmtDateTime, fmtFixed, fmtShortDate, nf0, nf1, nf2 } from './format';
 import { trd } from './i18n-deep';
 import { tr } from './i18n';
 
@@ -26,7 +26,7 @@ function sizeText(e: FlybyEntry) {
   if (e.f.diameter) return { v: fmtM(e.f.diameter * 1000), note: d.diameterMeasured };
   if (e.f.h == null) return { v: '—', note: '' };
   const [lo, hi] = diameterRangeM(e.f.h);
-  return { v: `${fmtM(lo)} – ${fmtM(hi)}`, note: d.diameterFromH(e.f.h.toFixed(1)) };
+  return { v: `${fmtM(lo)} – ${fmtM(hi)}`, note: d.diameterFromH(fmtFixed(e.f.h, 1)) };
 }
 
 const _pv = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
@@ -54,7 +54,7 @@ export function flybyDossier(e: FlybyEntry, hooks: DeepHooks, live: Live) {
   const dl = h('dl.dl.num');
   dl.append(
     h('dt', {}, d.caTime),
-    h('dd', {}, utcStamp(f.ca), h('div.muted', { style: 'font-size:11.5px' }, when)),
+    h('dd', {}, fmtDateTime(f.ca), h('div.muted', { style: 'font-size:11.5px' }, when)),
     h('dt', {}, d.caSigma),
     h('dd', {}, f.caSigma),
     h('dt', {}, d.caWindow),
@@ -66,7 +66,7 @@ export function flybyDossier(e: FlybyEntry, hooks: DeepHooks, live: Live) {
     h('dt', {}, d.diameter),
     h('dd', {}, size.v, size.note ? h('div.muted', { style: 'font-size:11.5px' }, size.note) : ''),
     h('dt', {}, d.absMag),
-    h('dd', {}, f.h != null ? f.h.toFixed(2) : '—'),
+    h('dd', {}, f.h != null ? fmtFixed(f.h, 2) : '—'),
     h('dt', {}, d.nowDistance),
     h('dd', {}, nowD),
     h('dt', {}, d.nowSpeed),
@@ -149,7 +149,7 @@ export function probeDossier(c: CraftEntry, layer: CislunarLayer, hooks: DeepHoo
     h('dt', {}, d.nowSpeed),
     h('dd', {}, spd),
     h('dt', {}, d.coverage),
-    h('dd', {}, c.c.coverage ? `${utcShortDate(c.c.coverage[0])} – ${utcShortDate(c.c.coverage[1])}` : '—'),
+    h('dd', {}, c.c.coverage ? `${fmtShortDate(c.c.coverage[0])} – ${fmtShortDate(c.c.coverage[1])}` : '—'),
   );
   live(() => {
     const now = hooks.now();
@@ -163,7 +163,7 @@ export function probeDossier(c: CraftEntry, layer: CislunarLayer, hooks: DeepHoo
     } else {
       fromE.textContent = fromL.textContent = spd.textContent = '—';
       status.textContent = c.c.coverage
-        ? d.outsideCoverage(utcShortDate(c.c.coverage[0]), utcShortDate(c.c.coverage[1]))
+        ? d.outsideCoverage(fmtShortDate(c.c.coverage[0]), fmtShortDate(c.c.coverage[1]))
         : (c.c.error ?? '—');
     }
   });
@@ -209,7 +209,7 @@ export function weekSection(layer: CislunarLayer, hooks: DeepHooks, state: { all
           h(
             'span.l2.num',
             { style: 'grid-column:1/-1;color:var(--ink-3);font-size:12px' },
-            `${utcStamp(f.ca)} · ${f.ca > now ? d.flybySoon : d.flybyPassed} · ${nf1.format(f.vRel)} km/s${size ? ` · ${size}` : ''}`,
+            `${fmtDateTime(f.ca)} · ${f.ca > now ? d.flybySoon : d.flybyPassed} · ${nf1.format(f.vRel)} km/s${size ? ` · ${size}` : ''}`,
           ),
         ),
       ),

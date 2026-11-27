@@ -9,7 +9,7 @@ import { type Cable, type CableDetail, type Chokepoint, type City, type Corridor
 import { CHOKE_COLOR, KIND_COLORS } from '../layers/human/trade';
 import { wmoWeather } from '../layers/climate/catalog';
 import { h, ICONS, svgIcon } from './dom';
-import { latLon, nf0, nf1 } from './format';
+import { fmtClock, fmtFixed, latLon, nf0, nf1 } from './format';
 import { getLang } from './i18n';
 import { regionLabel, trh } from './i18n-human';
 import { normalsMissingTitle, upstreamReason } from './upstream-msg';
@@ -36,10 +36,10 @@ export function fmtBig(v: number | null | undefined, digits = 2): string {
   if (v == null || !Number.isFinite(v)) return '—';
   const s = trh();
   const a = Math.abs(v);
-  if (a >= 1e12) return `${(v / 1e12).toFixed(digits)} ${s.unitT}`;
-  if (a >= 1e9) return `${(v / 1e9).toFixed(digits)} ${s.unitB}`;
-  if (a >= 1e6) return `${(v / 1e6).toFixed(digits)} ${s.unitM}`;
-  if (a >= 1e4) return `${(v / 1e3).toFixed(1)} ${s.unitK}`;
+  if (a >= 1e12) return `${fmtFixed(v / 1e12, digits)} ${s.unitT}`;
+  if (a >= 1e9) return `${fmtFixed(v / 1e9, digits)} ${s.unitB}`;
+  if (a >= 1e6) return `${fmtFixed(v / 1e6, digits)} ${s.unitM}`;
+  if (a >= 1e4) return `${fmtFixed(v / 1e3, 1)} ${s.unitK}`;
   return nf0.format(v);
 }
 const usd = (v: number | null | undefined, digits = 2) => (v == null ? '—' : `$${fmtBig(v, digits)}`);
@@ -60,7 +60,7 @@ function clockIn(tz: string | null, offsetSec: number | null) {
   if (min == null) return '—';
   const d = new Date(now + min * 60_000);
   const wd = (getLang() === 'az' ? AZ_WEEKDAYS : EN_WEEKDAYS)[d.getUTCDay()];
-  return `${wd} ${d.toISOString().slice(11, 19)}`;
+  return `${wd} ${fmtClock(d, true)}`;
 }
 
 function utcLabel(tz: string | null, offsetSec: number | null) {
@@ -117,12 +117,12 @@ function wxBlock(w: PlaceWx | null, title: string) {
       h(
         'div.clim-hero',
         {},
-        h('div.clim-temp.num', {}, c.temperatureC != null ? `${c.temperatureC.toFixed(1)}°C` : '—'),
+        h('div.clim-temp.num', {}, c.temperatureC != null ? `${fmtFixed(c.temperatureC, 1)}°C` : '—'),
         h(
           'div.clim-cond',
           {},
           h('div.clim-wmo', {}, h('span.clim-wico', {}, wmo.icon), wmo.label),
-          c.apparentTempC != null ? h('div.muted', {}, s.feels(`${c.apparentTempC.toFixed(1)}°C`)) : null,
+          c.apparentTempC != null ? h('div.muted', {}, s.feels(`${fmtFixed(c.apparentTempC, 1)}°C`)) : null,
           h('div.muted.num', { style: 'font-size:11px' }, [c.humidityPct != null ? `${s.humidity} ${Math.round(c.humidityPct)}%` : null, c.windSpeedKmh != null ? `${s.wind} ${nf0.format(Math.round(c.windSpeedKmh))} km/h` : null].filter(Boolean).join(' · ')),
         ),
       ),
@@ -181,9 +181,9 @@ export function countryDossier(c: Country, hooks: HumanUiHooks, live: Live): HTM
     stat(s.population, pop ? fmtBig(pop[0]) : '—', yr(pop)),
     stat(s.density, densV != null ? `${nf1.format(densV)}${s.perKm2}` : '—', dens ? s.wbYear(dens[1]) : null),
     stat(s.gdp, usd(gdp?.[0] ?? null), yr(gdp)),
-    stat(s.gdpPc, gdpPc ? `$${nf0.format(Math.round(gdpPc[0]))}` : '—', growth ? `${s.growth} ${growth[0] >= 0 ? '+' : ''}${growth[0].toFixed(1)}% (${growth[1]})` : null),
-    stat(s.urban, urban ? `${urban[0].toFixed(1)}%` : '—', urban ? s.wbYear(urban[1]) : null),
-    stat(s.life, lifeE ? `${lifeE[0].toFixed(1)} ${s.years}` : '—', lifeE ? s.wbYear(lifeE[1]) : null),
+    stat(s.gdpPc, gdpPc ? `$${nf0.format(Math.round(gdpPc[0]))}` : '—', growth ? `${s.growth} ${growth[0] >= 0 ? '+' : ''}${fmtFixed(growth[0], 1)}% (${growth[1]})` : null),
+    stat(s.urban, urban ? `${fmtFixed(urban[0], 1)}%` : '—', urban ? s.wbYear(urban[1]) : null),
+    stat(s.life, lifeE ? `${fmtFixed(lifeE[0], 1)} ${s.years}` : '—', lifeE ? s.wbYear(lifeE[1]) : null),
   );
   root.append(grid);
   if (atlas.wbStatus === 'error') root.append(h('div.error-box', {}, `${s.rankError}: ${atlas.wbError}`));
@@ -271,7 +271,7 @@ export function cityDossier(c: City, hooks: HumanUiHooks, live: Live): HTMLEleme
       stat(s.agglo, fmtBig(c.pop), c.popSrc === 'un2025' ? s.popUn : s.popNe),
       stat(s.localTime, timeEl, utcLabel(tz, off)),
       stat(s.urbanArea, km2(c.areaKm2), c.areaKm2 ? `${s.urbanDens} ${nf0.format(Math.round(c.pop / c.areaKm2))}${s.perKm2}` : null),
-      stat(s.annualMean, n ? `${n.annualTempC.toFixed(1)}°C` : w.status === 'loading' ? '…' : '—', n ? `${s.annualPrecip} ${nf0.format(Math.round(n.annualPrecipMm))} mm` : null),
+      stat(s.annualMean, n ? `${fmtFixed(n.annualTempC, 1)}°C` : w.status === 'loading' ? '…' : '—', n ? `${s.annualPrecip} ${nf0.format(Math.round(n.annualPrecipMm))} mm` : null),
     ),
     h('p.muted', { style: 'font-size:11.5px;margin:8px 2px 0' }, s.rankWorld(rank)),
   );
@@ -741,7 +741,7 @@ export function compareDossier(hooks: HumanUiHooks, live: Live): HTMLElement {
     rowOf(s.density, dens(a.c), dens(b.c), (v) => `${nf1.format(v)}${s.perKm2}`);
     rowOf(s.gdp, g(a.c, 'gdp'), g(b.c, 'gdp'), (v) => usd(v));
     rowOf(s.gdpPc, g(a.c, 'gdpPc'), g(b.c, 'gdpPc'), (v) => `$${nf0.format(Math.round(v))}`);
-    rowOf(s.life, g(a.c, 'life'), g(b.c, 'life'), (v) => `${v.toFixed(1)}`);
+    rowOf(s.life, g(a.c, 'life'), g(b.c, 'life'), (v) => `${fmtFixed(v, 1)}`);
     textRow(s.capital, a.c.capital ? placeName(a.c.capital as { en: string; az: string | null }) : '—', b.c.capital ? placeName(b.c.capital as { en: string; az: string | null }) : '—');
   } else if (a.kind === 'city' && b.kind === 'city') {
     const ca = a.c.a3 ? atlas.byA3.get(a.c.a3) : null;
@@ -769,8 +769,8 @@ export function compareDossier(hooks: HumanUiHooks, live: Live): HTMLElement {
   const offB = tzb ? tzOffsetMin(tzb) : wbx.api?.current ? wbx.api.current.utcOffsetSec / 60 : null;
 
   // climate
-  rowOf(s.tempNow, wa.api?.current?.temperatureC ?? null, wbx.api?.current?.temperatureC ?? null, (v) => `${v.toFixed(1)}°C`);
-  rowOf(s.climateMean, wa.api?.normals?.annualTempC ?? null, wbx.api?.normals?.annualTempC ?? null, (v) => `${v.toFixed(1)}°C`, 'ERA5 2015–2024');
+  rowOf(s.tempNow, wa.api?.current?.temperatureC ?? null, wbx.api?.current?.temperatureC ?? null, (v) => `${fmtFixed(v, 1)}°C`);
+  rowOf(s.climateMean, wa.api?.normals?.annualTempC ?? null, wbx.api?.normals?.annualTempC ?? null, (v) => `${fmtFixed(v, 1)}°C`, 'ERA5 2015–2024');
   rowOf(s.annualPrecip, wa.api?.normals?.annualPrecipMm ?? null, wbx.api?.normals?.annualPrecipMm ?? null, (v) => `${nf0.format(Math.round(v))} mm`);
   root.append(table);
   // Say why a climate row shows "—" instead of leaving an unexplained gap.

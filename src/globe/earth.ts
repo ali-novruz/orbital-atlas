@@ -200,6 +200,7 @@ const SURFACE_FRAG = /* glsl */ `
   uniform vec3 sunBody;        // Sun direction in the Earth body frame
   uniform float nightGain;
   uniform float time;
+  uniform float atlasLight;    // 0 = live Sun, 1 = "always day" atlas light (even, cartographic, no night side)
   varying vec3 vBody;
   varying vec3 vWorldPos;
   varying vec3 vWorldNormal;
@@ -301,6 +302,14 @@ const SURFACE_FRAG = /* glsl */ `
     vec3 N = normalize(vWorldNormal);
     vec3 V = normalize(cameraPosition - vWorldPos);
     vec3 L = normalize(sunDir);
+    // Atlas light: the CPU already swings sunDir to a headlight from the upper left of the view; here the light is
+    // pulled toward each point's zenith as well, so the whole visible disc reads evenly lit out to the limb while the
+    // relief keeps a soft north-west hillshade.
+    if (atlasLight > 0.0) {
+      vec3 Lz = normalize(N * 1.5 + L);
+      vec3 Lm = mix(L, Lz, atlasLight);
+      L = dot(Lm, Lm) > 1e-6 ? normalize(Lm) : Lz;
+    }
 
     // Tangent frame: east / north on the sphere. Guard the poles where cross(axis, N) vanishes.
     vec3 axis = abs(dot(earthAxis, N)) > 0.9995 ? vec3(1.0, 0.0, 0.0) : earthAxis;
@@ -391,7 +400,7 @@ const SURFACE_FRAG = /* glsl */ `
     vec3 H = normalize(L + V);
     float nh = max(dot(N, H), 0.0);
     float fres = 0.02 + 0.98 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
-    float glint = pow(nh, 320.0) * 0.55 + pow(nh, 48.0) * 0.05;
+    float glint = (pow(nh, 320.0) * 0.55 + pow(nh, 48.0) * 0.05) * (1.0 - 0.85 * atlasLight);
     float lit = smoothstep(-0.02, 0.12, muGeo);
     vec3 spec = sunTint * glint * ocean * lit * (1.0 - cloud) * (0.35 + fres);
     vec3 skyRefl = vec3(0.10, 0.22, 0.45) * fres * ocean * lit * 0.6;
@@ -571,6 +580,7 @@ export class Earth {
         earthAxis: new Uniform(new Vector3(0, 1, 0)),
         nightGain: new Uniform(2.4),
         time: new Uniform(0),
+        atlasLight: new Uniform(0),
         uCenter: new Uniform(new Vector3(0, 0, 1)),
         uE1: new Uniform(new Vector3(1, 0, 0)),
         uE2: new Uniform(new Vector3(0, 1, 0)),

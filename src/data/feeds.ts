@@ -21,7 +21,7 @@ export class Feed<T> {
   status: FeedStatus;
   private listeners = new Set<Listener<T>>();
   private timer = 0;
-  private enabled = true;
+  private enabled = false;
 
   constructor(
     public name: string,
@@ -50,6 +50,10 @@ export class Feed<T> {
     clearTimeout(this.timer);
   }
 
+  get isEnabled() {
+    return this.enabled;
+  }
+
   private inflight = false;
 
   async refresh() {
@@ -64,9 +68,10 @@ export class Feed<T> {
       try {
         r = await fetch(`/api/${this.name}`);
       } catch {
-        // The request never got an HTTP answer: the local data server is not running.
-        offline = true;
-        throw new Error(SERVER_OFFLINE);
+        // No HTTP answer for this feed. Only call the whole data service down when its health check fails too;
+        // otherwise this one feed failed on its own (blocked, reset, timed out) and only this feed says so.
+        offline = !(await server.probe());
+        throw new Error(offline ? SERVER_OFFLINE : FEED_NETWORK);
       }
       server.setReachable(true);
       if (!r.ok) {
@@ -112,10 +117,20 @@ class Bus {
 export const statusBus = new Bus();
 
 export const SERVER_OFFLINE = 'server offline';
+/** This feed's request got no HTTP answer while the data service itself is up. */
+export const FEED_NETWORK = 'feed network error';
 
-/** Whether the local data server (npm start) answers at all. */
+/** Whether the live-data service answers at all (checked with /api/health, never inferred from one feed). */
 class ServerState {
   reachable = true;
+  private probing: Promise<boolean> | null = null;
+  /** One shared health check at a time; true when the service answers. */
+  probe(): Promise<boolean> {
+    this.probing ??= fetch('/api/health', { cache: 'no-store' })
+      .then((r) => r.ok, () => false)
+      .finally(() => setTimeout(() => (this.probing = null), 2000));
+    return this.probing;
+  }
   private l = new Set<(up: boolean) => void>();
   on(fn: (up: boolean) => void) {
     this.l.add(fn);
@@ -127,7 +142,7 @@ class ServerState {
     if (!up) console.warn('[feed] data server unreachable; retrying every 10 s');
     for (const f of this.l) f(up);
     // Server is back: refresh every feed that failed while it was gone.
-    if (up) for (const f of Object.values(feeds)) if (f.status.error === SERVER_OFFLINE) void f.refresh();
+    if (up) for (const f of Object.values(feeds)) if (f.status.error === SERVER_OFFLINE && f.isEnabled) void f.refresh();
   }
 }
 export const server = new ServerState();

@@ -8,12 +8,17 @@
  *      * Climate & Winds (verifies Köppen + 3D winds)
  *      * Azerbaijan & Caucasus Geography (verifies country highlight, Caspian, Greater Caucasus + ETOPO profile, Kura, Climate diversity in AZ)
  *  - 3D Map Quiz:
- *      * Real pointer click on correct country (exact polygon hit -> 1000 pts, streak 1)
+ *      * Real pointer click inside the target country (polygon hit -> Bullseye 1000 pts, streak 1)
  *      * Deliberate wrong pointer click on next question (verifies 3D error arc, camera fly-to, educational note, streak reset)
- *      * Round summary screen
+ *      * Round summary screen + best record stored under its "<category>:<length>" key; legacy single record dropped
+ *      * Scoring probe: neighbour-country click is never a Bullseye, area target inside its polygon = Bullseye,
+ *        click on the river polyline = exact, hint penalty (-30 %)
+ *      * Real hint flow: hint shown (button shows its cost), then an inside click scores 700 with the penalty line
+ *      * Phone (390x844): compact bottom card < 30 % of the height, every quiz control >= 44 x 44 px
  *
  * Uses an isolated %TEMP% copy of .cache/ so the repository's .cache/ is NEVER touched.
  * Usage: node scripts/verify_studio.mjs [outDir] [scenario ...]
+ *        STUDIO_BASE=http://127.0.0.1:5173 node scripts/verify_studio.mjs ...  (use an already running server, e.g. vite)
  */
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -31,10 +36,11 @@ const only = process.argv.slice(3);
 mkdirSync(outDir, { recursive: true });
 
 const PORT = 5193;
-const BASE = `http://localhost:${PORT}`;
+const BASE = process.env.STUDIO_BASE || `http://localhost:${PORT}`;
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function startIsolatedServer() {
+  if (process.env.STUDIO_BASE) return { stop: () => {}, log: () => '' };
   const cacheDir = path.join(tmpdir(), `atlas-studio-cache-${Date.now()}`);
   const rootDir = fileURLToPath(new URL('../', import.meta.url));
   const realCache = path.join(rootDir, '.cache');
@@ -104,9 +110,11 @@ const server = await startIsolatedServer();
 const browser = await launch();
 const report = {};
 
-async function runScenario(name, fn) {
+const PHONE = { viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, isMobile: true, hasTouch: true };
+
+async function runScenario(name, fn, ctxOpts = { viewport: { width: 1600, height: 900 }, deviceScaleFactor: 1 }) {
   if (only.length && !only.includes(name)) return;
-  const ctx = await browser.newContext({ viewport: { width: 1600, height: 900 }, deviceScaleFactor: 1 });
+  const ctx = await browser.newContext(ctxOpts);
   const page = await ctx.newPage();
   const errors = [];
   page.on('console', (m) => {
@@ -268,6 +276,8 @@ try {
 
   // 5. Full Interactive 3D Map Quiz Flow (Real Mouse Clicks: Exact Hit + Deliberate Miss + Round Summary)
   await runScenario('05-quiz-interactive-az', async (page) => {
+    // A pre-v2 single best record must be dropped cleanly (it cannot be attributed to a category / length).
+    await page.addInitScript(() => localStorage.setItem('orbital-atlas-quiz-best', JSON.stringify({ score: 9999, streak: 9 })));
     await page.goto(`${BASE}/?lang=az&mode=studio&nointro`, { waitUntil: 'load' });
     await ready(page);
     // Switch Studio Hub tab to 3D Map Quiz
@@ -307,8 +317,9 @@ try {
       note: document.querySelector('.qf-note p')?.textContent,
     }));
     await page.screenshot({ path: path.join(outDir, '05b-quiz-correct-az.png') });
-    if (res1.verdict !== 'perfect' && res1.verdict !== 'great') {
-      throw new Error(`Expected Q1 correct hit, got ${JSON.stringify(res1)}`);
+    // q.lat/q.lon is audited to lie inside the country polygon: an inside click is the only way to a Bullseye.
+    if (res1.verdict !== 'perfect' || !/^1\D?000$/.test(res1.score ?? '')) {
+      throw new Error(`Expected Q1 inside-polygon Bullseye (1000), got ${JSON.stringify(res1)}`);
     }
 
     // Advance to Q2 and deliberately click far away (~45° off) to test miss + 3D error arc + fly-to + educational note
@@ -354,8 +365,105 @@ try {
       rows: document.querySelectorAll('.qs-row').length,
     }));
     if (summary.rows !== 5) throw new Error(`Expected 5 summary rows, got ${summary.rows}`);
-    return { res1, res2, summary };
+    // Best record is stored per category AND round length; the legacy single record is gone.
+    const records = await page.evaluate(() => ({
+      stored: JSON.parse(localStorage.getItem('orbital-atlas-quiz-records') || '{}'),
+      legacy: localStorage.getItem('orbital-atlas-quiz-best'),
+    }));
+    if (!records.stored['countries:5']) throw new Error(`Expected a "countries:5" record, got ${JSON.stringify(records)}`);
+    if (records.legacy !== null) throw new Error('Legacy orbital-atlas-quiz-best record should have been removed');
+    await page.click('.qs-actions .btn:not(.primary)');
+    await page.waitForFunction(() => !!document.querySelector('.st-records[data-quiz-record]'), null, { timeout: 10000 });
+    const hubRecord = await page.evaluate(() => ({
+      key: document.querySelector('.st-records')?.dataset.quizRecord,
+      score: document.querySelector('.st-rec-v')?.textContent,
+    }));
+    if (hubRecord.key !== 'countries:5' || hubRecord.score === '—') throw new Error(`Hub must show the countries:5 record: ${JSON.stringify(hubRecord)}`);
+    await page.click('.st-rounds-btns [data-quiz-len="10"]');
+    const otherLen = await page.evaluate(() => ({
+      key: document.querySelector('.st-records')?.dataset.quizRecord,
+      score: document.querySelector('.st-rec-v')?.textContent,
+    }));
+    if (otherLen.key !== 'countries:10' || otherLen.score !== '—') throw new Error(`countries:10 must have its own (empty) record: ${JSON.stringify(otherLen)}`);
+    return { res1, res2, summary, records: records.stored, hubRecord, otherLen };
   });
+
+  // 6. Scoring rules (pure probe on the live geometry) + real hint flow (EN)
+  await runScenario('06-quiz-scoring-en', async (page) => {
+    await page.goto(`${BASE}/?lang=en&quiz=countries&nointro`, { waitUntil: 'load' });
+    await ready(page);
+    await page.waitForFunction(() => window.__atlas.studio?.awaitingQuizClick && window.__atlas.human.political.status === 'ready', null, { timeout: 60000 });
+    const probe = await page.evaluate(() => window.__atlas.studio.__p0Probe());
+    if (probe.inside.verdict !== 'perfect' || probe.inside.points !== 1000) throw new Error(`inside AZE must be a Bullseye: ${JSON.stringify(probe.inside)}`);
+    if (probe.neighbour.verdict === 'perfect' || probe.neighbour.points >= 900) throw new Error(`a click in Armenia must not be a Bullseye for AZE: ${JSON.stringify(probe.neighbour)}`);
+    if (probe.area.verdict !== 'perfect') throw new Error(`inside the Sahara polygon must be a Bullseye: ${JSON.stringify(probe.area)}`);
+    if (probe.river.verdict !== 'perfect') throw new Error(`a click on the Kura line must be exact: ${JSON.stringify(probe.river)}`);
+    if (probe.hint.points !== 700) throw new Error(`hint must cost 30 % (1000 -> 700): ${JSON.stringify(probe.hint)}`);
+    if (!probe.recordKeys.includes('countries:10')) throw new Error(`record key for this round missing: ${probe.recordKeys}`);
+
+    // Real flow: open the hint (the button shows its cost), then click inside the target country.
+    const hintLabel = await page.textContent('[data-quiz-hint]');
+    if (!/30%/.test(hintLabel)) throw new Error(`hint button must show its cost, got "${hintLabel}"`);
+    await page.click('[data-quiz-hint]');
+    const hintNote = await page.textContent('.qp-hint-note');
+    const q = await page.evaluate(() => {
+      const st = window.__atlas.studio;
+      const x = st.quizQueue[st.quizIndex];
+      return { lat: x.lat, lon: x.lon, id: x.id };
+    });
+    await page.evaluate(({ lat, lon }) => window.__atlas.rig.set({ kind: 'globe', lat, lon, dist: 2.2 }), q);
+    await wait(350);
+    const pt = await screenOf(page, q.lat, q.lon);
+    await page.mouse.click(pt.x, pt.y);
+    await page.waitForFunction(() => !!document.querySelector('.quiz-feedback:not([hidden])'), null, { timeout: 10000 });
+    const res = await page.evaluate(() => ({
+      verdict: document.querySelector('.quiz-feedback')?.dataset.verdict,
+      points: document.querySelector('[data-quiz-points]')?.dataset.quizPoints,
+      penalty: document.querySelector('[data-quiz-hint-penalty]')?.textContent,
+    }));
+    if (res.verdict !== 'perfect' || res.points !== '700' || !res.penalty) throw new Error(`hinted inside click must score 700 with the penalty shown: ${JSON.stringify(res)}`);
+    return { probe, hintLabel, hintNote, q, res };
+  });
+
+  // 7. Phone layout: compact bottom card, >= 44 px controls, the answer card replaces the question card
+  await runScenario(
+    '07-quiz-phone-az',
+    async (page) => {
+      await page.goto(`${BASE}/?lang=az&quiz=countries&nointro`, { waitUntil: 'load' });
+      await ready(page);
+      await page.waitForFunction(() => window.__atlas.studio?.awaitingQuizClick, null, { timeout: 60000 });
+      await wait(600);
+      const measure = () =>
+        page.evaluate(() => {
+          const r = document.querySelector('.quiz-prompt')?.getBoundingClientRect();
+          const small = [...document.querySelectorAll('.quiz-prompt button, .quiz-feedback button')]
+            .filter((b) => b.offsetParent !== null)
+            .map((b) => ({ t: b.textContent.trim(), ...b.getBoundingClientRect().toJSON() }))
+            .filter((x) => x.width < 44 || x.height < 44);
+          return { card: r && r.height ? { top: r.top, h: r.height } : null, vh: innerHeight, small };
+        });
+      const ask = await measure();
+      if (!ask.card || ask.card.h >= ask.vh * 0.3) throw new Error(`question card too tall: ${JSON.stringify(ask.card)} of ${ask.vh}`);
+      if (ask.card.top < ask.vh * 0.5) throw new Error(`question card must sit at the bottom: ${JSON.stringify(ask.card)}`);
+      if (ask.small.length) throw new Error(`touch targets < 44 px: ${JSON.stringify(ask.small)}`);
+      await page.click('[data-quiz-hint]');
+      const withHint = await measure();
+      if (!withHint.card || withHint.card.h >= withHint.vh * 0.3) throw new Error(`card with hint too tall: ${JSON.stringify(withHint.card)}`);
+      await page.screenshot({ path: path.join(outDir, '07a-quiz-phone-question.png') });
+      await page.click('[data-quiz-skip]');
+      await page.waitForFunction(() => !!document.querySelector('.quiz-feedback:not([hidden])'), null, { timeout: 10000 });
+      await wait(400);
+      const answered = await page.evaluate(() => ({
+        promptShown: getComputedStyle(document.querySelector('.quiz-prompt')).display !== 'none',
+        fb: document.querySelector('.quiz-feedback').getBoundingClientRect().toJSON(),
+      }));
+      const fbSmall = (await measure()).small;
+      if (answered.promptShown) throw new Error('question card must give way to the answer card on phones');
+      if (fbSmall.length) throw new Error(`answer card touch targets < 44 px: ${JSON.stringify(fbSmall)}`);
+      return { ask, withHint: withHint.card, answered };
+    },
+    PHONE,
+  );
 } finally {
   await browser.close();
   server.stop();

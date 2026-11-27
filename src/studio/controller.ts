@@ -3,8 +3,9 @@
  *  - Studio Hub (Lessons & 3D Map Quiz launcher + Projector mode + Layer rail peek)
  *  - Interactive Lesson Tour Player (6 curated multi-stop lessons orchestrating real 3D layers,
  *    astronomical seasons/dates, ETOPO relief, camera flights, and bilingual classroom cards)
- *  - Interactive 3D Map Quiz Engine (5 categories + Mixed, polygon/polyline-accurate scoring,
- *    streak tracker, 3D guess-to-target great-circle arc, auto fly-to & educational notes)
+ *  - Interactive 3D Map Quiz Engine (5 categories + Mixed; countries, ranges, deserts, biomes and climate zones
+ *    scored against real polygons, rivers / canals / trenches against polylines; hint penalty; records per
+ *    category and round length; 3D guess-to-target great-circle arc, auto fly-to & educational notes)
  */
 import { siderealAngle } from '../astro/astro';
 import { sound } from '../audio/sound';
@@ -19,7 +20,7 @@ import type { MeasureLayer } from '../layers/geo/measure';
 import type { SeasonsLayer } from '../layers/geo/seasons';
 import type { TimeZoneLayer } from '../layers/geo/timezones';
 import type { HumanAtlas } from '../layers/human/atlas';
-import { haversineKm } from '../layers/human/data';
+import { haversineKm, type Country } from '../layers/human/data';
 import type { PhysioAtlas } from '../layers/physio/atlas';
 import type { StudioOverlayLayer } from '../layers/quiz-marker';
 import type { EventLayer } from '../layers/events';
@@ -28,11 +29,12 @@ import type { SatelliteLayer } from '../layers/satellites';
 import type { TectonicLayer } from '../layers/tectonics';
 import type { GeoLayerState, Pick } from '../layers/types';
 import { h, ICONS, svgIcon } from '../ui/dom';
-import { nf0 } from '../ui/format';
+import { nf0, nf1 } from '../ui/format';
 import { getLang, onLangChange } from '../ui/i18n';
 import { trst, type QuizCategoryId } from '../ui/i18n-studio';
 import { LESSONS, type LessonLayerPreset, type LessonPack, type LessonStop } from './lessons';
 import { QUIZ_QUESTIONS, type QuizQuestion } from './quiz-data';
+import { distanceToArea, HINT_PENALTY, loadQuizRegions, nearestOnLines, scoreGuess, type LL, type QuizRegion } from './quiz-geom';
 
 export interface StudioHooks {
   rig: CameraRig;
@@ -72,9 +74,24 @@ interface QuizAnswerRecord {
   guessLat: number | null;
   guessLon: number | null;
   distKm: number | null;
-  insideCountry: boolean;
+  /** Click inside the target polygon (country / lake / area). */
+  inside: boolean;
   points: number;
+  /** Points taken off because the hint was shown. */
+  hintPenalty: number;
   verdict: Verdict;
+}
+
+/** Result of measuring one click against a question (pure: no round state is touched). */
+interface QuizMeasure {
+  distKm: number;
+  inside: boolean;
+  /** Nearest point of the target geometry (end of the error arc). */
+  anchorLat: number;
+  anchorLon: number;
+  verdict: Exclude<Verdict, 'skipped'>;
+  points: number;
+  hintPenalty: number;
 }
 
 interface SavedGlobeSnapshot extends GeoLayerState {
@@ -106,40 +123,76 @@ interface SavedGlobeSnapshot extends GeoLayerState {
   simRate: number;
 }
 
-const QUIZ_STORAGE_KEY = 'orbital-atlas-quiz-best';
+/** Round lengths offered in the hub; records are kept per category AND per length. */
+const QUIZ_ROUND_SIZES = [5, 10] as const;
 
-function loadBestRecords(): { score: number; streak: number } {
-  try {
-    const raw = localStorage.getItem(QUIZ_STORAGE_KEY);
-    if (!raw) return { score: 0, streak: 0 };
-    const j = JSON.parse(raw);
-    return {
-      score: Number.isFinite(j?.score) ? j.score : 0,
-      streak: Number.isFinite(j?.streak) ? j.streak : 0,
-    };
-  } catch {
-    return { score: 0, streak: 0 };
-  }
+/** Best records: one JSON object { "<category>:<length>": { score, streak } }. */
+const QUIZ_RECORDS_KEY = 'orbital-atlas-quiz-records';
+/**
+ * Before v2 a single best score was stored for every category and length under this key, scored with the old
+ * centroid-radius rules. It cannot be attributed to a category / length, so it is dropped (not migrated).
+ */
+const LEGACY_QUIZ_BEST_KEY = 'orbital-atlas-quiz-best';
+
+interface QuizRecord {
+  score: number;
+  streak: number;
 }
 
-function saveBestRecords(score: number, streak: number) {
+export function quizRecordKey(cat: QuizCategoryId, n: number) {
+  return `${cat}:${n}`;
+}
+
+function loadQuizRecords(): Record<string, QuizRecord> {
+  let raw: string | null;
   try {
-    const prev = loadBestRecords();
-    localStorage.setItem(
-      QUIZ_STORAGE_KEY,
-      JSON.stringify({
-        score: Math.max(prev.score, score),
-        streak: Math.max(prev.streak, streak),
-      }),
-    );
-  } catch {
-    // ignore storage errors
+    if (localStorage.getItem(LEGACY_QUIZ_BEST_KEY) !== null) localStorage.removeItem(LEGACY_QUIZ_BEST_KEY);
+    raw = localStorage.getItem(QUIZ_RECORDS_KEY);
+  } catch (e) {
+    console.warn('[quiz] records unavailable (localStorage blocked):', e);
+    return {};
+  }
+  if (!raw) return {};
+  let j: unknown;
+  try {
+    j = JSON.parse(raw);
+  } catch (e) {
+    console.warn(`[quiz] ${QUIZ_RECORDS_KEY} is not valid JSON; records reset`, e);
+    localStorage.removeItem(QUIZ_RECORDS_KEY);
+    return {};
+  }
+  const out: Record<string, QuizRecord> = {};
+  if (j && typeof j === 'object' && !Array.isArray(j)) {
+    for (const [k, v] of Object.entries(j as Record<string, unknown>)) {
+      const r = v as Partial<QuizRecord> | null;
+      if (/^[a-z-]+:\d+$/.test(k) && r && Number.isFinite(r.score) && Number.isFinite(r.streak)) {
+        out[k] = { score: r.score as number, streak: r.streak as number };
+      }
+    }
+  }
+  return out;
+}
+
+function saveQuizRecord(cat: QuizCategoryId, n: number, score: number, streak: number) {
+  const all = loadQuizRecords();
+  const key = quizRecordKey(cat, n);
+  const prev = all[key] ?? { score: 0, streak: 0 };
+  all[key] = { score: Math.max(prev.score, score), streak: Math.max(prev.streak, streak) };
+  try {
+    localStorage.setItem(QUIZ_RECORDS_KEY, JSON.stringify(all));
+  } catch (e) {
+    console.warn('[quiz] could not save the record (localStorage blocked):', e);
   }
 }
 
 function geoPart(s: SavedGlobeSnapshot): GeoLayerState {
   const { graticule, timezones, seasons, measure, hydro, landforms, currents, koppen, biomes, winds, political, cities, trade, cables } = s;
   return { graticule, timezones, seasons, measure, hydro, landforms, currents, koppen, biomes, winds, political, cities, trade, cables };
+}
+
+/** Distance for display: one decimal under 10 km (a border-hugging miss), whole km beyond. */
+function fmtKm(km: number) {
+  return km < 10 ? nf1.format(km) : nf0.format(km);
 }
 
 function shuffle<T>(arr: readonly T[]): T[] {
@@ -180,8 +233,12 @@ export class StudioController {
 
   // Active quiz state
   quizCategory: QuizCategoryId = 'all';
-  quizRoundSize = 8;
+  quizRoundSize: number = 10;
   quizShowBorders = true;
+  /** Scoring outlines (ranges, deserts, biomes, climate zones, straits, canals) from /assets/quiz_regions.json. */
+  private quizRegions: Map<string, QuizRegion> | null = null;
+  /** Data the round needs failed to load: shown in the quiz card, clicks are not scored. */
+  private quizError: string | null = null;
   quizActive = false;
   private quizQueue: QuizQuestion[] = [];
   private quizIndex = 0;
@@ -218,7 +275,7 @@ export class StudioController {
 
   /** True when the user is currently expected to click the 3D globe to answer a quiz question. */
   get awaitingQuizClick(): boolean {
-    return this.quizActive && !this.quizFinished && !this.quizAnswered && !this.quizAdvancing && !this.quizLoading;
+    return this.quizActive && !this.quizFinished && !this.quizAnswered && !this.quizAdvancing && !this.quizLoading && !this.quizError;
   }
 
   /** True when geographic labels should be suppressed so quiz answers aren't given away. */
@@ -273,6 +330,7 @@ export class StudioController {
     document.body.classList.toggle('studio-peek-rail', this.open && this.peekLayers);
     document.body.classList.toggle('quiz-blind', this.hideAnswerLabels);
     document.body.classList.toggle('quiz-active', this.quizActive);
+    document.body.classList.toggle('quiz-answered', this.quizActive && !this.quizFinished && !!this.quizAnswered);
   }
 
   private captureSnapshot() {
@@ -598,6 +656,7 @@ export class StudioController {
     this.quizFinished = false;
     this.quizAdvancing = false;
     this.quizLoading = true;
+    this.quizError = null;
     this.quizIndex = 0;
     this.quizScore = 0;
     this.quizStreak = 0;
@@ -639,7 +698,7 @@ export class StudioController {
     this.syncBodyClasses();
     this.renderAll();
 
-    await Promise.allSettled([
+    const [, , , , , , , countries, physio, , regions] = await Promise.allSettled([
       k.setPhysioLayers({ hydro: false, landforms: false, currents: false }, false),
       k.setClimateLayer('koppen', false, false),
       k.setClimateLayer('biomes', false, false),
@@ -647,13 +706,28 @@ export class StudioController {
       k.setHumanLayer('cities', false),
       k.setHumanLayer('cables', false),
       k.setHumanLayer('trade', false),
-      // Ensure countries & physio data are loaded in memory for exact polygon/river scoring!
+      // The scoring geometry: country polygons, rivers & lakes, and the quiz region outlines.
       k.human.ensureCountries(),
       k.physio.ensure(),
       k.setHumanLayer('political', this.quizShowBorders),
+      loadQuizRegions(),
     ]);
     if (seq !== this.sceneSeq || !this.quizActive) return;
     this.quizLoading = false;
+    const why = (r: PromiseSettledResult<unknown>) => (r.status === 'rejected' ? String((r.reason as Error)?.message ?? r.reason) : null);
+    const failed = [
+      this.quizQueue.some((q) => q.geom === 'country') ? why(countries) : null,
+      this.quizQueue.some((q) => q.riverId || q.lakeId) ? why(physio) : null,
+      this.quizQueue.some((q) => q.regionId) ? why(regions) : null,
+    ].filter((m): m is string => !!m);
+    if (regions.status === 'fulfilled') this.quizRegions = regions.value;
+    if (failed.length) {
+      this.quizError = failed.join(' · ');
+      console.error('[quiz] scoring data failed to load:', this.quizError);
+      this.renderQuizHud();
+      this.hooks.onStateChange();
+      return;
+    }
 
     k.human.selectCountry(null);
     k.refreshRail();
@@ -713,8 +787,9 @@ export class StudioController {
       guessLat: null,
       guessLon: null,
       distKm: null,
-      insideCountry: false,
+      inside: false,
       points: 0,
+      hintPenalty: 0,
       verdict: 'skipped',
     };
     this.quizAnswered = rec;
@@ -752,7 +827,7 @@ export class StudioController {
 
     if (wasLast) {
       this.quizFinished = true;
-      saveBestRecords(this.quizScore, this.quizBestStreakInRound);
+      saveQuizRecord(this.quizCategory, this.quizRoundSize, this.quizScore, this.quizBestStreakInRound);
       sound.correct();
       this.syncBodyClasses();
       this.renderAll();
@@ -770,127 +845,169 @@ export class StudioController {
     this.renderQuizHud();
   }
 
-  private evaluateGuess(q: QuizQuestion, lat: number, lon: number) {
+  /** Every country entry sharing an ISO-3 code (e.g. AUS = mainland + Ashmore & Cartier + Coral Sea Islands). */
+  private countryEntries(a3: string): Country[] {
+    const list = this.hooks.human.countries.filter((c) => c.a3 === a3);
+    if (!list.length) throw new Error(`quiz: country ${a3} is not in countries.json`);
+    return list;
+  }
+
+  /**
+   * Measure a click against a question's real geometry and score it. Pure: no round state is read or written
+   * (beyond the loaded geometry), so the same code serves real clicks and the QA probe.
+   */
+  private measureGuess(q: QuizQuestion, lat: number, lon: number, hintUsed: boolean): QuizMeasure {
     const k = this.hooks;
-    let insideCountry = false;
-    let distKm = haversineKm(lat, lon, q.lat, q.lon);
+    let inside = false;
+    let distKm: number;
     let anchorLat = q.lat;
     let anchorLon = q.lon;
+    const region = (kind: QuizRegion['kind']): QuizRegion => {
+      if (!this.quizRegions) throw new Error('quiz: quiz_regions.json is not loaded');
+      const r = this.quizRegions.get(q.regionId ?? '');
+      if (!r || r.kind !== kind) throw new Error(`quiz: ${q.id} needs ${kind} region "${q.regionId}"`);
+      return r;
+    };
+    const physio = () => {
+      if (!k.physio.data) throw new Error('quiz: physio.json is not loaded');
+      return k.physio.data;
+    };
 
-    // 1. Exact country polygon hit test + nearest border vertex fallback
-    if (q.countryA3 && k.human.political.status === 'ready') {
-      const hitCountry = k.human.countryAt(lat, lon);
-      if (hitCountry && hitCountry.a3 === q.countryA3) {
-        insideCountry = true;
-        distKm = 0;
-      } else {
-        const target = k.human.byA3.get(q.countryA3);
-        if (target) {
-          let minD = distKm;
-          for (const ring of target.rings) {
-            for (const [rlon, rlat] of ring) {
-              const d = haversineKm(lat, lon, rlat, rlon);
-              if (d < minD) {
-                minD = d;
-                anchorLat = rlat;
-                anchorLon = rlon;
-              }
-            }
-          }
-          distKm = minD;
+    switch (q.geom) {
+      case 'country': {
+        if (!q.countryA3) throw new Error(`quiz: ${q.id} has no countryA3`);
+        if (k.human.political.status !== 'ready') throw new Error('quiz: country polygons are not loaded');
+        const entries = this.countryEntries(q.countryA3);
+        inside = k.human.countryAt(lat, lon)?.a3 === q.countryA3;
+        if (inside) {
+          distKm = 0;
+        } else {
+          const n = nearestOnLines(lat, lon, entries.flatMap((c) => c.rings), true);
+          distKm = n.km;
+          anchorLat = n.lat;
+          anchorLon = n.lon;
         }
+        break;
       }
-    }
-
-    // 2. River polyline proximity test
-    if (q.riverId && k.physio.data) {
-      const river = k.physio.data.rivers.find((r) => r.id === q.riverId);
-      if (river) {
-        let minD = distKm;
-        for (const line of river.lines) {
-          for (const [rlon, rlat] of line) {
-            const d = haversineKm(lat, lon, rlat, rlon);
-            if (d < minD) {
-              minD = d;
-              anchorLat = rlat;
-              anchorLon = rlon;
-            }
-          }
+      case 'lake': {
+        const lake = physio().lakes.find((l) => l.id === q.lakeId);
+        if (!lake) throw new Error(`quiz: ${q.id} lake "${q.lakeId}" not in physio.json`);
+        const m = distanceToArea(lat, lon, lake.rings as LL[][]);
+        ({ inside, km: distKm, lat: anchorLat, lon: anchorLon } = m);
+        break;
+      }
+      case 'area': {
+        const m = distanceToArea(lat, lon, region('area').rings ?? []);
+        ({ inside, km: distKm, lat: anchorLat, lon: anchorLon } = m);
+        break;
+      }
+      case 'line': {
+        let lines: LL[][];
+        if (q.regionId) {
+          lines = region('line').lines ?? [];
+        } else {
+          const river = physio().rivers.find((r) => r.id === q.riverId);
+          if (!river) throw new Error(`quiz: ${q.id} river "${q.riverId}" not in physio.json`);
+          lines = river.lines as LL[][];
         }
-        distKm = minD;
+        const n = nearestOnLines(lat, lon, lines, false);
+        ({ km: distKm, lat: anchorLat, lon: anchorLon } = n);
+        break;
       }
+      case 'point':
+        distKm = haversineKm(lat, lon, q.lat, q.lon);
+        break;
     }
 
-    // 3. Lake polygon / ring proximity test
-    if (q.lakeId && k.physio.data) {
-      const lakeHit = k.physio.hydro.lakeAt(lat, lon);
-      if (lakeHit && lakeHit.id === q.lakeId) {
-        distKm = 0;
-      } else {
-        const lake = k.physio.data.lakes.find((l) => l.id === q.lakeId);
-        if (lake) {
-          let minD = distKm;
-          for (const ring of lake.rings) {
-            for (const [rlon, rlat] of ring) {
-              const d = haversineKm(lat, lon, rlat, rlon);
-              if (d < minD) {
-                minD = d;
-                anchorLat = rlat;
-                anchorLon = rlon;
-              }
-            }
-          }
-          distKm = minD;
-        }
-      }
-    }
+    const s = scoreGuess(q, distKm, inside, hintUsed);
+    return { distKm, inside, anchorLat, anchorLon, verdict: s.verdict, points: s.points, hintPenalty: s.hintPenalty };
+  }
 
-    // Score & verdict
-    let points = 0;
-    let verdict: Verdict = 'miss';
-    if (insideCountry || distKm <= q.perfectKm) {
-      points = 1000;
-      verdict = 'perfect';
-      this.quizStreak++;
-    } else if (distKm <= q.goodKm) {
-      const t = (distKm - q.perfectKm) / Math.max(1, q.goodKm - q.perfectKm);
-      points = Math.round(980 - t * 330);
-      verdict = 'great';
-      this.quizStreak++;
-    } else if (distKm <= q.maxKm) {
-      const t = (distKm - q.goodKm) / Math.max(1, q.maxKm - q.goodKm);
-      points = Math.round(580 - t * 430);
-      verdict = 'close';
-      this.quizStreak = 0;
-    } else {
-      points = 0;
-      verdict = 'miss';
-      this.quizStreak = 0;
-    }
-
-    if (this.quizStreak > this.quizBestStreakInRound) {
-      this.quizBestStreakInRound = this.quizStreak;
-    }
-    this.quizScore += points;
+  private evaluateGuess(q: QuizQuestion, lat: number, lon: number) {
+    const m = this.measureGuess(q, lat, lon, this.quizHintShown);
+    if (m.verdict === 'perfect' || m.verdict === 'great') this.quizStreak++;
+    else this.quizStreak = 0;
+    if (this.quizStreak > this.quizBestStreakInRound) this.quizBestStreakInRound = this.quizStreak;
+    this.quizScore += m.points;
 
     const rec: QuizAnswerRecord = {
       question: q,
       guessLat: lat,
       guessLon: lon,
-      distKm: Math.round(distKm),
-      insideCountry,
-      points,
-      verdict,
+      distKm: m.distKm,
+      inside: m.inside,
+      points: m.points,
+      hintPenalty: m.hintPenalty,
+      verdict: m.verdict,
     };
     this.quizAnswered = rec;
     this.quizHistory.push(rec);
 
-    this.presentQuizReveal(rec, anchorLat, anchorLon);
-    if (verdict === 'perfect' || verdict === 'great') sound.correct();
+    this.presentQuizReveal(rec, m.anchorLat, m.anchorLon);
+    if (m.verdict === 'perfect' || m.verdict === 'great') sound.correct();
     else sound.wrong();
 
     this.syncBodyClasses();
     this.renderQuizHud();
+  }
+
+  /**
+   * QA probe (scripts/verify_p0.mjs): scores fixed clicks with the live geometry WITHOUT touching the round.
+   * Needs a running quiz whose data has loaded (e.g. ?quiz=countries).
+   */
+  /** QA hook (scripts/verify_p0.mjs): put a given question in the current slot so a real on-screen click can be shown. */
+  __p0Place(id: string) {
+    if (!this.quizActive || this.quizLoading || this.quizAnswered) throw new Error('__p0Place: needs an open, unanswered quiz question');
+    const q = QUIZ_QUESTIONS.find((x) => x.id === id);
+    if (!q) throw new Error(`__p0Place: question ${id} missing`);
+    this.quizQueue[this.quizIndex] = q;
+    this.renderAll();
+  }
+
+  __p0Probe() {
+    if (!this.quizActive || this.quizLoading) throw new Error('__p0Probe: start a quiz and wait for it to load');
+    const byId = (id: string) => {
+      const q = QUIZ_QUESTIONS.find((x) => x.id === id);
+      if (!q) throw new Error(`__p0Probe: question ${id} missing`);
+      return q;
+    };
+    const pick = ({ verdict, points }: QuizMeasure) => ({ verdict, points });
+    const aze = byId('c-aze');
+    const sahara = byId('cb-sahara');
+    const kura = byId('mr-kura');
+    // A point exactly on the Kura polyline: the nearest line point to the question's representative point.
+    const river = this.hooks.physio.data?.rivers.find((r) => r.id === kura.riverId);
+    if (!river) throw new Error('__p0Probe: Kura line not loaded');
+    const onKura = nearestOnLines(kura.lat, kura.lon, river.lines as LL[][], false);
+    const yerevan = { lat: 40.18, lon: 44.51 }; // inside Armenia, ~60 km from Azerbaijan (Nakhchivan)
+    if (this.hooks.human.countryAt(yerevan.lat, yerevan.lon)?.a3 !== 'ARM') throw new Error('__p0Probe: Yerevan is not inside ARM');
+    const recordKeys = [...new Set([...Object.keys(loadQuizRecords()), quizRecordKey(this.quizCategory, this.quizRoundSize)])];
+    return {
+      inside: pick(this.measureGuess(aze, aze.lat, aze.lon, false)),
+      neighbour: { ...pick(this.measureGuess(aze, yerevan.lat, yerevan.lon, false)), distKm: Math.round(this.measureGuess(aze, yerevan.lat, yerevan.lon, false).distKm) },
+      area: pick(this.measureGuess(sahara, sahara.lat, sahara.lon, false)),
+      river: pick(this.measureGuess(kura, onKura.lat, onKura.lon, false)),
+      hint: pick(this.measureGuess(aze, aze.lat, aze.lon, true)),
+      recordKeys,
+    };
+  }
+
+  /** Geometry drawn on reveal for non-country targets (countries use the political layer's highlight). */
+  private targetOutline(q: QuizQuestion): { lines: LL[][]; closed: boolean } | null {
+    if (q.geom === 'area' || (q.geom === 'line' && q.regionId)) {
+      const r = this.quizRegions?.get(q.regionId ?? '');
+      if (!r) return null;
+      return r.kind === 'area' ? { lines: r.rings ?? [], closed: true } : { lines: r.lines ?? [], closed: false };
+    }
+    if (q.geom === 'line' && q.riverId) {
+      const r = this.hooks.physio.data?.rivers.find((x) => x.id === q.riverId);
+      return r ? { lines: r.lines as LL[][], closed: false } : null;
+    }
+    if (q.geom === 'lake') {
+      const l = this.hooks.physio.data?.lakes.find((x) => x.id === q.lakeId);
+      return l ? { lines: l.rings as LL[][], closed: true } : null;
+    }
+    return null;
   }
 
   private presentQuizReveal(rec: QuizAnswerRecord, anchorLat?: number, anchorLon?: number) {
@@ -901,19 +1018,24 @@ export class StudioController {
     const seq = this.sceneSeq;
 
     // Highlight country outline if it's a country question
-    if (q.countryA3) {
-      const c = k.human.byA3.get(q.countryA3);
-      if (c) {
-        if (!k.human.political.visible) {
-          void k.setHumanLayer('political', true).then(() => {
-            if (seq !== this.sceneSeq || !this.quizActive) {
-              void k.setHumanLayer('political', this.quizShowBorders);
-            }
-          });
-        }
-        k.human.selectCountry(c);
+    if (q.geom === 'country' && q.countryA3) {
+      // Highlight the largest entry with this code (byA3 keeps the last one, e.g. a remote AUS islet).
+      const c = this.countryEntries(q.countryA3).reduce((a, b) =>
+        b.rings.reduce((n, r) => n + r.length, 0) > a.rings.reduce((n, r) => n + r.length, 0) ? b : a,
+      );
+      if (!k.human.political.visible) {
+        void k.setHumanLayer('political', true).then(() => {
+          if (seq !== this.sceneSeq || !this.quizActive) {
+            void k.setHumanLayer('political', this.quizShowBorders);
+          }
+        });
       }
+      k.human.selectCountry(c);
     }
+
+    // Draw the outline that was scored (ranges, deserts, biomes, climate zones, straits, canals, trench, rivers, lakes).
+    const outline = this.targetOutline(q);
+    if (outline) k.overlay.setQuizOutline(outline.lines, outline.closed, '#6ff0a8');
 
     // Optional educational overlay on reveal (guarded so rapid Next/Quit never leaks an overlay)
     const guardedReveal = (p: Promise<unknown>, undo: () => Promise<unknown>) => {
@@ -941,9 +1063,9 @@ export class StudioController {
           ? '#f2b45a'
           : '#ff6a5a';
 
-    const tLat = rec.insideCountry ? q.lat : (anchorLat ?? q.lat);
-    const tLon = rec.insideCountry ? q.lon : (anchorLon ?? q.lon);
-    const showArc = rec.guessLat != null && rec.guessLon != null && !rec.insideCountry && (rec.distKm ?? 0) > 25;
+    const tLat = rec.inside ? q.lat : (anchorLat ?? q.lat);
+    const tLon = rec.inside ? q.lon : (anchorLon ?? q.lon);
+    const showArc = rec.guessLat != null && rec.guessLon != null && !rec.inside && (rec.distKm ?? 0) > 25;
 
     k.overlay.setQuizResult({
       guess:
@@ -957,7 +1079,7 @@ export class StudioController {
         color: '#6ff0a8',
       },
       arcEnd: { lat: tLat, lon: tLon },
-      arcLabel: showArc && rec.distKm != null ? `${nf0.format(rec.distKm)} km` : null,
+      arcLabel: showArc && rec.distKm != null ? `${fmtKm(rec.distKm)} km` : null,
       guessColor,
     });
 
@@ -1163,12 +1285,13 @@ export class StudioController {
       }
       body.append(grid);
     } else {
-      const best = loadBestRecords();
+      const best = loadQuizRecords()[quizRecordKey(this.quizCategory, this.quizRoundSize)] ?? { score: 0, streak: 0 };
       body.append(h('p.st-intro', {}, s.quizIntro));
 
       const records = h(
         'div.st-records',
-        {},
+        { 'data-quiz-record': quizRecordKey(this.quizCategory, this.quizRoundSize) },
+        h('div.st-rec-for', {}, s.quizRecordFor(s.quizCategories[this.quizCategory].label, this.quizRoundSize)),
         h(
           'div.st-rec',
           {},
@@ -1179,7 +1302,7 @@ export class StudioController {
           'div.st-rec',
           {},
           h('span.st-rec-k', {}, s.quizBestStreak),
-          h('b.st-rec-v.num', {}, best.streak > 0 ? `${best.streak}×` : s.quizNoRecord),
+          h('b.st-rec-v.num', {}, best.streak > 0 ? `${nf0.format(best.streak)}×` : s.quizNoRecord),
         ),
       );
 
@@ -1222,11 +1345,12 @@ export class StudioController {
         h(
           'div.st-rounds-btns',
           {},
-          ...[5, 8, 10].map((n) =>
+          ...QUIZ_ROUND_SIZES.map((n) =>
             h(
               'button.st-pill',
               {
                 type: 'button',
+                'data-quiz-len': String(n),
                 'aria-pressed': String(this.quizRoundSize === n),
                 onclick: () => {
                   this.quizRoundSize = n;
@@ -1493,23 +1617,14 @@ export class StudioController {
           `span.qp-stat.streak${this.quizStreak >= 2 ? '.hot' : ''}`,
           {},
           h('small', {}, s.quizStreakLabel),
-          h('b', { 'data-quiz-streak': '1' }, `${this.quizStreak}×`),
+          h('b', { 'data-quiz-streak': '1' }, `${nf0.format(this.quizStreak)}×`),
         ),
       ),
       h(
         'div.qp-ctls',
         {},
         h(
-          'button.st-pill',
-          {
-            type: 'button',
-            'aria-pressed': String(this.quizShowBorders),
-            onclick: () => void this.toggleQuizBorders(),
-          },
-          s.quizShowBordersLabel,
-        ),
-        h(
-          'button.st-pill',
+          'button.st-pill.qp-proj',
           {
             type: 'button',
             'aria-pressed': String(this.projector),
@@ -1522,52 +1637,72 @@ export class StudioController {
           s.projectorBtn,
         ),
         h(
-          'button.st-pill',
+          'button.st-pill.qp-exit',
           {
             type: 'button',
             'data-exit-quiz': '1',
+            'aria-label': s.quizExitBtn,
+            title: s.quizExitBtn,
             onclick: () => this.stopQuiz(true),
           },
           svgIcon(ICONS.close, 12),
-          s.quizExitBtn,
+          h('span.qp-exit-txt', {}, s.quizExitBtn),
         ),
       ),
     );
 
-    const promptActions = !this.quizAnswered
-      ? h(
-          'div.qp-actions',
-          {},
-          h('span.qp-sub', {}, s.quizClickGlobePrompt),
-          h(
-            'div.qp-btns',
+    const bordersBtn = h(
+      'button.st-pill',
+      {
+        type: 'button',
+        'aria-pressed': String(this.quizShowBorders),
+        onclick: () => void this.toggleQuizBorders(),
+      },
+      s.quizShowBordersLabel,
+    );
+
+    const hintCost = s.quizHintCost(nf0.format(HINT_PENALTY * 100));
+    const promptActions = this.quizError
+      ? h('div.qp-error', { role: 'alert' }, s.quizDataError(this.quizError))
+      : !this.quizAnswered
+        ? h(
+            'div.qp-actions',
             {},
+            h('span.qp-sub', {}, s.quizClickGlobePrompt),
             h(
-              'button.st-pill',
-              {
-                type: 'button',
-                disabled: this.quizHintShown,
-                'data-quiz-hint': '1',
-                onclick: () => this.showQuizHint(),
-              },
-              svgIcon(ICONS.hint, 13),
-              s.quizHintBtn,
+              'div.qp-btns',
+              {},
+              h(
+                'button.st-pill.qp-hint-btn',
+                {
+                  type: 'button',
+                  disabled: this.quizHintShown,
+                  'data-quiz-hint': '1',
+                  title: s.quizHintCostTitle(hintCost),
+                  onclick: () => this.showQuizHint(),
+                },
+                svgIcon(ICONS.hint, 13),
+                s.quizHintBtn,
+                h('span.qp-hint-cost', {}, hintCost),
+              ),
+              h(
+                'button.st-pill',
+                {
+                  type: 'button',
+                  'data-quiz-skip': '1',
+                  onclick: () => this.revealQuizAnswer(),
+                },
+                s.quizSkipBtn,
+              ),
+              bordersBtn,
             ),
-            h(
-              'button.st-pill',
-              {
-                type: 'button',
-                'data-quiz-skip': '1',
-                onclick: () => this.revealQuizAnswer(),
-              },
-              s.quizSkipBtn,
-            ),
-          ),
-        )
-      : null;
+          )
+        : null;
 
     const hintBox =
-      this.quizHintShown && !this.quizAnswered ? h('div.qp-hint', {}, q.hint[lang]) : null;
+      this.quizHintShown && !this.quizAnswered
+        ? h('div.qp-hint', {}, h('p', {}, q.hint[lang]), h('small.qp-hint-note', {}, s.quizHintUsedNote(hintCost)))
+        : null;
 
     this.quizPromptEl.replaceChildren(
       topMeta,
@@ -1598,13 +1733,19 @@ export class StudioController {
               ? s.verdictSkipped
               : s.verdictMiss;
 
-    const distText = rec.insideCountry
-      ? s.quizDistanceInside
-      : rec.distKm === 0
-        ? s.quizDistanceExact
-        : rec.distKm != null
-          ? s.quizDistanceOff(nf0.format(rec.distKm))
-          : '';
+    const polygon = q.geom === 'country' || q.geom === 'lake' || q.geom === 'area';
+    const distText =
+      rec.distKm == null
+        ? ''
+        : rec.inside
+          ? q.geom === 'country'
+            ? s.quizDistanceInsideCountry
+            : s.quizDistanceInsideArea
+          : rec.distKm < 0.5
+            ? s.quizDistanceExact
+            : polygon
+              ? s.quizDistanceOutside(fmtKm(rec.distKm))
+              : s.quizDistanceOff(fmtKm(rec.distKm));
 
     const isLast = this.quizIndex + 1 >= this.quizQueue.length;
 
@@ -1622,7 +1763,8 @@ export class StudioController {
           'div.qf-score.num',
           {},
           distText ? h('span.qf-dist', {}, distText) : '',
-          h('span.qf-pts', {}, s.quizPointsEarned(rec.points)),
+          rec.hintPenalty > 0 ? h('span.qf-hint-pen', { 'data-quiz-hint-penalty': String(rec.hintPenalty) }, s.quizHintPenalty(nf0.format(rec.hintPenalty))) : '',
+          h('span.qf-pts', { 'data-quiz-points': String(rec.points) }, s.quizPointsEarned(nf0.format(rec.points))),
         ),
       ),
       h(
@@ -1667,7 +1809,7 @@ export class StudioController {
 
     const rows = h('ul.qs-list');
     for (const r of this.quizHistory) {
-      const dist = r.insideCountry ? '0 km' : r.distKm != null ? `${nf0.format(r.distKm)} km` : '—';
+      const dist = r.inside ? '0 km' : r.distKm != null ? `${fmtKm(r.distKm)} km` : '—';
       rows.append(
         h(
           'li',
@@ -1694,7 +1836,7 @@ export class StudioController {
             h('span.qs-dot'),
             h('span.qs-name', {}, r.question.targetName[lang]),
             h('span.qs-dist.num', {}, dist),
-            h('span.qs-pts.num', {}, `+${r.points}`),
+            h('span.qs-pts.num', {}, `+${nf0.format(r.points)}`),
           ),
         ),
       );
@@ -1711,8 +1853,8 @@ export class StudioController {
         'div.qs-metrics.num',
         {},
         h('div.qs-m', {}, h('span', {}, s.quizSummaryScore), h('b', {}, nf0.format(this.quizScore))),
-        h('div.qs-m', {}, h('span', {}, s.quizSummaryAccuracy), h('b', {}, `${accPct}% (${correctCount}/${total})`)),
-        h('div.qs-m', {}, h('span', {}, s.quizSummaryBestStreak), h('b', {}, `${this.quizBestStreakInRound}×`)),
+        h('div.qs-m', {}, h('span', {}, s.quizSummaryAccuracy), h('b', {}, `${nf0.format(accPct)}% (${nf0.format(correctCount)}/${nf0.format(total)})`)),
+        h('div.qs-m', {}, h('span', {}, s.quizSummaryBestStreak), h('b', {}, `${nf0.format(this.quizBestStreakInRound)}×`)),
         h('div.qs-m', {}, h('span', {}, s.quizSummaryAvgError), h('b', {}, avgErr != null ? `${nf0.format(avgErr)} km` : '—')),
       ),
       h('div.qs-list-lbl', {}, s.quizSummaryBreakdown),

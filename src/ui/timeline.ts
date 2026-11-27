@@ -3,9 +3,9 @@
  * the wall-clock "now" and the simulated-time cursor. Drag to scrub time; quakes replay on the globe.
  */
 import { clock } from '../core/clock';
-import type { Launch, Quake } from '../data/feeds';
+import { feeds, type Launch, type Quake } from '../data/feeds';
 import { h } from './dom';
-import { utcStamp, utcWeekdayDay } from './format';
+import { fmtDateTime, fmtFixed, fmtWeekdayDay, nf0 } from './format';
 import { getLang, onLangChange, tr } from './i18n';
 
 const DAY = 86400_000;
@@ -163,7 +163,7 @@ export class Timeline {
     const sim = clock.now();
     // Half-pixel steps of the moving "now" line and sim cursor, plus everything else the paint depends on.
     const hpx = (2 * (w - 16)) / (BACK + AHEAD);
-    const sig = [w, hh, dpr, getLang(), clock.live, clock.rate, Math.round(now * hpx), Math.round(sim * hpx), Math.floor(sim / 60_000), this.hoverQ?.id ?? '', this.quakes.length, this.launches.length].join('|');
+    const sig = [w, hh, dpr, getLang(), clock.live, clock.rate, Math.round(now * hpx), Math.round(sim * hpx), Math.floor(sim / 60_000), this.hoverQ?.id ?? '', this.quakes.length, this.launches.length, feeds.quakes.data ? 1 : 0].join('|');
     if (sig === this.lastSig && this.quakes === this.lastQuakes && this.launches === this.lastLaunches) return;
     this.lastSig = sig;
     this.lastQuakes = this.quakes;
@@ -189,7 +189,7 @@ export class Timeline {
       ctx.moveTo(x, 2);
       ctx.lineTo(x, base);
       ctx.stroke();
-      const label = utcWeekdayDay(d);
+      const label = fmtWeekdayDay(d);
       const tw = ctx.measureText(label).width;
       const lx = x + 4;
       if (lx >= lastLabelRight + 10 && lx + tw <= w - 4) {
@@ -272,15 +272,16 @@ export class Timeline {
     const q = this.hoverQ;
     let text: string;
     if (q) {
-      text = `M${q.mag.toFixed(1)} · ${q.place ?? s.unknownLocation} · ${utcStamp(q.time)}`;
+      text = `M${fmtFixed(q.mag, 1)} · ${q.place ?? s.unknownLocation} · ${fmtDateTime(q.time)}`;
     } else if (clock.live) {
-      text = s.timelineLiveSummary(this.quakes.length);
+      // No feed data is not "0 earthquakes".
+      text = s.timelineLiveSummary(feeds.quakes.data ? nf0.format(this.quakes.length) : '—');
     } else {
       const off = sim - now;
       const sign = off < 0 ? '−' : '+';
       const hrs = Math.abs(off) / 3.6e6;
-      const rel = hrs < 48 ? s.timelineUnitH(hrs.toFixed(1)) : s.timelineUnitD((hrs / 24).toFixed(1));
-      text = s.timelineOffsetLabel(utcStamp(sim), sign, rel, clock.rate);
+      const rel = hrs < 48 ? s.timelineUnitH(fmtFixed(hrs, 1)) : s.timelineUnitD(fmtFixed(hrs / 24, 1));
+      text = s.timelineOffsetLabel(fmtDateTime(sim), sign, rel, clock.rate);
     }
     if (this.lbl.textContent !== text) this.lbl.textContent = text;
     this.syncButtons();

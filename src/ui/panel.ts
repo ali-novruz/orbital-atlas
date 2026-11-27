@@ -5,14 +5,14 @@
 import { Vector3 } from 'three';
 import { EARTH_RADIUS_KM, localToLatLon, moonPhaseName, moonWaxing, moonState, siderealAngle } from '../astro/astro';
 import { clock } from '../core/clock';
-import { SERVER_OFFLINE, feeds, type Article, type Astronaut, type EonetEvent, type FeedName, type Launch, type Neo, type Quake } from '../data/feeds';
+import { FEED_NETWORK, SERVER_OFFLINE, feeds, type Article, type Astronaut, type EonetEvent, type FeedName, type Launch, type Neo, type Quake } from '../data/feeds';
 import { EVENT_STYLE } from '../layers/events';
 import type { PadGroup } from '../layers/launches';
 import { SAT_GROUPS, type SatState } from '../layers/satellites';
 import type { Pick } from '../layers/types';
 import { drawKp, drawSpark, drawXray } from './charts';
 import { h, ICONS, svgIcon } from './dom';
-import { ago, countdown, escapeHtml, flareClass, latLon, nf0, nf1, utcShortDate, utcStamp } from './format';
+import { fmtFixed, ago, countdown, escapeHtml, flareClass, latLon, nf0, nf1, utcShortDate, utcStamp } from './format';
 import { eventCategoryLabel, feedInfo, launchStatusLabel, launchTitle, onLangChange, satGroupLabel, tr } from './i18n';
 import { trd } from './i18n-deep';
 import { trp } from './i18n-physio';
@@ -61,6 +61,8 @@ export type Tab = 'now' | 'sun' | 'launches' | 'news' | 'atlas' | 'world';
 const TAB_IDS: Tab[] = ['now', 'sun', 'launches', 'news', 'atlas', 'world'];
 const SDO_IDS = ['0193', '0171', '0304', '0131', 'HMIIC', 'HMIB'] as const;
 
+const PHONE = matchMedia('(max-width: 820px)');
+
 export class Panel {
   el: HTMLElement;
   private body: HTMLElement;
@@ -80,6 +82,8 @@ export class Panel {
     this.body = h('div.body');
     this.el = h('aside.panel.glass', {}, this.tabsEl, this.body);
     for (const f of Object.values(feeds)) f.on(() => this.refreshIfRelevant(f.name));
+    this.setCollapsed(this.collapsed);
+    PHONE.addEventListener('change', () => this.setCollapsed(!this.selection));
     this.applyLocale();
     onLangChange(() => {
       this.applyLocale();
@@ -98,7 +102,23 @@ export class Panel {
     }
   }
 
+  /**
+   * Phones: with nothing selected the briefing starts folded to its tab row so the globe gets the screen; tapping a
+   * tab unfolds it, tapping the open tab again folds it. A selection always unfolds it.
+   */
+  private collapsed = PHONE.matches;
+  private setCollapsed(c: boolean) {
+    this.collapsed = c && PHONE.matches;
+    this.el.classList.toggle('collapsed', this.collapsed);
+    for (const b of this.tabsEl.querySelectorAll('button')) b.setAttribute('aria-expanded', String(!this.collapsed));
+  }
+
   setTab(t: Tab) {
+    if (PHONE.matches && !this.selection) {
+      const fold = t === this.tab && !this.collapsed;
+      this.setCollapsed(fold);
+      if (fold) return;
+    } else this.setCollapsed(false);
     this.tab = t;
     this.selection = null;
     this.body.scrollTop = 0;
@@ -120,6 +140,8 @@ export class Panel {
   }
 
   show(p: Pick | null) {
+    if (p) this.setCollapsed(false);
+    else if (this.selection) this.setCollapsed(true);
     this.selection = p;
     this.render();
   }
@@ -186,8 +208,18 @@ export class Panel {
     if (f.data) return null;
     const s = tr();
     const label = feedInfo(name).label;
-    if (f.status.error) return h('div.error-box', {}, s.feedUnavailable(label, f.status.error === SERVER_OFFLINE ? s.serverOfflineShort : f.status.error));
+    if (f.status.error) return h('div.error-box', { title: f.status.error, 'data-feed-error': name }, s.feedUnavailable(label, this.feedReason(name)));
     return h('p.muted', {}, s.feedLoadingNamed(label));
+  }
+
+  /** Plain-language reason a feed has nothing to show (the raw error stays in the tooltip / console). */
+  private feedReason(name: FeedName) {
+    const s = tr();
+    const e = feeds[name].status.error;
+    if (!e) return feeds[name].status.loading ? s.metaLoading : s.metaUnavailable;
+    if (e === SERVER_OFFLINE) return s.serverOfflineShort;
+    if (e === FEED_NETWORK) return s.feedNoAnswer;
+    return s.feedSourceDown;
   }
 
   private liveText(el: HTMLElement, fn: () => string) {
@@ -234,7 +266,7 @@ export class Panel {
         h(
           'button.list',
           { style: 'display:block;width:100%;text-align:left', onclick: () => this.hooks.selectQuake(strongest) },
-          h('div.row', {}, h('span.dim', {}, s.strongestQuake24h), h('span.mag.num', {}, `M${strongest.mag.toFixed(1)}`)),
+          h('div.row', {}, h('span.dim', {}, s.strongestQuake24h), h('span.mag.num', {}, `M${fmtFixed(strongest.mag, 1)}`)),
           h('div.quake-lead', {}, strongest.place ?? s.unknownLocation),
           h('div.muted', {}, `${ago(strongest.time)} · ${s.kmDeep(nf0.format(strongest.depth))}`),
         ),
@@ -242,12 +274,15 @@ export class Panel {
     } else s2.append(this.feedError('quakes') ?? h('p.muted', {}, s.noQuakes24h));
     const dl = h('dl.dl.num');
     const add = (k: string, v: string | HTMLElement) => dl.append(h('dt', {}, k), h('dd', {}, v));
-    add(s.quakes24h, `${day.length} (M4.5+: ${day.filter((x) => x.mag >= 4.5).length})`);
-    const ev = feeds.events.data?.events ?? [];
+    // No data is not zero: a feed that has not answered shows "—" (with the reason on hover), never a count of 0.
+    const noData = (name: FeedName) => h('span.no-data', { title: this.feedReason(name), 'data-no-data': name }, '—');
+    add(s.quakes24h, feeds.quakes.data ? `${nf0.format(day.length)} (M4.5+: ${nf0.format(day.filter((x) => x.mag >= 4.5).length)})` : noData('quakes'));
+    const evData = feeds.events.data;
+    const ev = evData?.events ?? [];
     const storms = ev.filter((e) => e.category === 'severeStorms');
-    add(s.activeStorms, storms.length ? storms.map((st) => st.title.replace(/^Tropical Cyclone /, '')).join(', ') : s.noneReported);
-    add(s.wildfiresTracked, String(ev.filter((e) => e.category === 'wildfires').length));
-    add(s.volcanoReportsYear, String(ev.filter((e) => e.category === 'volcanoes').length));
+    add(s.activeStorms, !evData ? noData('events') : storms.length ? storms.map((st) => st.title.replace(/^Tropical Cyclone /, '')).join(', ') : s.noneReported);
+    add(s.wildfiresTracked, evData ? nf0.format(ev.filter((e) => e.category === 'wildfires').length) : noData('events'));
+    add(s.volcanoReportsYear, evData ? nf0.format(ev.filter((e) => e.category === 'volcanoes').length) : noData('events'));
     const au = this.hooks.aurora();
     if (au.observed) add(s.auroraChanceMax, s.auroraNS(au.north, au.south));
     const moonEl = this.liveText(h('span'), () => {
@@ -473,7 +508,7 @@ export class Panel {
       const w = this.hooks.satWorld(index);
       const r = w.length();
       alt.textContent = nf0.format((r - 1) * 6371);
-      spd.textContent = this.hooks.satSpeed(index).toFixed(2);
+      spd.textContent = fmtFixed(this.hooks.satSpeed(index), 2);
       const theta = siderealAngle(clock.date());
       const local = w.clone().applyAxisAngle(new Vector3(0, 1, 0), -theta);
       const ll = localToLatLon(local);
@@ -503,7 +538,7 @@ export class Panel {
     const wrap = h('div');
     const when = this.liveText(h('span'), () => ago(q.time));
     wrap.append(
-      h('div.row', {}, h('div.big.num', { style: 'color:var(--magma)' }, `M${q.mag.toFixed(1)}`), when),
+      h('div.row', {}, h('div.big.num', { style: 'color:var(--magma)' }, `M${fmtFixed(q.mag, 1)}`), when),
       h('p.title', { style: 'margin-top:8px' }, q.place ?? s.unknownLocation),
       h('p.kicker', {}, utcStamp(q.time)),
     );

@@ -17,7 +17,7 @@ import type { QuakeLayer } from '../layers/quakes';
 import type { SatelliteLayer } from '../layers/satellites';
 import { MODEL_SPECS } from '../space/spacecraft';
 import { h, ICONS, svgIcon } from './dom';
-import { ago, flareClass, latLon, nf0, nf1, utcClock } from './format';
+import { ago, flareClass, fmtFixed, fmtTime, latLon, nf0, nf1 } from './format';
 import { getLang, onLangChange, setLang, type Lang } from './i18n';
 import { trb } from './i18n-broadcast';
 
@@ -422,7 +422,7 @@ export class BroadcastDirector {
         this.activateCurrentStop();
       }
     }
-    this.clockEl.textContent = `${utcClock(clock.now())} UTC`;
+    this.clockEl.textContent = fmtTime(clock.now(), true);
   }
 
   /** Called once per second to refresh live telemetry numbers in the info card. */
@@ -458,7 +458,7 @@ export class BroadcastDirector {
         : s.brandTagReplay;
     this.dotEl.className = `bc-dot${this.paused ? ' paused' : ''}`;
     this.catEl.textContent = info.category;
-    this.clockEl.textContent = `${utcClock(clock.now())} UTC`;
+    this.clockEl.textContent = fmtTime(clock.now(), true);
     this.counterEl.textContent = `${String(this.stopIdx + 1).padStart(2, '0')} / ${String(this.stops.length).padStart(2, '0')}`;
     this.titleEl.textContent = info.title;
     this.summaryEl.textContent = info.summary;
@@ -631,7 +631,7 @@ export class BroadcastDirector {
           };
         }
         const altStr = nf0.format(a.altKm);
-        const spdStr = a.spdKms.toFixed(2);
+        const spdStr = fmtFixed(a.spdKms, 2);
         let title: string;
         let summary: string;
         let lightLabel: string;
@@ -736,7 +736,7 @@ export class BroadcastDirector {
                 ? s.sunTwilight
                 : s.sunNight;
         const meta = s.ridges[ridge.key];
-        const ex = relief.exaggeration < 1.05 ? '1×' : `${relief.exaggeration.toFixed(1).replace(/\.0$/, '')}×`;
+        const ex = relief.exaggeration < 1.05 ? '1×' : `${fmtFixed(relief.exaggeration, 1).replace(/[.,]0$/, '')}×`;
         return {
           id: 'terrain',
           category: s.catTerrain,
@@ -790,12 +790,12 @@ export class BroadcastDirector {
           id: 'quake',
           category: s.catQuake,
           accent: '#ff6a3d',
-          title: s.quakeTitle(q.mag.toFixed(1), q.place || '—'),
+          title: s.quakeTitle(fmtFixed(q.mag, 1), q.place || '—'),
           summary: s.quakeSummary(nf0.format(q.depth), agoText, depthWord, q.tsunami > 0),
           coords: latLon(q.lat, q.lon),
-          altOrDist: `M${q.mag.toFixed(1)} · ${nf0.format(q.depth)} km`,
+          altOrDist: `M${fmtFixed(q.mag, 1)} · ${nf0.format(q.depth)} km`,
           metrics: [
-            { label: s.metricMag, value: `M${q.mag.toFixed(1)}` },
+            { label: s.metricMag, value: `M${fmtFixed(q.mag, 1)}` },
             { label: s.metricDepth, value: `${nf0.format(q.depth)} km` },
             { label: s.metricObserved, value: agoText },
           ],

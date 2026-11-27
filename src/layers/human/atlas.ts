@@ -167,8 +167,12 @@ export class HumanAtlas {
     return this.ensure('countries', async () => {
       const doc = await loadCountries();
       this.countries = doc.countries;
+      // Several Natural Earth units can share an ISO-3 code (AUS: mainland + Ashmore & Cartier + Indian Ocean
+      // territories); the code means the unit with the largest bounding box, never whichever came last.
+      const span = (x: Country) => (x.bbox[2] - x.bbox[0]) * (x.bbox[3] - x.bbox[1]);
       for (const c of doc.countries) {
-        this.byA3.set(c.a3, c);
+        const prev = this.byA3.get(c.a3);
+        if (!prev || span(c) > span(prev)) this.byA3.set(c.a3, c);
         this.byIndex.set(c.i, c);
       }
       this.political.status = 'loading';

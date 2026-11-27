@@ -71,6 +71,10 @@ export interface Translations {
   canvasAria: string;
   bootSubtitle: string;
   fatalStart: (msg: string) => string;
+  webglTitle: string;
+  webglBody: string;
+  webglSteps: string[];
+  webglRetry: string;
   assetUpgradeFailed: string;
 
   // Top bar
@@ -88,6 +92,9 @@ export interface Translations {
   btnSoundTitle: string;
   btnTourAria: string;
   btnTourTitle: string;
+  btnAtlasLightAria: string;
+  btnAtlasLightOnTitle: string;
+  btnAtlasLightOffTitle: string;
   btnSourcesAria: string;
   btnSourcesTitle: string;
   btnHideAria: string;
@@ -153,6 +160,8 @@ export interface Translations {
   feedUnavailable: (label: string, err: string) => string;
   serverOffline: string;
   serverOfflineShort: string;
+  feedNoAnswer: string;
+  feedSourceDown: string;
   feedLoadingNamed: (label: string) => string;
   loadingEllipsis: string;
   unknownLocation: string;
@@ -315,7 +324,8 @@ export interface Translations {
   warpPauseTitle: string;
   warp1hPerSec: string;
   warpRunAtTitle: (label: string) => string;
-  timelineLiveSummary: (count: number) => string;
+  /** `count` is already formatted, or "—" while the earthquake feed has no data. */
+  timelineLiveSummary: (count: string) => string;
   timelineOffsetLabel: (stamp: string, sign: string, rel: string, rate: number) => string;
   timelineUnitH: (v: string) => string;
   timelineUnitD: (v: string) => string;
@@ -328,7 +338,15 @@ const EN: Translations = {
   canvasAria: '3D view of Earth and near space',
   bootSubtitle: 'Connecting to live Earth and space feeds',
   assetUpgradeFailed: 'Full-resolution data failed to load — showing the lower-resolution version',
-  fatalStart: (msg) => `Orbital Atlas could not start: ${msg}. Check that the server is running and reload.`,
+  fatalStart: (msg) => `Orbital Atlas could not start: ${msg}. Reload the page; if it keeps happening, try another browser.`,
+  webglTitle: '3D graphics are not available',
+  webglBody: 'Orbital Atlas draws the Earth with WebGL 2, and this browser or device did not provide it, so the globe cannot be shown.',
+  webglSteps: [
+    'Turn on hardware acceleration in the browser settings and restart the browser.',
+    'Update the browser and the graphics driver, or open the page in a current Chrome, Edge, Firefox or Safari.',
+    'On a work computer, WebGL may be blocked by policy: ask your administrator.',
+  ],
+  webglRetry: 'Try again',
 
   brandSubtitle: 'Earth and near space, live',
   searchPlaceholder: 'Search satellites, quakes, places…',
@@ -344,6 +362,9 @@ const EN: Translations = {
   btnSoundTitle: 'Sound (M)',
   btnTourAria: 'Guided tour of live events',
   btnTourTitle: 'Tour live events (T)',
+  btnAtlasLightAria: 'Atlas light (always day)',
+  btnAtlasLightOnTitle: 'Atlas light: the whole globe evenly lit, always day (D). Click for the live Sun and day/night line.',
+  btnAtlasLightOffTitle: 'Live Sun: real-time day/night line (D). Click for Atlas light, always day.',
   btnSourcesAria: 'Data sources',
   btnSourcesTitle: 'Data sources and freshness',
   btnHideAria: 'Hide interface',
@@ -447,8 +468,10 @@ const EN: Translations = {
   briefingAria: 'Briefing',
   tabs: { now: 'Now', sun: 'Sun', launches: 'Launches', news: 'News' },
   feedUnavailable: (label, err) => `${label} unavailable — ${err}`,
-  serverOffline: 'Live data server is not running. Start it with “npm start” (or double-click start.cmd); data will reload by itself.',
-  serverOfflineShort: 'data server not running',
+  serverOffline: 'Can’t reach the live-data service right now. Live layers show “—” until it answers again; they reload by themselves.',
+  serverOfflineShort: 'live-data service unreachable',
+  feedNoAnswer: 'no answer from this source',
+  feedSourceDown: 'source not responding',
   feedLoadingNamed: (label) => `Loading ${label.toLowerCase()}…`,
   loadingEllipsis: 'Loading…',
   unknownLocation: 'Unknown location',
@@ -644,7 +667,15 @@ const AZ: Translations = {
   canvasAria: 'Yer kürəsi və yaxın kosmosun 3D görüntüsü',
   bootSubtitle: 'Canlı Yer və kosmos məlumat axınlarına qoşulur',
   assetUpgradeFailed: 'Tam ayırdetmə məlumatı yüklənmədi — aşağı ayırdetməli versiya göstərilir',
-  fatalStart: (msg) => `Orbital Atlas işə düşə bilmədi: ${msg}. Serverin işlədiyini yoxlayın və səhifəni yeniləyin.`,
+  fatalStart: (msg) => `Orbital Atlas işə düşə bilmədi: ${msg}. Səhifəni yeniləyin; təkrarlanarsa, başqa brauzerdə yoxlayın.`,
+  webglTitle: '3D qrafika əlçatan deyil',
+  webglBody: 'Orbital Atlas Yer kürəsini WebGL 2 ilə çəkir; bu brauzer və ya cihaz onu təqdim etmədi, ona görə kürə göstərilə bilmir.',
+  webglSteps: [
+    'Brauzer ayarlarında aparat sürətləndirməsini (hardware acceleration) aktiv edin və brauzeri yenidən başladın.',
+    'Brauzeri və qrafik drayverini yeniləyin və ya səhifəni müasir Chrome, Edge, Firefox ya da Safari ilə açın.',
+    'İş kompüterində WebGL siyasətlə bloklana bilər: sistem administratorunuza müraciət edin.',
+  ],
+  webglRetry: 'Yenidən cəhd edin',
 
   brandSubtitle: 'Yer və yaxın kosmos, canlı',
   searchPlaceholder: 'Peyk, zəlzələ, məkan axtar…',
@@ -660,6 +691,9 @@ const AZ: Translations = {
   btnSoundTitle: 'Səs (M)',
   btnTourAria: 'Canlı hadisələr üzrə bələdçi turu',
   btnTourTitle: 'Canlı hadisələr turu (T)',
+  btnAtlasLightAria: 'Atlas işığı (həmişə gündüz)',
+  btnAtlasLightOnTitle: 'Atlas işığı: bütün kürə bərabər işıqlı, həmişə gündüz (D). Canlı Günəş və gecə-gündüz xətti üçün klikləyin.',
+  btnAtlasLightOffTitle: 'Canlı Günəş: real vaxtda gecə-gündüz xətti (D). Həmişə gündüz olan Atlas işığı üçün klikləyin.',
   btnSourcesAria: 'Məlumat mənbələri',
   btnSourcesTitle: 'Məlumat mənbələri və yenilik',
   btnHideAria: 'İnterfeysi gizlət',
@@ -732,7 +766,7 @@ const AZ: Translations = {
   },
   feeds: {
     tle: { label: 'Peyk orbitləri', source: 'CelesTrak GP · aktiv' },
-    quakes: { label: 'Zəlzələlər', source: 'USGS · M2.5+ son 7 gün' },
+    quakes: { label: 'Zəlzələlər', source: 'USGS · M2,5+ son 7 gün' },
     events: { label: 'Təbii hadisələr', source: 'NASA EONET' },
     aurora: { label: 'Qütb parıltısı proqnozu', source: 'NOAA SWPC · OVATION' },
     kp: { label: 'Planetar K-indeksi', source: 'NOAA SWPC' },
@@ -763,8 +797,10 @@ const AZ: Translations = {
   briefingAria: 'İcmal',
   tabs: { now: 'İndi', sun: 'Günəş', launches: 'Buraxılışlar', news: 'Xəbərlər' },
   feedUnavailable: (label, err) => `${label} əlçatmazdır — ${err}`,
-  serverOffline: 'Canlı məlumat serveri işləmir. “npm start” ilə (və ya start.cmd faylına iki dəfə klikləyərək) başladın; məlumatlar özü yenidən yüklənəcək.',
-  serverOfflineShort: 'məlumat serveri işləmir',
+  serverOffline: 'Canlı məlumat xidmətinə hazırda qoşulmaq mümkün deyil. Canlı qatlar yenidən cavab gələnədək “—” göstərir və özləri yenilənəcək.',
+  serverOfflineShort: 'canlı məlumat xidməti əlçatmazdır',
+  feedNoAnswer: 'bu mənbədən cavab gəlmir',
+  feedSourceDown: 'mənbə cavab vermir',
   feedLoadingNamed: (label) => `${label} yüklənir…`,
   loadingEllipsis: 'Yüklənir…',
   unknownLocation: 'Naməlum məkan',
@@ -776,7 +812,7 @@ const AZ: Translations = {
   earthRightNow: 'Yer kürəsi hazırda',
   strongestQuake24h: 'Ən güclü zəlzələ, 24 saat',
   kmDeep: (depth) => `${depth} km dərinlik`,
-  noQuakes24h: 'Son 24 saatda M2.5+ zəlzələ qeydə alınmayıb.',
+  noQuakes24h: 'Son 24 saatda M2,5+ zəlzələ qeydə alınmayıb.',
   quakes24h: 'Zəlzələlər, 24 saat',
   activeStorms: 'Aktiv qasırğalar',
   noneReported: 'Qeydə alınmayıb',
@@ -801,7 +837,7 @@ const AZ: Translations = {
   peopleInSpaceCount: (n) => `Kosmosda ${n} nəfər`,
   peopleInSpace: 'Kosmosdakı insanlar',
   asteroidApproaches: 'Asteroid yaxınlaşmaları',
-  asteroidFootnote: 'Növbəti 60 gün ərzində 0.05 AV daxilində. 1 LD = orta Yer–Ay məsafəsi.',
+  asteroidFootnote: 'Növbəti 60 gün ərzində 0,05 AV daxilində. 1 LD = orta Yer–Ay məsafəsi.',
 
   theSunNow: 'Günəş, hazırda',
   sdoKicker: 'NASA Günəş Dinamikası Rəsədxanası (SDO) · hər 15 dəq. yenilənir',
@@ -817,8 +853,8 @@ const AZ: Translations = {
     HMIB: 'Maqnit',
   },
   sdoInfo: {
-    '0193': '193 Å ekstremal UB: ~1.2 milyon K temperaturda Günəş tacı və isti alışma plazması. Tünd sahələr sürətli Günəş küləyinin mənbəyi olan tac dəlikləridir.',
-    '0171': '171 Å ekstremal UB: ~600,000 K temperaturda sakit tac və maqnit sahəsi xətlərini göstərən tac ilgəkləri.',
+    '0193': '193 Å ekstremal UB: ~1,2 milyon K temperaturda Günəş tacı və isti alışma plazması. Tünd sahələr sürətli Günəş küləyinin mənbəyi olan tac dəlikləridir.',
+    '0171': '171 Å ekstremal UB: ~600 000 K temperaturda sakit tac və maqnit sahəsi xətlərini göstərən tac ilgəkləri.',
     '0304': '304 Å ekstremal UB: protuberansların və filamentlərin yerləşdiyi xromosfer və keçid təbəqəsi.',
     '0131': '131 Å ekstremal UB: təxminən 10 milyon K temperaturda ən isti alışma plazması.',
     HMIIC: 'Görünən işıq intensiqramı: fotosferin filtrdən gözə göründüyü şəkli. Tünd ləkələr Günəş ləkələridir.',
@@ -830,7 +866,7 @@ const AZ: Translations = {
   geomagneticKp: 'Geomaqnit aktivlik (Kp)',
   solarWindSpeed: 'Günəş küləyinin sürəti',
   interplanetaryBz: 'Planetlərarası sahə Bz',
-  l1Footnote: 'Günəş istiqamətində ~1.5 milyon km məsafədə, L1 nöqtəsində ölçülür. Güclü mənfi Bz və sürətli külək qütb parıltısını yaradır.',
+  l1Footnote: 'Günəş istiqamətində ~1,5 milyon km məsafədə, L1 nöqtəsində ölçülür. Güclü mənfi Bz və sürətli külək qütb parıltısını yaradır.',
 
   chart24hAgo: '24 saat əvvəl',
   chart7Days: '7 gün',
@@ -872,7 +908,7 @@ const AZ: Translations = {
   quakeSignificance: 'Əhəmiyyətlilik',
   quakeEnergyReleased: 'Ayrılan enerji',
   quakeUsgsPage: 'USGS hadisə səhifəsi',
-  quakeFootnote: 'Enerji Qutenberq–Rixter düsturu ilə hesablanır: log E = 1.5M + 4.8 (coul).',
+  quakeFootnote: 'Enerji Qutenberq–Rixter düsturu ilə hesablanır: log E = 1,5M + 4,8 (coul).',
   quakeToastTitle: (mag) => `M${mag} zəlzələ`,
 
   eventLastObserved: 'Son müşahidə',
@@ -896,11 +932,11 @@ const AZ: Translations = {
   jwstKicker: 'NASA · ESA · CSA · Günəş–Yer L2 halo orbiti',
   jwstDistance: 'Yerdən məsafə',
   jwstOrbit: 'Mövqe',
-  jwstOrbitVal: 'Günəş–Yer L2 (~1.5 mln km)',
+  jwstOrbitVal: 'Günəş–Yer L2 (~1,5 mln km)',
   jwstSunshield: 'Günəş qalxanı istiqaməti',
   jwstSunshieldVal: 'Günəş və Yerə tərəf',
   jwstFootnote:
-    'Yerin gecə tərəfindən ~1.5 milyon km uzaqlıqda, Günəş–Yer L2 nöqtəsi ətrafında dövr edir. Beşqatlı Kapton günəş qalxanı qızıl əsas güzgünü ~40 K temperaturda saxlamaq üçün daim Günəşə və Yerə yönəlir.',
+    'Yerin gecə tərəfindən ~1,5 milyon km uzaqlıqda, Günəş–Yer L2 nöqtəsi ətrafında dövr edir. Beşqatlı Kapton günəş qalxanı qızıl əsas güzgünü ~40 K temperaturda saxlamaq üçün daim Günəşə və Yerə yönəlir.',
 
   aircraftRegisteredIn: (icao, country) => `ICAO ${icao} · qeydiyyat: ${country}`,
   aircraftAltitude: 'Hündürlük',
@@ -946,7 +982,7 @@ const AZ: Translations = {
   warpPauseTitle: 'Vaxtı dayandır',
   warp1hPerSec: '1 s/san',
   warpRunAtTitle: (label) => `Vaxtı ${label} sürətilə oynat`,
-  timelineLiveSummary: (count) => `Canlı · son 7 gündə ${count} M2.5+ zəlzələ`,
+  timelineLiveSummary: (count) => `Canlı · son 7 gündə ${count} M2,5+ zəlzələ`,
   timelineOffsetLabel: (stamp, sign, rel, rate) =>
     `${stamp} · indidən ${sign}${rel}${rate !== 1 ? ` · ${rate === 0 ? 'fasilə' : `${rate}× sürət`}` : ''}`,
   timelineUnitH: (v) => `${v} saat`,

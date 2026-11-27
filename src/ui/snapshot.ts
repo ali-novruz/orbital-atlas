@@ -5,7 +5,7 @@
  * editorial corner stamp (date, UTC clock, focus subject, coordinates, source) in AZ or EN.
  */
 import { h, ICONS, svgIcon } from './dom';
-import { utcClock, utcDate } from './format';
+import { fmtDate, fmtTime } from './format';
 import { onLangChange } from './i18n';
 import { trb } from './i18n-broadcast';
 
@@ -292,7 +292,7 @@ export class SnapshotController {
     ctx.fillStyle = '#cfd8e4';
     ctx.textBaseline = 'alphabetic';
     ctx.textAlign = 'left';
-    const eyebrow = `${tel.statusTag}   ·   ${utcDate(tel.timestampMs)}   ·   ${utcClock(tel.timestampMs)} UTC`;
+    const eyebrow = `${tel.statusTag}   ·   ${fmtDate(tel.timestampMs)}   ·   ${fmtTime(tel.timestampMs, true)}`;
     ctx.fillText(eyebrow, padX + dotR * 2 + Math.round(10 * k), eyebrowY);
 
     // Focus subject title (upright cartographic serif)

@@ -11,6 +11,7 @@
 import { BufferAttribute, BufferGeometry, Group, LineBasicMaterial, LineSegments, Matrix4, Vector3 } from 'three';
 import { DEG, latLonToLocal, localToLatLon } from '../../astro/astro';
 import { relief } from '../../globe/relief';
+import { getLang } from '../../ui/i18n';
 import { trg } from '../../ui/i18n-geo';
 import type { FrameCtx, Layer } from '../types';
 import { OBLIQUITY_DEG } from './math';
@@ -229,10 +230,11 @@ export class GraticuleLayer implements Layer {
     // Degree tick labels (30° steps from orbit, 15° steps when zoomed in)
     const step = camDist < 2.1 ? 15 : 30;
     const tickLon = Math.round(camLL.lon / step) * step;
+    const az = getLang() === 'az';
     for (let lat = -75; lat <= 75; lat += step) {
       if (lat === 0) continue;
       if (!frontEnough(lat, tickLon, 0.35)) continue;
-      const txt = `${Math.abs(lat)}°${lat > 0 ? 'N' : 'S'}`;
+      const txt = `${Math.abs(lat)}°${lat > 0 ? (az ? 'Şm' : 'N') : az ? 'C' : 'S'}`;
       out.push({ key: `grat-lat-${lat}`, cls: '.geo-deg', world: toWorld(lat, tickLon, 1.004), text: txt });
     }
 
@@ -240,7 +242,7 @@ export class GraticuleLayer implements Layer {
     for (let lon = -150; lon <= 180; lon += step) {
       if (lon === 0 || lon === 180) continue;
       if (!frontEnough(tickLat, lon, 0.35)) continue;
-      const txt = `${Math.abs(lon)}°${lon > 0 ? 'E' : 'W'}`;
+      const txt = `${Math.abs(lon)}°${lon > 0 ? (az ? 'Şq' : 'E') : az ? 'Q' : 'W'}`;
       out.push({ key: `grat-lon-${lon}`, cls: '.geo-deg', world: toWorld(tickLat, lon, 1.004), text: txt });
     }
 

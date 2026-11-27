@@ -473,6 +473,10 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
   const url = new URL(req.url ?? '/', 'http://local');
   if (!url.pathname.startsWith('/api/')) return false;
   const name = url.pathname.slice(5);
+  if (name === 'health') {
+    send(res, 200, 'application/json', Buffer.from('{"ok":true}'));
+    return true;
+  }
   if (await handlePlace(name, url, res, req)) return true;
   if (await handleClimate(name, url, res, req)) return true;
   if (await handleHuman(name, url, res, req)) return true;

@@ -307,7 +307,7 @@ const AZ: PhysioStrings = {
     ocean: 'Okean',
     type: 'Növ',
     location: 'Yerləşmə',
-    plates: 'Plitələr',
+    plates: 'Lövhələr',
   },
   mappedLength: 'Xəritədəki əsas məcra',
   mappedLengthNote: 'Burada çəkilmiş Natural Earth 1:10m ox xəttinin böyük dairə uzunluğu; ümumiləşdirilmiş xətlər ölçülmüş uzunluqdan qısa çıxır.',

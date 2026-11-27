@@ -242,9 +242,9 @@ const EN: ClimateStrings = {
 };
 
 const AZ: ClimateStrings = {
-  sectionTitle: 'İqlim və Biyomlar',
+  sectionTitle: 'İqlim və Biomlar',
   layerKoppen: 'İqlim qurşaqları (Köppen)',
-  layerBiomes: 'Təbii zonalar / Biyomlar',
+  layerBiomes: 'Təbii zonalar / Biomlar',
   layerWinds: 'Qlobal küləklər və hüceyrələr',
   layerProbe: 'Canlı hava və iqlim diaqramı',
   metaKoppen: '30',
@@ -257,7 +257,7 @@ const AZ: ClimateStrings = {
 
   dockAria: 'İqlimşünaslıq və biocoğrafiya idarəetməsi',
   tabKoppen: 'Köppen-Geyger',
-  tabBiomes: 'Biyomlar',
+  tabBiomes: 'Biomlar',
   tabWinds: 'Küləklər və Hüceyrələr',
   collapseBtn: 'Yığ',
   expandBtn: 'Aç',
@@ -266,8 +266,8 @@ const AZ: ClimateStrings = {
   opacityLabel: 'Şəffaflıq',
   allClasses: 'Hamısı',
   clickMapForClimate: 'Canlı hava və 12 aylıq iqlim diaqramı üçün kürədə istənilən nöqtəyə klikləyin.',
-  sourceKoppen: 'Beck et al. (2023) Scientific Data · 1991–2020 (0.1°)',
-  sourceBiomes: 'RESOLVE Ecoregions 2017 · WWF Quru Biyomları',
+  sourceKoppen: 'Beck et al. (2023) Scientific Data · 1991–2020 (0,1°)',
+  sourceBiomes: 'RESOLVE Ecoregions 2017 · WWF Quru Biomları',
   sourceWinds: 'Hedli–Ferrel–Qütb 3-hüceyrə modeli · Mövsümi muson və ITCZ',
   sourceOpenMeteo: 'Open-Meteo Canlı Proqnoz və ERA5 Reanaliz (2015–2024)',
 
@@ -314,7 +314,7 @@ const AZ: ClimateStrings = {
 
   probeTitle: 'İqlim və Hava Stansiyası',
   probeKicker: 'Canlı Open-Meteo + ERA5 12 aylıq iqlim diaqramı',
-  probeHint: 'Canlı hava durumu, Köppen iqlimi, biyom və 12 aylıq klimatogramı görmək üçün Yer kürəsində istənilən nöqtəyə klikləyin.',
+  probeHint: 'Canlı hava şəraiti, Köppen iqlimi, biom və 12 aylıq klimatogramı görmək üçün Yer kürəsində istənilən nöqtəyə klikləyin.',
   probeToastTitle: 'İqlim ölçmə rejimi aktivdir',
   probeToastSub: 'Canlı hava və 12 aylıq iqlim diaqramı üçün Yer üstündə istənilən nöqtəyə klikləyin',
   quickRegions: 'İqlim bölgəsinə keç',
@@ -346,9 +346,9 @@ const AZ: ClimateStrings = {
   wettestMonth: 'Ən yağışlı',
   driestMonth: 'Ən quraq',
   koppenHere: 'Köppen-Geyger iqlimi',
-  biomeHere: 'Təbii zona / biyom',
+  biomeHere: 'Təbii zona / biom',
   oceanZone: 'Açıq okean / dəniz səthi',
-  oceanNote: 'Köppen-Geyger və quru biyomları materik və adaları əhatə edir; okean üzərində canlı Open-Meteo hava və ERA5 iqlim diaqramı işləyir.',
+  oceanNote: 'Köppen-Geyger və quru biomları materik və adaları əhatə edir; okean üzərində canlı Open-Meteo hava və ERA5 iqlim diaqramı işləyir.',
   flyToPoint: 'Nöqtəyə yaxınlaş',
   cacheLive: 'Canlı',
   cacheHit: 'Keş',

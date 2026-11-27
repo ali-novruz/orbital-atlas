@@ -36,6 +36,7 @@ export function svgIcon(path: string, size = 14) {
 }
 
 export const ICONS = {
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3l1.8 1.8M16.9 16.9l1.8 1.8M5.3 18.7l1.8-1.8M16.9 7.1l1.8-1.8"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="m19.5 19.5-4.2-4.2"/>',
   sound: '<path d="M4 9.5v5h4l5 4v-13l-5 4H4z"/><path d="M16 9.5a3.8 3.8 0 0 1 0 5M18.5 7a7.2 7.2 0 0 1 0 10"/>',
   mute: '<path d="M4 9.5v5h4l5 4v-13l-5 4H4z"/><path d="m16.5 9.5 5 5M21.5 9.5l-5 5"/>',

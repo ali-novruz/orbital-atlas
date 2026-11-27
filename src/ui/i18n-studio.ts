@@ -59,6 +59,8 @@ export interface StudioStrings {
   quizBestScore: string;
   quizBestStreak: string;
   quizNoRecord: string;
+  /** Heading of the records box: they are kept per category AND per round length. */
+  quizRecordFor: (category: string, n: number) => string;
 
   // Active quiz HUD
   quizQuestionOf: (cur: number, total: number) => string;
@@ -66,6 +68,14 @@ export interface StudioStrings {
   quizStreakLabel: string;
   quizClickGlobePrompt: string;
   quizHintBtn: string;
+  /** Cost badge on the hint button, e.g. "−30%" (pct already formatted). */
+  quizHintCost: (pct: string) => string;
+  quizHintCostTitle: (cost: string) => string;
+  quizHintUsedNote: (cost: string) => string;
+  /** Feedback line: points taken off for the hint (already formatted). */
+  quizHintPenalty: (pts: string) => string;
+  /** The round's scoring data could not load. */
+  quizDataError: (detail: string) => string;
   quizSkipBtn: string;
   quizNextBtn: string;
   quizFinishBtn: string;
@@ -79,9 +89,13 @@ export interface StudioStrings {
   verdictMiss: string;
   verdictSkipped: string;
   quizDistanceExact: string;
-  quizDistanceInside: string;
+  quizDistanceInsideCountry: string;
+  quizDistanceInsideArea: string;
+  /** Polygon targets: distance from the click to the outline. */
+  quizDistanceOutside: (km: string) => string;
+  /** Line / point targets: distance from the click to the feature. */
   quizDistanceOff: (km: string) => string;
-  quizPointsEarned: (pts: number) => string;
+  quizPointsEarned: (pts: string) => string;
   quizDidYouKnow: string;
   quizYourGuess: string;
   quizCorrectSpot: string;
@@ -162,12 +176,18 @@ const EN: StudioStrings = {
   quizBestScore: 'Best score',
   quizBestStreak: 'Best streak',
   quizNoRecord: '—',
+  quizRecordFor: (category, n) => `Records · ${category} · ${n} questions`,
 
   quizQuestionOf: (cur, total) => `Question ${cur} / ${total}`,
   quizScoreLabel: 'Score',
   quizStreakLabel: 'Streak',
   quizClickGlobePrompt: 'Rotate the 3D globe and click to place your pin',
   quizHintBtn: 'Hint',
+  quizHintCost: (pct) => `−${pct}%`,
+  quizHintCostTitle: (cost) => `Showing the hint costs ${cost.replace('−', '')} of this question’s points`,
+  quizHintUsedNote: (cost) => `Hint used: this answer scores ${cost.replace('−', '')} less.`,
+  quizHintPenalty: (pts) => `hint −${pts} pts`,
+  quizDataError: (detail) => `Scoring data failed to load, so answers cannot be checked. Quit and start again. (${detail})`,
   quizSkipBtn: 'Reveal answer',
   quizNextBtn: 'Next question',
   quizFinishBtn: 'View results',
@@ -180,7 +200,9 @@ const EN: StudioStrings = {
   verdictMiss: 'Missed — flying to the location',
   verdictSkipped: 'Answer revealed',
   quizDistanceExact: 'Direct hit!',
-  quizDistanceInside: 'Inside the border — exact match!',
+  quizDistanceInsideCountry: 'Inside the border',
+  quizDistanceInsideArea: 'Inside the outline',
+  quizDistanceOutside: (km) => `${km} km outside`,
   quizDistanceOff: (km) => `${km} km away`,
   quizPointsEarned: (pts) => `+${pts} pts`,
   quizDidYouKnow: 'Geography note',
@@ -234,7 +256,7 @@ const AZ: StudioStrings = {
   },
   modeHints: {
     space: 'Peyklər, canlı Yer axınları, Günəş, buraxılışlar və yaxın kosmos',
-    geo: 'Kartoqrafiya, fiziki relyef, iqlim, biyomlar, ölkələr və ticarət yolları',
+    geo: 'Kartoqrafiya, fiziki relyef, iqlim, biomlar, ölkələr və ticarət yolları',
     studio: 'Müəllim və şagirdlər üçün interaktiv 3D dərs turları və xəritə quizi',
   },
 
@@ -277,7 +299,7 @@ const AZ: StudioStrings = {
     capitals: { label: 'Paytaxtlar', desc: 'Dünya və region paytaxtlarının yerini dəqiq göstərin' },
     'mountains-rivers': { label: 'Dağlar və Çaylar', desc: 'Zirvələr, dağ sistemləri, böyük çaylar və göllər' },
     'straits-seas': { label: 'Boğazlar, Kanallar və Dənizlər', desc: 'Strateji dəniz boğazları, kanallar və dənizlər' },
-    'climate-biomes': { label: 'İqlim və Biyomlar', desc: 'Köppen zonaları, səhralar, musonlar və təbii zonalar' },
+    'climate-biomes': { label: 'İqlim və Biomlar', desc: 'Köppen zonaları, səhralar, musonlar və təbii zonalar' },
   },
   quizRoundsLabel: 'Sual sayı',
   quizQuestionsUnit: (n) => `${n} sual`,
@@ -285,12 +307,18 @@ const AZ: StudioStrings = {
   quizBestScore: 'Ən yüksək bal',
   quizBestStreak: 'Ən uzun seriya',
   quizNoRecord: '—',
+  quizRecordFor: (category, n) => `Rekordlar · ${category} · ${n} sual`,
 
   quizQuestionOf: (cur, total) => `Sual ${cur} / ${total}`,
   quizScoreLabel: 'Bal',
   quizStreakLabel: 'Seriya',
   quizClickGlobePrompt: '3D qlobusu fırladın və cavab üçün üzərinə klikləyin',
-  quizHintBtn: 'İpucu',
+  quizHintBtn: 'İşarə',
+  quizHintCost: (pct) => `−${pct}%`,
+  quizHintCostTitle: (cost) => `İşarəyə baxmaq bu sualın balının ${cost.replace('−', '')}-ni aparır`,
+  quizHintUsedNote: (cost) => `İşarə istifadə olundu: bu cavabın balı ${cost.replace('−', '')} az olacaq.`,
+  quizHintPenalty: (pts) => `işarə −${pts} bal`,
+  quizDataError: (detail) => `Qiymətləndirmə məlumatları yüklənmədi, cavablar yoxlana bilmir. Quizdən çıxıb yenidən başlayın. (${detail})`,
   quizSkipBtn: 'Cavabı göstər',
   quizNextBtn: 'Növbəti sual',
   quizFinishBtn: 'Nəticələrə bax',
@@ -303,7 +331,9 @@ const AZ: StudioStrings = {
   verdictMiss: 'Səhv — doğru yerə uçuruq',
   verdictSkipped: 'Doğru cavab göstərildi',
   quizDistanceExact: 'Tam dəqiq!',
-  quizDistanceInside: 'Ölkə sərhədi daxilində — tam dəqiq!',
+  quizDistanceInsideCountry: 'Ölkə sərhədi daxilində',
+  quizDistanceInsideArea: 'Konturun daxilində',
+  quizDistanceOutside: (km) => `${km} km kənarda`,
   quizDistanceOff: (km) => `${km} km məsafə`,
   quizPointsEarned: (pts) => `+${pts} bal`,
   quizDidYouKnow: 'Öyrədici qeyd',
@@ -329,7 +359,7 @@ const AZ: StudioStrings = {
   layerNames: {
     graticule: 'Dərəcə toru',
     timezones: 'Saat qurşaqları',
-    seasons: '23.5° Fəsillər',
+    seasons: '23,5° Fəsillər',
     measure: 'Yüksəklik profili',
     tectonics: 'Tektonik lövhələr',
     quakes: 'Canlı zəlzələlər',
@@ -339,7 +369,7 @@ const AZ: StudioStrings = {
     currents: 'Okean cərəyanları',
     interior: 'Yerin daxili quruluşu',
     koppen: 'Köppen iqlimi',
-    biomes: 'Biyomlar',
+    biomes: 'Biomlar',
     winds: 'Küləklər və hüceyrələr',
     political: 'Siyasi xəritə',
     cities: 'Şəhərlər',

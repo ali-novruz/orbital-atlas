@@ -26,7 +26,7 @@ import type { MeasureLayer, ProfileSample } from '../layers/geo/measure';
 import type { SeasonsLayer } from '../layers/geo/seasons';
 import type { TimeZoneLayer } from '../layers/geo/timezones';
 import { h, ICONS, svgIcon } from './dom';
-import { latLon, nf0, nf1 } from './format';
+import { fmtFixed, fmtSigned, latLon, nf0, nf1 } from './format';
 import { getLang, onLangChange } from './i18n';
 import { trg } from './i18n-geo';
 
@@ -257,7 +257,7 @@ export class GeoDock {
       const absMin = Math.round(Math.abs(diffMin));
       const fmtM = absMin >= 60 ? `${Math.floor(absMin / 60)}${s.unitH} ${absMin % 60}${s.unitM}` : `${absMin}${s.unitM}`;
       deltaEl.textContent = absMin < 1 ? s.tzExact : diffMin > 0 ? s.tzAhead(fmtM) : s.tzBehind(fmtM);
-      eotEl.textContent = `${eotMin >= 0 ? '+' : '−'}${Math.abs(eotMin).toFixed(1)} ${s.unitM}`;
+      eotEl.textContent = `${fmtSigned(eotMin, 1)} ${s.unitM}`;
     };
     this.liveFns.push(updateClocks);
 
@@ -412,8 +412,8 @@ export class GeoDock {
                 ? s.zenithNorth
                 : s.zenithSouth;
 
-      subsolarEl.textContent = `${absSub.toFixed(1)}°${ns} (${zoneName})`;
-      noonEl.textContent = `${info.noonAltitudeDeg.toFixed(1)}°`;
+      subsolarEl.textContent = `${fmtFixed(absSub, 1)}°${ns} (${zoneName})`;
+      noonEl.textContent = `${fmtFixed(info.noonAltitudeDeg, 1)}°`;
       dayTxtEl.textContent = `${s.seasonDaylight}: ${formatDurationHM(info.daylightHours, s.unitH, s.unitM)}`;
       nightTxtEl.textContent = `${s.seasonNight}: ${formatDurationHM(info.nightHours, s.unitH, s.unitM)}`;
       dayBarFill.style.width = `${(info.daylightHours / 24) * 100}%`;
@@ -459,7 +459,7 @@ export class GeoDock {
         h('span.dim', {}, `${s.seasonSubsolarLat}: `),
         subsolarEl,
         h('span.dim', {}, '·'),
-        h('span.dim.num', {}, `${s.seasonAxialTilt}: ${OBLIQUITY_DEG.toFixed(2)}°`),
+        h('span.dim.num', {}, `${s.seasonAxialTilt}: ${fmtFixed(OBLIQUITY_DEG, 2)}°`),
       ),
     );
 

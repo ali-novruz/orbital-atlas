@@ -210,9 +210,11 @@ export class SatelliteLayer implements Layer {
     }
   }
 
+  private lastEpochAsked = -1;
   private requestTick() {
     if (this.pending) return;
     this.pending = true;
+    this.lastEpochAsked = this.epoch;
     this.worker.postMessage({ type: 'tick', time: this.nowFn(), epoch: this.epoch });
   }
 
@@ -443,7 +445,12 @@ export class SatelliteLayer implements Layer {
     // hold the last state until the worker answers for the new time (typically one frame later).
     this.mat.uniforms.uDt.value = Math.abs(dt) > 900 ? 0 : dt;
     this.mat.uniforms.uSunDir.value.copy(ctx.sunDir);
-    this.requestTick();
+    // The shader extrapolates every point from its velocity, which stays sub-pixel for well over a second of
+    // simulated time: re-propagate (SGP4 for ~10k objects) only when the state is that old, far less often while
+    // the layer is hidden (Geography, sky-watch bookkeeping), never in a background tab or after a clock jump wait.
+    const maxAgeMs = this.visible ? 1500 : 20_000;
+    const epochStale = this.lastEpochAsked !== this.epoch;
+    if (!document.hidden && (epochStale || Math.abs(ctx.now - this.stateTime) > maxAgeMs)) this.requestTick();
     // Refresh the selected orbit occasionally (perturbations / time warp).
     if (this.selected >= 0 && Math.abs(dt) < 5 && ctx.t % 20 < ctx.dt) {
       this.worker.postMessage({ type: 'orbit', index: this.selected, time: ctx.now });

@@ -14,7 +14,8 @@
     "qa:studio": "node scripts/verify_studio.mjs",
     "qa:human": "node scripts/verify_human.mjs",
     "qa:climate": "node scripts/verify_climate.mjs",
-    "qa:physio": "node scripts/verify_physio.mjs auto shots/physio"
+    "qa:physio": "node scripts/verify_physio.mjs auto shots/physio",
+    "qa:p0": "node scripts/verify_p0.mjs shots/p0"
   },
   "type": "module",
   "dependencies": {

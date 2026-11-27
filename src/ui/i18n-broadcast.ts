@@ -294,7 +294,7 @@ const AZ: BroadcastStrings = {
   issSunriseSummary: (alt, spd) => `${alt} km hündürlükdə və ${spd} km/s sürətlə gecə–gündüz sərhədini keçir; Günəş şüaları panelləri işıqlandırır.`,
   issSunsetSummary: (alt, spd) => `${alt} km hündürlükdə və ${spd} km/s sürətlə alaqaranlıq üfüqünü aşaraq orbital gecəyə daxil olur.`,
   issDaylightSummary: (alt, spd, nextMin) => `${alt} km hündürlükdə (${spd} km/s) işıqlı yarımkürə üzərindən uçur. Növbəti gecəyə ~${nextMin} dəq.`,
-  issNightSummary: (alt, spd, nextMin) => `${alt} km hündürlükdə (${spd} km/s) Yerin gecə tərəfi üzərindən süzür. Növbəti gün doğumuna ~${nextMin} dəq.`,
+  issNightSummary: (alt, spd, nextMin) => `${alt} km hündürlükdə (${spd} km/s) Yerin gecə tərəfi üzərindən süzür. Növbəti gün çıxana ~${nextMin} dəq.`,
   metricAlt: 'HÜNDÜRLÜK',
   metricSpeed: 'SÜRƏT',
   metricLight: 'İŞIQLANMA',

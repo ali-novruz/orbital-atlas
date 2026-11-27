@@ -19,7 +19,7 @@ import {
   type KoppenGroup,
 } from '../layers/climate/catalog';
 import { h, ICONS, svgIcon } from './dom';
-import { latLon, nf0, nf1 } from './format';
+import { fmtFixed, latLon, nf0, nf1 } from './format';
 import { getLang, onLangChange } from './i18n';
 import { compass16, trc } from './i18n-climate';
 import { normalsMissingTitle, upstreamReason } from './upstream-msg';
@@ -611,10 +611,10 @@ export function climateDossier(atlas: ClimateAtlas, hooks: ClimateDossierHooks):
   } else if (p.api?.current) {
     const c = p.api.current;
     const wmo = wmoWeather(c.weatherCode, lang);
-    const tempTxt = c.temperatureC != null ? `${c.temperatureC.toFixed(1)}°C` : '—';
-    const feelsTxt = c.apparentTempC != null ? s.feelsLike(`${c.apparentTempC.toFixed(1)}°C`) : '';
+    const tempTxt = c.temperatureC != null ? `${fmtFixed(c.temperatureC, 1)}°C` : '—';
+    const feelsTxt = c.apparentTempC != null ? s.feelsLike(`${fmtFixed(c.apparentTempC, 1)}°C`) : '';
     const windKmh = c.windSpeedKmh != null ? `${nf1.format(c.windSpeedKmh)} km/h` : '—';
-    const windMs = c.windSpeedKmh != null ? `${(c.windSpeedKmh / 3.6).toFixed(1)} m/s` : '';
+    const windMs = c.windSpeedKmh != null ? `${fmtFixed(c.windSpeedKmh / 3.6, 1)} m/s` : '';
     const dirCompass = compass16(c.windDirDeg, lang);
     const dirDeg = c.windDirDeg != null ? `${Math.round(c.windDirDeg)}°` : '';
     // Meteorological wind direction = FROM which wind blows; arrow points where wind blows TO (deg + 180)
@@ -670,7 +670,7 @@ export function climateDossier(atlas: ClimateAtlas, hooks: ClimateDossierHooks):
           'div.clim-stat',
           {},
           h('span.cs-k', {}, s.precipNowLabel),
-          h('span.cs-v.num', {}, c.precipitationMm != null ? `${c.precipitationMm.toFixed(1)} mm` : '—'),
+          h('span.cs-v.num', {}, c.precipitationMm != null ? `${fmtFixed(c.precipitationMm, 1)} mm` : '—'),
           h('span.cs-sub.num', {}, c.windGustsKmh != null ? `${s.gustsLabel} ${nf0.format(Math.round(c.windGustsKmh))} km/h` : ''),
         ),
       ),
@@ -800,9 +800,9 @@ function buildClimatogramSection(normals: ClimateNormalsData): HTMLElement {
         const m = normals.months[hoverIdx];
         hoverEl.textContent = s.chartHoverFmt(
           s.monthsFull[hoverIdx],
-          m.tMean.toFixed(1),
-          m.tMin.toFixed(1),
-          m.tMax.toFixed(1),
+          fmtFixed(m.tMean, 1),
+          fmtFixed(m.tMin, 1),
+          fmtFixed(m.tMax, 1),
           nf0.format(Math.round(m.precipMm)),
         );
       } else {
@@ -829,9 +829,9 @@ function buildClimatogramSection(normals: ClimateNormalsData): HTMLElement {
   const summary = h(
     'div.clim-summary.num',
     {},
-    h('div', {}, h('span.muted', {}, s.annualMeanT), h('b', {}, `${normals.annualTempC.toFixed(1)}°C`)),
+    h('div', {}, h('span.muted', {}, s.annualMeanT), h('b', {}, `${fmtFixed(normals.annualTempC, 1)}°C`)),
     h('div', {}, h('span.muted', {}, s.annualPrecip), h('b', {}, `${nf0.format(normals.annualPrecipMm)} mm`)),
-    h('div', {}, h('span.muted', {}, s.tempAmplitude), h('b', {}, `${normals.tempRangeC.toFixed(1)}°C`)),
+    h('div', {}, h('span.muted', {}, s.tempAmplitude), h('b', {}, `${fmtFixed(normals.tempRangeC, 1)}°C`)),
     h(
       'div',
       {},

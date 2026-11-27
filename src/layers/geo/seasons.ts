@@ -24,6 +24,7 @@ import {
 } from 'three';
 import { DEG, latLonToLocal } from '../../astro/astro';
 import { relief } from '../../globe/relief';
+import { fmtFixed } from '../../ui/format';
 import { getLang } from '../../ui/i18n';
 import { trg } from '../../ui/i18n-geo';
 import type { FrameCtx, Layer } from '../types';
@@ -189,15 +190,19 @@ export class SeasonsLayer implements Layer {
   }
 
   setCustomPoint(lat: number, lon: number) {
-    const ns = lat >= 0 ? 'N' : 'S';
-    const ew = lon >= 0 ? 'E' : 'W';
-    const coord = `${Math.abs(lat).toFixed(1)}°${ns}, ${Math.abs(lon).toFixed(1)}°${ew}`;
+    // The city record stores both names up front, so each language is built explicitly (not via getLang()).
+    const coord = (az: boolean) => {
+      const ns = lat >= 0 ? (az ? 'Şm' : 'N') : az ? 'C' : 'S';
+      const ew = lon >= 0 ? (az ? 'Şq' : 'E') : az ? 'Q' : 'W';
+      const f = (v: number) => (az ? Math.abs(v).toFixed(1).replace('.', ',') : Math.abs(v).toFixed(1));
+      return `${f(lat)}° ${ns}, ${f(lon)}° ${ew}`;
+    };
     this.city = {
       id: 'custom',
       lat,
       lon,
-      nameEn: coord,
-      nameAz: coord,
+      nameEn: coord(false),
+      nameAz: coord(true),
     };
     this.onChange?.();
   }
@@ -336,12 +341,13 @@ export class SeasonsLayer implements Layer {
 
     // Subsolar label
     const subWorld = this.lastSunBody.clone().multiplyScalar(1.06).applyMatrix4(earthMatrix);
-    const ns = this.lastSubsolar.lat >= 0 ? 'N' : 'S';
+    const az = getLang() === 'az';
+    const ns = this.lastSubsolar.lat >= 0 ? (az ? 'Şm' : 'N') : az ? 'C' : 'S';
     out.push({
       key: 'sea-subsolar',
       cls: '.geo-pin',
       world: subWorld,
-      text: `${s.subsolar} · ${Math.abs(this.lastSubsolar.lat).toFixed(1)}°${ns}`,
+      text: `${s.subsolar} · ${fmtFixed(Math.abs(this.lastSubsolar.lat), 1)}° ${ns}`,
       color: '#ffd166',
     });
 

@@ -4,7 +4,7 @@ import type { Pass } from '../sky/passes';
 import { PASS_COLORS } from '../sky/scene';
 import { PASS_HOURS, type SkyWatch } from '../sky/watch';
 import { h, ICONS, svgIcon } from './dom';
-import { dur, latLon, nf0 } from './format';
+import { dur, fmtFixed, latLon, nf0 } from './format';
 import { compassPoint, darkness, trs } from './i18n-sky';
 
 export interface PlaceHooks {
@@ -46,11 +46,11 @@ export function placeDossier(w: SkyWatch, hooks: PlaceHooks, live: (fn: () => vo
     const zone = w.zoneLabel(now);
     t.textContent = `${w.localTime(now, 'dayhms')}${zone === 'UTC' ? '' : ` ${zone}`}`;
     const alt = w.sunAlt(now);
-    sun.textContent = s.sunAlt(alt.toFixed(1), s.dark[darkness(alt)]);
+    sun.textContent = s.sunAlt(fmtFixed(alt, 1), s.dark[darkness(alt)]);
     const m = w.moonAltAz(now);
     const ms = moonState(new Date(now));
     const phase = moonPhaseName(ms.phaseAngle, moonWaxing(new Date(now)));
-    moon.textContent = `${m.alt > 0 ? `${compassPoint(m.az)} ${m.alt.toFixed(0)}°` : s.belowHorizon} · ${phase} ${Math.round(ms.fraction * 100)}%`;
+    moon.textContent = `${m.alt > 0 ? `${compassPoint(m.az)} ${fmtFixed(m.alt, 0)}°` : s.belowHorizon} · ${phase} ${Math.round(ms.fraction * 100)}%`;
   });
   wrap.append(dl);
 
@@ -82,7 +82,7 @@ function passRow(w: SkyWatch, p: Pass, hooks: PlaceHooks, live: (fn: () => void)
     const now = hooks.now();
     when.textContent = p.start.t <= now ? s.passNow : p.start.t - now < 60_000 ? s.passIn(s.seconds(Math.ceil((p.start.t - now) / 1000))) : s.passIn(dur(p.start.t - now));
   });
-  const mins = ((p.end.t - p.start.t) / 60000).toFixed(1);
+  const mins = fmtFixed((p.end.t - p.start.t) / 60000, 1);
   const clouds = w.cloudAt(p.max.t);
   const day = w.localTime(p.start.t, 'day');
   const tm = (ms: number) => w.localTime(ms, 'hms');

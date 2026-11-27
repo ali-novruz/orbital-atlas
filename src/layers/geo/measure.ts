@@ -24,6 +24,7 @@ import {
 } from 'three';
 import { latLonToLocal, localToLatLon } from '../../astro/astro';
 import { relief } from '../../globe/relief';
+import { nf0 } from '../../ui/format';
 import { getLang } from '../../ui/i18n';
 import type { FrameCtx, Layer } from '../types';
 import type { GeoLabelItem } from './graticule';
@@ -439,8 +440,7 @@ export class MeasureLayer implements Layer {
   }
 }
 
-const NF = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
-const signed = (m: number) => `${m > 0 ? '+' : m < 0 ? '−' : ''}${NF.format(Math.abs(Math.round(m)))} m`;
+const signed = (m: number) => `${m > 0 ? '+' : m < 0 ? '−' : ''}${nf0.format(Math.abs(Math.round(m)))} m`;
 
 /**
  * Pin text. A named place with a surveyed height shows that height (the figure lessons quote); every other value is

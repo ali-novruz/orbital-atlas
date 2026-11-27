@@ -1,8 +1,9 @@
 /**
  * 3D Visual Overlay Layer for the Geography Studio:
  *  - Lesson spotlight beacon (pulsing golden ring + vertical pin on the 3D Earth)
- *  - Quiz feedback: guess pin (coral/amber/emerald), target beacon (emerald), and an animated
- *    3D great-circle error arc connecting the user's guess to the true geographic location.
+ *  - Quiz feedback: guess pin (coral/amber/emerald), target beacon (emerald), an animated
+ *    3D great-circle error arc connecting the user's guess to the true geographic location, and the
+ *    outline that was actually scored (range / desert / biome / climate zone polygon, river / canal line).
  */
 import {
   AdditiveBlending,
@@ -11,6 +12,8 @@ import {
   Color,
   DoubleSide,
   Group,
+  LineBasicMaterial,
+  LineSegments,
   Mesh,
   MeshBasicMaterial,
   Quaternion,
@@ -124,6 +127,9 @@ export class StudioOverlayLayer implements Layer {
 
   private arcMat: ShaderMaterial;
   private arcMesh: Mesh | null = null;
+  private outlineSrc: { lines: [number, number][][]; closed: boolean } | null = null;
+  private outlineMat = new LineBasicMaterial({ color: 0x6ff0a8, transparent: true, opacity: 0.95, depthWrite: false });
+  private outlineMesh: LineSegments | null = null;
   private grow = 0;
 
   constructor() {
@@ -199,7 +205,76 @@ export class StudioOverlayLayer implements Layer {
 
   private arcEndPin: { lat: number; lon: number } | null = null;
 
+  /**
+   * Draw the scored target geometry on the globe ([lon, lat] lines; closed = rings). Long edges are split into
+   * ≤ 0.5° great-circle steps so outlines hug the sphere.
+   */
+  setQuizOutline(lines: [number, number][][] | null, closed = true, color = '#6ff0a8') {
+    this.disposeOutline();
+    this.outlineSrc = lines && lines.length ? { lines, closed } : null;
+    this.outlineMat.color.set(color);
+    this.buildOutline();
+  }
+
+  private buildOutline() {
+    const src = this.outlineSrc;
+    if (!src) return;
+    const pos: number[] = [];
+    const push = (lon: number, lat: number) => {
+      latLonToLocal(lat, lon, relief.markerR(lat, lon, 1.0035), _p);
+      pos.push(_p.x, _p.y, _p.z);
+    };
+    for (const line of src.lines) {
+      const n = line.length;
+      const edges = src.closed ? n : n - 1;
+      for (let i = 0; i < edges; i++) {
+        const [lon0, lat0] = line[i];
+        const [lon1, lat1] = line[(i + 1) % n];
+        latLonToLocal(lat0, lon0, 1, _a);
+        latLonToLocal(lat1, lon1, 1, _b);
+        const ang = Math.acos(Math.max(-1, Math.min(1, _a.dot(_b))));
+        const steps = Math.max(1, Math.ceil(ang / ((0.5 * Math.PI) / 180)));
+        const sinA = Math.sin(ang);
+        let pLon = lon0;
+        let pLat = lat0;
+        for (let k = 1; k <= steps; k++) {
+          const u = k / steps;
+          let lat: number;
+          let lon: number;
+          if (sinA < 1e-9) {
+            lat = lat1;
+            lon = lon1;
+          } else {
+            _s.copy(_a).multiplyScalar(Math.sin((1 - u) * ang) / sinA).addScaledVector(_b, Math.sin(u * ang) / sinA).normalize();
+            lat = (Math.asin(Math.max(-1, Math.min(1, _s.y))) * 180) / Math.PI;
+            lon = (Math.atan2(-_s.z, _s.x) * 180) / Math.PI;
+          }
+          push(pLon, pLat);
+          push(lon, lat);
+          pLon = lon;
+          pLat = lat;
+        }
+      }
+    }
+    const g = new BufferGeometry();
+    g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+    this.outlineMesh = new LineSegments(g, this.outlineMat);
+    this.outlineMesh.frustumCulled = false;
+    this.outlineMesh.renderOrder = 14;
+    this.group.add(this.outlineMesh);
+  }
+
+  private disposeOutline() {
+    if (this.outlineMesh) {
+      this.group.remove(this.outlineMesh);
+      this.outlineMesh.geometry.dispose();
+      this.outlineMesh = null;
+    }
+  }
+
   clearAll() {
+    this.outlineSrc = null;
+    this.disposeOutline();
     this.spotlightPin = null;
     this.guessPin = null;
     this.targetPin = null;
@@ -213,6 +288,10 @@ export class StudioOverlayLayer implements Layer {
   }
 
   rebuild() {
+    if (this.outlineSrc) {
+      this.disposeOutline();
+      this.buildOutline();
+    }
     if (this.guessPin && this.arcEndPin) {
       this.disposeArc();
       this.buildArc(this.guessPin, this.arcEndPin, false);
@@ -222,6 +301,7 @@ export class StudioOverlayLayer implements Layer {
   dispose() {
     this.clearAll();
     this.arcMat.dispose();
+    this.outlineMat.dispose();
     for (const b of [this.spotBeacon, this.guessBeacon, this.targetBeacon]) {
       b.dot.geometry.dispose();
       (b.dot.material as MeshBasicMaterial).dispose();

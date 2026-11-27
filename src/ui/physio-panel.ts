@@ -18,7 +18,7 @@ import {
 } from '../layers/physio/data';
 import { INTERIOR, rOf, volumeShare, type InteriorLayer, type LayerId } from '../globe/interior';
 import { h } from './dom';
-import { latLon, nf0, nf1 } from './format';
+import { fmtFixed, latLon, nf0, nf1 } from './format';
 import { getLang } from './i18n';
 import { trp } from './i18n-physio';
 
@@ -148,7 +148,7 @@ export function fmtNum(k: NumFact, v: number): string {
     case 'maxDepthM':
       return `${nf0.format(v)} m`;
     case 'speedMs':
-      return `${v < 1 ? v.toFixed(2) : nf1.format(v)} m/s`;
+      return `${v < 1 ? fmtFixed(v, 2) : nf1.format(v)} m/s`;
     case 'transportSv':
       return `${nf0.format(v)} Sv`;
     case 'opened':
@@ -352,7 +352,7 @@ export interface InteriorUiHooks {
 }
 
 const fmtRange = (a: number, b: number, f: (x: number) => string, unit: string) => (a === b ? `${f(a)} ${unit}` : `${f(a)} – ${f(b)} ${unit}`);
-const f2 = (x: number) => (Math.abs(x) >= 100 ? nf0.format(x) : x.toFixed(x % 1 === 0 ? 0 : 2).replace(/0$/, ''));
+const f2 = (x: number) => (Math.abs(x) >= 100 ? nf0.format(x) : fmtFixed(x, x % 1 === 0 ? 0 : 2).replace(/([.,]\d)0$/, '$1'));
 
 function scaleBar(selected: LayerId | null, hooks: InteriorUiHooks) {
   // Radius bar: centre on the left, surface on the right, true proportions.

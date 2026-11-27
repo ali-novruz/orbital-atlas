@@ -7,7 +7,8 @@
  *  - only URLs that appear in the current news / launches / crew payloads are fetched (no open proxy);
  *  - every hop (≤ 3 redirects, each re-checked) must resolve to a public address, and the socket connects to the
  *    address that was checked (validated `lookup`), so neither a redirect nor DNS rebinding reaches internal hosts;
- *  - the body must really be an image (JPEG / PNG / GIF / WebP / AVIF magic bytes, ≤ 8 MB) and arrive within 15 s;
+ *  - the body must really be an image (JPEG / PNG / GIF / WebP / AVIF magic bytes, ≤ 32 MB) and arrive within 15 s;
+ *    pictures over 8 MB (e.g. NASA's full-resolution originals) are re-encoded to a ≤ 1600 px WebP before caching;
  *  - ≤ 6 downloads at a time; good images stay in memory (LRU, ≤ 64 MB, 12 h) and go out with their remaining life;
  *  - a failure answers 204 No Content + X-Upstream-Error (a short code), so the page shows its "no picture" tile
  *    without a failed request. Gone / not-an-image is remembered for 30 min, transient errors for 5 min.
@@ -18,12 +19,16 @@ import http from 'node:http';
 import https from 'node:https';
 import { BlockList, isIP, type LookupFunction } from 'node:net';
 import type { ServerResponse } from 'node:http';
+import sharp from 'sharp';
 
 const UA = 'OrbitalAtlas/1.0 (news thumbnails)';
 const TTL = 12 * 3600_000;
 const GONE_TTL = 30 * 60_000;
 const TRANSIENT_TTL = 5 * 60_000;
+/** Largest picture sent as-is; anything bigger (up to MAX_DOWNLOAD) is downscaled with sharp first. */
 const MAX_BYTES = 8 * 1024 * 1024;
+const MAX_DOWNLOAD = 32 * 1024 * 1024;
+const MAX_EDGE = 1600;
 const MAX_TOTAL = 64 * 1024 * 1024;
 const MAX_FAILED = 500;
 const MAX_PARALLEL = 6;
@@ -102,14 +107,14 @@ function fetchOnce(u: URL, deadline: number): Promise<{ redirect: string } | { b
       }
       if (s === 404 || s === 410) return res.resume(), reject(new Fail('gone', String(s)));
       if (s < 200 || s >= 300) return res.resume(), reject(new Fail('http-error', String(s)));
-      if (Number(res.headers['content-length'] ?? 0) > MAX_BYTES) return res.destroy(), reject(new Fail('too-large', String(res.headers['content-length'])));
+      if (Number(res.headers['content-length'] ?? 0) > MAX_DOWNLOAD) return res.destroy(), reject(new Fail('too-large', String(res.headers['content-length'])));
       const chunks: Buffer[] = [];
       let n = 0;
       res.on('data', (c: Buffer) => {
         n += c.length;
-        if (n > MAX_BYTES) {
+        if (n > MAX_DOWNLOAD) {
           res.destroy();
-          reject(new Fail('too-large', `> ${MAX_BYTES}`));
+          reject(new Fail('too-large', `> ${MAX_DOWNLOAD}`));
         } else chunks.push(c);
       });
       res.on('end', () => resolve({ body: Buffer.concat(chunks, n) }));
@@ -135,7 +140,13 @@ async function download(start: string): Promise<{ body: Buffer; type: string }> 
     }
     const type = sniff(r.body);
     if (!type) throw new Fail('not-image', `${r.body.length} bytes`);
-    return { body: r.body, type };
+    if (r.body.length <= MAX_BYTES) return { body: r.body, type };
+    try {
+      const body = await sharp(r.body).rotate().resize({ width: MAX_EDGE, height: MAX_EDGE, fit: 'inside', withoutEnlargement: true }).webp({ quality: 80 }).toBuffer();
+      return { body, type: 'image/webp' };
+    } catch (e) {
+      throw new Fail('not-image', `downscale failed: ${(e as Error).message}`);
+    }
   }
   throw new Fail('redirects', `> ${MAX_HOPS}`);
 }

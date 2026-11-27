@@ -4,6 +4,7 @@
  * intersect and are both on top at their own centre, i.e. both actually visible) and overlapping globe labels.
  * Production server on an isolated %TEMP% copy of .cache/ (the repository's .cache/ is never touched).
  * Usage: node scripts/qa_e2e.mjs [outDir=shots/qa] [lang|viewport filters…]
+ * QA_BASE=https://… runs the same flows against a deployed site instead of a local production server.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -13,7 +14,7 @@ const outDir = process.argv[2] || 'shots/qa';
 const only = process.argv.slice(3);
 mkdirSync(outDir, { recursive: true });
 const PORT = 5223;
-const BASE = `http://localhost:${PORT}`;
+const BASE = process.env.QA_BASE?.replace(/\/$/, '') || `http://localhost:${PORT}`;
 
 const VIEWPORTS = {
   desktop: { viewport: { width: 1600, height: 900 }, deviceScaleFactor: 1 },
@@ -92,7 +93,7 @@ function inspect() {
   return { textRuns: textRuns.length, overlaps: [...new Set(overlaps)], chromeOverlaps, labels: labels.length, labelOverlaps, labelsUnderChrome, brokenImgs };
 }
 
-const server = await startServer(PORT);
+const server = process.env.QA_BASE ? { stop() {} } : await startServer(PORT);
 const browser = await launch();
 const report = {};
 const summary = [];
@@ -100,11 +101,17 @@ const summary = [];
 async function run(lang, vpName) {
   const ctx = await browser.newContext({ ...VIEWPORTS[vpName], locale: lang === 'az' ? 'az-AZ' : 'en-US' });
   const page = await ctx.newPage();
-  const issues = { console: [], http: [] };
+  const issues = { console: [], http: [], api: [] };
   page.on('console', (m) => m.type() === 'error' && issues.console.push(m.text()));
   page.on('pageerror', (e) => issues.console.push(`pageerror: ${e.message}`));
   page.on('requestfailed', (r) => !/ERR_ABORTED/.test(r.failure()?.errorText ?? '') && issues.http.push(`failed ${r.url()} ${r.failure()?.errorText}`));
-  page.on('response', (r) => r.status() >= 400 && issues.http.push(`${r.status()} ${r.url()}`));
+  page.on('response', async (r) => {
+    if (r.status() >= 400) issues.http.push(`${r.status()} ${r.url()}`);
+    const u = new URL(r.url());
+    if (!u.pathname.startsWith('/api/')) return;
+    const bytes = await r.body().then((b) => b.length).catch(() => null);
+    issues.api.push({ path: u.pathname + u.search, status: r.status(), bytes });
+  });
   const steps = {};
   const mobile = vpName === 'mobile';
   const tag = `${lang}-${vpName}`;
@@ -134,6 +141,8 @@ async function run(lang, vpName) {
   if (process.env.QA_DEBUG) await page.evaluate(() => (window.QA_DEBUG = 1));
   await page.waitForFunction(() => window.__atlas, null, { timeout: 60000 });
   await sleep(6000);
+  await page.waitForFunction(() => window.__atlas.sats?.metas?.length > 0, null, { timeout: 60000 }).catch(() => {});
+  const satellites = await page.evaluate(() => window.__atlas.sats?.metas?.length ?? 0);
 
   // ---- Space
   await step('space-now', () => tab('now'));
@@ -234,7 +243,8 @@ async function run(lang, vpName) {
     return a.layers.filter((l) => l.visible && ['graticule', 'timezones', 'seasons', 'measure', 'hydro', 'currents', 'landforms', 'koppen', 'biomes', 'winds', 'political', 'cities', 'trade', 'cables'].includes(l.id)).map((l) => l.id);
   });
 
-  report[tag] = { steps, ...issues };
+  report[tag] = { satellites, steps, ...issues };
+  console.log(`${tag}: ${satellites} satellites, ${issues.api.length} /api responses, ${issues.api.filter((a) => a.status !== 200).length} non-200`);
   for (const [name, s] of Object.entries(steps)) {
     const bad = [s.fail, ...(s.overlaps ?? []), ...(s.chromeOverlaps ?? []).map((x) => `chrome ${x}`), ...(s.labelsUnderChrome ?? []).map((x) => `label under UI: ${x}`), ...(s.labelOverlaps ?? []).map((x) => `label ${x}`), ...(s.brokenImgs ?? []).map((x) => `img ${x}`), ...(s.leftovers ?? []).map((x) => `leftover ${x}`)].filter(Boolean);
     if (bad.length) summary.push(`${tag}/${name}: ${bad.join(' | ')}`);

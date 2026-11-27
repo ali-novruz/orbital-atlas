@@ -1,6 +1,6 @@
 /** Production server: safe disk-streamed static build (dist/) + hardened live-data gateway (/api/*). */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { createReadStream, readFileSync, realpathSync } from 'node:fs';
+import { accessSync, constants as fsConstants, createReadStream, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -8,6 +8,20 @@ import { constants, createBrotliCompress, createGzip } from 'node:zlib';
 import { handleApi } from './api';
 import { endCompressed, isCompressible, pickEncoding } from './compress';
 import { applySecurityHeaders } from './security';
+
+// The feed cache, ERA5 normals and the ERA5 quota state live here; a read-only cache would silently refetch upstream
+// on every restart (and lose the quota state), so refuse to start instead.
+{
+  const cacheDir = path.resolve(process.cwd(), process.env.ATLAS_CACHE_DIR ?? '.cache');
+  try {
+    mkdirSync(path.join(cacheDir, 'era5'), { recursive: true });
+    accessSync(cacheDir, fsConstants.W_OK);
+    accessSync(path.join(cacheDir, 'era5'), fsConstants.W_OK);
+  } catch (err) {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : '?';
+    throw new Error(`cache directory ${cacheDir} is not writable by uid ${uid} (${(err as Error).message}); on the VPS run: chown -R 1000:1000 .cache`);
+  }
+}
 
 const ROOT = path.resolve(process.cwd(), 'dist');
 const REAL_ROOT = realpathSync(ROOT);

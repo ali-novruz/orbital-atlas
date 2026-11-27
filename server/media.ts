@@ -29,6 +29,25 @@ const TRANSIENT_TTL = 5 * 60_000;
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_DOWNLOAD = 32 * 1024 * 1024;
 const MAX_EDGE = 1600;
+/** Decoder guards for the downscale: ≤ 40 MP (≈ 160 MB RGBA), ≤ 10 s, one re-encode at a time, no libvips cache. */
+const MAX_INPUT_PIXELS = 40_000_000;
+sharp.cache(false);
+let shrinking: Promise<unknown> = Promise.resolve();
+function shrink(body: Buffer): Promise<Buffer> {
+  const run = shrinking.then(() =>
+    sharp(body, { limitInputPixels: MAX_INPUT_PIXELS })
+      .rotate()
+      .resize({ width: MAX_EDGE, height: MAX_EDGE, fit: 'inside', withoutEnlargement: true })
+      .webp({ quality: 80 })
+      .timeout({ seconds: 10 })
+      .toBuffer(),
+  );
+  shrinking = run.catch(() => {});
+  return run;
+}
+/** Extra addresses the proxy must never fetch, e.g. the host's own public IPs (ATLAS_IMG_BLOCK=ip,ip). */
+const EXTRA_BLOCK = (process.env.ATLAS_IMG_BLOCK ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+for (const ip of EXTRA_BLOCK) if (isIP(ip) === 0) throw new Error(`ATLAS_IMG_BLOCK: not an IP address: ${ip}`);
 const MAX_TOTAL = 64 * 1024 * 1024;
 const MAX_FAILED = 500;
 const MAX_PARALLEL = 6;
@@ -63,6 +82,7 @@ for (const [net, bits] of [
 ] as const) PRIVATE.addSubnet(net, bits, 'ipv4');
 // (No ::ffff:0:0/96 rule: BlockList applies it to every plain IPv4 address. Mapped addresses are unwrapped below.)
 for (const [net, bits] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]] as const) PRIVATE.addSubnet(net, bits, 'ipv6');
+for (const ip of EXTRA_BLOCK) PRIVATE.addAddress(ip, isIP(ip) === 6 ? 'ipv6' : 'ipv4');
 const isPublic = (ip: string): boolean => {
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
   if (mapped) return isPublic(mapped[1]);
@@ -142,8 +162,7 @@ async function download(start: string): Promise<{ body: Buffer; type: string }> 
     if (!type) throw new Fail('not-image', `${r.body.length} bytes`);
     if (r.body.length <= MAX_BYTES) return { body: r.body, type };
     try {
-      const body = await sharp(r.body).rotate().resize({ width: MAX_EDGE, height: MAX_EDGE, fit: 'inside', withoutEnlargement: true }).webp({ quality: 80 }).toBuffer();
-      return { body, type: 'image/webp' };
+      return { body: await shrink(r.body), type: 'image/webp' };
     } catch (e) {
       throw new Fail('not-image', `downscale failed: ${(e as Error).message}`);
     }

@@ -4,6 +4,7 @@
 #
 # First deploy:  git clone https://github.com/ali-novruz/orbital-atlas.git /docker/orbital-atlas
 #                copy .cache/ into /docker/orbital-atlas/.cache && chown -R 1000:1000 .cache
+#                echo "ATLAS_EDGE_KEY=<same value as in Vercel>" > .env && chmod 600 .env
 # Update:        cd /docker/orbital-atlas && git pull && docker compose -f docker-compose.vps.yml up -d --build
 services:
   api:
@@ -11,15 +12,22 @@ services:
     image: orbital-atlas:latest
     container_name: orbital-atlas
     restart: unless-stopped
+    # .env (never committed) holds ATLAS_EDGE_KEY, the secret the Vercel middleware sends with the visitor's IP.
+    env_file:
+      - path: .env
+        required: true
     environment:
       - NODE_ENV=production
       - HOST=0.0.0.0
       - PORT=5173
-      # Requests arrive as client -> Vercel -> Traefik. Traefik rewrites X-Forwarded-For to its direct
-      # peer (a Vercel egress IP); Vercel carries the visitor's IP in X-Vercel-Forwarded-For.
+      # Traefik rewrites X-Forwarded-For to its direct peer: the visitor for direct hits, a Vercel egress IP
+      # otherwise (then x-atlas-client-ip, guarded by ATLAS_EDGE_KEY, carries the visitor).
       - TRUST_PROXY=1
       - TRUST_PROXY_HOPS=1
-      - TRUST_PROXY_HEADER=x-vercel-forwarded-for
+      # The image proxy must never reach this host through its own public addresses.
+      - ATLAS_IMG_BLOCK=89.116.236.208,2a02:4780:c:96a1::1
+      - UV_THREADPOOL_SIZE=8
+      - MALLOC_ARENA_MAX=2
     volumes:
       - ./.cache:/app/.cache
     mem_limit: 1g

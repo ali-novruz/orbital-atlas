@@ -29,6 +29,18 @@ fetched from Open-Meteo's archive once, ever. The archive has a daily per-IP quo
 already in `.cache/era5/` still open, and new ones say so in plain language (AZ / EN) until the quota resets
 (00:00 UTC).
 
+## Live deployment
+
+- **Site:** https://orbital-atlas-live.vercel.app — Vercel serves the static build (`vercel.json`); every push to
+  `main` redeploys it. `/api/*` is rewritten to the gateway by `middleware.ts`, so the page stays same-origin (no CORS).
+- **Gateway:** https://orbital-api.alinovruz.tech — `docker-compose.vps.yml` in `/docker/orbital-atlas` on the VPS,
+  behind the Traefik already running there (no host port). `.cache/` is a bind mount and survives rebuilds.
+  `middleware.ts` (Vercel) adds the visitor IP and a shared `ATLAS_EDGE_KEY` (Vercel env + VPS `.env`); the gateway
+  trusts that IP only with the key, so direct hits on the origin cannot dodge the rate limit.
+- **Update the gateway:**
+  `ssh root@89.116.236.208 'cd /docker/orbital-atlas && git pull && docker compose -f docker-compose.vps.yml up -d --build'`
+- **Check the live site:** `QA_BASE=https://orbital-atlas-live.vercel.app node scripts/qa_e2e.mjs shots/live`
+
 ## Release QA
 
 ```bash

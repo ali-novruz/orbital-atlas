@@ -2,12 +2,15 @@
  * Memory-bounded per-IP fixed-window rate limiter for /api/* routes.
  *
  * - Uses req.socket.remoteAddress by default so clients cannot spoof X-Forwarded-For.
- * - Set TRUST_PROXY=1 (and optional TRUST_PROXY_HOPS=1, TRUST_PROXY_HEADER) when deployed behind trusted reverse proxies;
+ * - Set TRUST_PROXY=1 (and optional TRUST_PROXY_HOPS=1) when deployed behind trusted reverse proxies;
  *   picks the rightmost untrusted IP so client-prepended X-Forwarded-For values cannot spoof identity.
+ * - ATLAS_EDGE_KEY: requests carrying the matching x-atlas-edge-key (added by the Vercel middleware) are keyed by
+ *   x-atlas-client-ip; without the key that header is ignored, so direct hits on the origin cannot choose a bucket.
  * - Canonicalizes IPv6 addresses and buckets them by /64 prefix to prevent trivial address rotation.
  * - Capped Map size + periodic expired-bucket sweep prevent memory leaks under IP floods.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
 
 export type RateTier = 'api' | 'expensive';
@@ -36,11 +39,16 @@ const LIMITS: Record<RateTier, number> = {
 };
 const TRUST_PROXY = process.env.TRUST_PROXY === '1' || process.env.TRUST_PROXY === 'true';
 const TRUST_PROXY_HOPS = envInt('TRUST_PROXY_HOPS', 1, 1);
-/**
- * Optional header set by a trusted edge in front of the reverse proxy (e.g. `x-vercel-forwarded-for` when the
- * Vercel frontend rewrites /api/* here). Used only with TRUST_PROXY; requests without it use X-Forwarded-For.
- */
-const TRUST_PROXY_HEADER = (process.env.TRUST_PROXY_HEADER ?? '').trim().toLowerCase();
+/** Shared secret of the trusted edge (Vercel middleware); empty = the edge headers are never trusted. */
+const EDGE_KEY = Buffer.from(process.env.ATLAS_EDGE_KEY ?? '');
+if (EDGE_KEY.length > 0 && EDGE_KEY.length < 32) throw new Error('ATLAS_EDGE_KEY must be at least 32 characters');
+
+function fromTrustedEdge(req: IncomingMessage): boolean {
+  if (EDGE_KEY.length === 0) return false;
+  const got = req.headers['x-atlas-edge-key'];
+  const b = Buffer.from(typeof got === 'string' ? got : '');
+  return b.length === EDGE_KEY.length && timingSafeEqual(b, EDGE_KEY);
+}
 
 const buckets: Record<RateTier, Map<string, Bucket>> = {
   api: new Map(),
@@ -97,10 +105,10 @@ function normalizeIp(raw: string): string {
 }
 
 export function clientIp(req: IncomingMessage): string {
-  if (TRUST_PROXY && TRUST_PROXY_HEADER) {
-    const raw = req.headers[TRUST_PROXY_HEADER];
-    const first = (Array.isArray(raw) ? raw[0] : raw ?? '').split(',')[0].trim().replace(/^\[|\]$/g, '');
-    if (first && isIP(first.split('%')[0]) !== 0) return normalizeIp(first);
+  if (fromTrustedEdge(req)) {
+    const raw = req.headers['x-atlas-client-ip'];
+    const ip = (typeof raw === 'string' ? raw : '').trim().replace(/^\[|\]$/g, '');
+    if (isIP(ip.split('%')[0]) !== 0) return normalizeIp(ip);
   }
   if (TRUST_PROXY) {
     const xff = req.headers['x-forwarded-for'];

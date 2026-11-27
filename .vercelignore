@@ -1,0 +1,10 @@
+node_modules
+.cache
+.claude
+.work
+dist
+dist-server
+shots
+reports
+promo-video
+*.log

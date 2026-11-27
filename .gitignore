@@ -5,3 +5,8 @@ dist-server
 *.log
 shots/
 reports/perf/*.png
+promo-video/
+.work/
+.vercel
+.env
+.env.*

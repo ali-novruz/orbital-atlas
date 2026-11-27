@@ -1,0 +1,35 @@
+# Orbital Atlas API gateway on the Hostinger VPS, behind the Traefik that already runs there
+# (host network, docker provider, letsencrypt resolver). No host port is published: Traefik
+# reaches the container on its own bridge network. The Vercel frontend rewrites /api/* here.
+#
+# First deploy:  git clone https://github.com/ali-novruz/orbital-atlas.git /docker/orbital-atlas
+#                copy .cache/ into /docker/orbital-atlas/.cache && chown -R 1000:1000 .cache
+# Update:        cd /docker/orbital-atlas && git pull && docker compose -f docker-compose.vps.yml up -d --build
+services:
+  api:
+    build: .
+    image: orbital-atlas:latest
+    container_name: orbital-atlas
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=production
+      - HOST=0.0.0.0
+      - PORT=5173
+      # Requests arrive as client -> Vercel -> Traefik; X-Forwarded-For carries the visitor's IP.
+      - TRUST_PROXY=1
+      - TRUST_PROXY_HOPS=2
+    volumes:
+      - ./.cache:/app/.cache
+    mem_limit: 1g
+    cpus: 2
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.orbital-atlas.rule=Host(`orbital-api.alinovruz.tech`)
+      - traefik.http.routers.orbital-atlas.entrypoints=websecure
+      - traefik.http.routers.orbital-atlas.tls.certresolver=letsencrypt
+      - traefik.http.services.orbital-atlas.loadbalancer.server.port=5173

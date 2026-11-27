@@ -29,13 +29,17 @@ const TRANSIENT_TTL = 5 * 60_000;
 const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_DOWNLOAD = 32 * 1024 * 1024;
 const MAX_EDGE = 1600;
-/** Decoder guards for the downscale: ≤ 40 MP (≈ 160 MB RGBA), ≤ 10 s, one re-encode at a time, no libvips cache. */
-const MAX_INPUT_PIXELS = 40_000_000;
+/**
+ * Decoder guards for the downscale: ≤ 10 s, one re-encode at a time, no libvips cache, and a pixel cap per format.
+ * JPEG decodes with shrink-on-load (a 45 MP NASA original peaks at ~35 MB), so it may be larger; other formats decode
+ * at full size (40 MP ≈ 160 MB RGBA).
+ */
+const MAX_INPUT_PIXELS = { jpeg: 100_000_000, other: 40_000_000 };
 sharp.cache(false);
 let shrinking: Promise<unknown> = Promise.resolve();
-function shrink(body: Buffer): Promise<Buffer> {
+function shrink(body: Buffer, type: string): Promise<Buffer> {
   const run = shrinking.then(() =>
-    sharp(body, { limitInputPixels: MAX_INPUT_PIXELS })
+    sharp(body, { limitInputPixels: type === 'image/jpeg' ? MAX_INPUT_PIXELS.jpeg : MAX_INPUT_PIXELS.other })
       .rotate()
       .resize({ width: MAX_EDGE, height: MAX_EDGE, fit: 'inside', withoutEnlargement: true })
       .webp({ quality: 80 })
@@ -162,7 +166,7 @@ async function download(start: string): Promise<{ body: Buffer; type: string }> 
     if (!type) throw new Fail('not-image', `${r.body.length} bytes`);
     if (r.body.length <= MAX_BYTES) return { body: r.body, type };
     try {
-      return { body: await shrink(r.body), type: 'image/webp' };
+      return { body: await shrink(r.body, type), type: 'image/webp' };
     } catch (e) {
       throw new Fail('not-image', `downscale failed: ${(e as Error).message}`);
     }

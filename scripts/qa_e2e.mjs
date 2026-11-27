@@ -143,6 +143,12 @@ async function run(lang, vpName) {
   await sleep(6000);
   await page.waitForFunction(() => window.__atlas.sats?.metas?.length > 0, null, { timeout: 60000 }).catch(() => {});
   const satellites = await page.evaluate(() => window.__atlas.sats?.metas?.length ?? 0);
+  // Resource Timing (same-origin): bytes the browser actually received for the big payloads.
+  const payloads = await page.evaluate(() =>
+    performance.getEntriesByType('resource')
+      .filter((e) => /\/api\/(clouds|clouds-day|tle)(\?|$)/.test(e.name))
+      .map((e) => ({ path: new URL(e.name).pathname, status: e.responseStatus, encoded: e.encodedBodySize, decoded: e.decodedBodySize })),
+  );
 
   // ---- Space
   await step('space-now', () => tab('now'));
@@ -243,8 +249,8 @@ async function run(lang, vpName) {
     return a.layers.filter((l) => l.visible && ['graticule', 'timezones', 'seasons', 'measure', 'hydro', 'currents', 'landforms', 'koppen', 'biomes', 'winds', 'political', 'cities', 'trade', 'cables'].includes(l.id)).map((l) => l.id);
   });
 
-  report[tag] = { satellites, steps, ...issues };
-  console.log(`${tag}: ${satellites} satellites, ${issues.api.length} /api responses, ${issues.api.filter((a) => a.status !== 200).length} non-200`);
+  report[tag] = { satellites, payloads, steps, ...issues };
+  console.log(`${tag}: ${satellites} satellites, ${issues.api.length} /api responses, ${issues.api.filter((a) => a.status !== 200).length} non-200; ${payloads.map((p) => `${p.path} ${p.status} ${p.decoded} B`).join(', ')}`);
   for (const [name, s] of Object.entries(steps)) {
     const bad = [s.fail, ...(s.overlaps ?? []), ...(s.chromeOverlaps ?? []).map((x) => `chrome ${x}`), ...(s.labelsUnderChrome ?? []).map((x) => `label under UI: ${x}`), ...(s.labelOverlaps ?? []).map((x) => `label ${x}`), ...(s.brokenImgs ?? []).map((x) => `img ${x}`), ...(s.leftovers ?? []).map((x) => `leftover ${x}`)].filter(Boolean);
     if (bad.length) summary.push(`${tag}/${name}: ${bad.join(' | ')}`);

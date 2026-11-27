@@ -9,17 +9,23 @@
  * Honesty rule: if an upstream fails we serve the last good copy with `stale: true` and its real fetch
  * time; if we have never had data we return 502 with the upstream error. Nothing is ever synthesised.
  */
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { endCompressed } from './compress';
 import { handlePlace } from './place';
-import { handleClimate } from './climate';
+import { era5QuotaStatus, handleClimate } from './climate';
 import { handleHuman } from './human';
 import { handleImage } from './media';
 import { fetchVisibleDayClouds } from './clouds';
 import { fetchDeepCraft, fetchFlybys } from './deepspace';
+import { checkRateLimit } from './ratelimit';
+import { applySecurityHeaders } from './security';
+
+const STARTED_AT = Date.now();
+const EXPENSIVE_ROUTES = new Set(['climate', 'geocode', 'reverse', 'sitewx', 'cable', 'flag', 'img']);
 
 // ATLAS_CACHE_DIR lets tests run against a copy without writing to the real cache.
 const CACHE_DIR = path.resolve(process.cwd(), process.env.ATLAS_CACHE_DIR ?? '.cache');
@@ -353,13 +359,22 @@ async function readDisk(name: string, expectedVersion?: number): Promise<Entry |
 
 async function writeDisk(name: string, e: Entry) {
   await mkdir(CACHE_DIR, { recursive: true });
-  // Write-then-rename so a crash mid-write never leaves a torn cache file.
+  // Write-then-rename with unique temp names so concurrent processes never collide or leave torn cache files.
   const bin = path.join(CACHE_DIR, `${name}.bin`);
   const meta = path.join(CACHE_DIR, `${name}.meta.json`);
-  await writeFile(`${bin}.tmp`, e.body);
-  await rename(`${bin}.tmp`, bin);
-  await writeFile(`${meta}.tmp`, JSON.stringify({ fetchedAt: e.fetchedAt, contentType: e.contentType, ...(e.version !== undefined ? { version: e.version } : {}) }));
-  await rename(`${meta}.tmp`, meta);
+  const tag = `${process.pid}.${randomUUID()}.tmp`;
+  const binTmp = `${bin}.${tag}`;
+  const metaTmp = `${meta}.${tag}`;
+  try {
+    await writeFile(binTmp, e.body);
+    await rename(binTmp, bin);
+    await writeFile(metaTmp, JSON.stringify({ fetchedAt: e.fetchedAt, contentType: e.contentType, ...(e.version !== undefined ? { version: e.version } : {}) }));
+    await rename(metaTmp, meta);
+  } catch (err) {
+    await unlink(binTmp).catch(() => {});
+    await unlink(metaTmp).catch(() => {});
+    throw err;
+  }
 }
 
 async function fetchUpstream(feed: Feed, previous: Entry | null): Promise<Entry> {
@@ -472,11 +487,26 @@ export function sdoChannels() {
 export async function handleApi(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
   const url = new URL(req.url ?? '/', 'http://local');
   if (!url.pathname.startsWith('/api/')) return false;
-  const name = url.pathname.slice(5);
-  if (name === 'health') {
-    send(res, 200, 'application/json', Buffer.from('{"ok":true}'));
+  applySecurityHeaders(res, 'api');
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.setHeader('Allow', 'GET, HEAD');
+    send(res, 405, 'application/json; charset=utf-8', Buffer.from(JSON.stringify({ error: 'Method not allowed' })));
     return true;
   }
+  const name = url.pathname.slice(5);
+  if (name === 'health') {
+    const payload = {
+      ok: true,
+      status: 'ok',
+      uptimeSec: Math.floor((Date.now() - STARTED_AT) / 1000),
+      startedAt: new Date(STARTED_AT).toISOString(),
+      era5: era5QuotaStatus(),
+    };
+    send(res, 200, 'application/json; charset=utf-8', Buffer.from(JSON.stringify(payload)));
+    return true;
+  }
+  const tier = EXPENSIVE_ROUTES.has(name) ? 'expensive' : 'api';
+  if (!checkRateLimit(req, res, tier)) return true;
   if (await handlePlace(name, url, res, req)) return true;
   if (await handleClimate(name, url, res, req)) return true;
   if (await handleHuman(name, url, res, req)) return true;
@@ -510,6 +540,7 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
 }
 
 function send(res: ServerResponse, status: number, type: string, body: Buffer) {
+  if (res.destroyed || res.writableEnded) return;
   res.statusCode = status;
   res.setHeader('Content-Type', type);
   res.setHeader('Cache-Control', 'no-store');

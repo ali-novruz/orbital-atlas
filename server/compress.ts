@@ -15,7 +15,7 @@ const memo = new WeakMap<Buffer, { br?: Promise<Buffer>; gzip?: Promise<Buffer> 
 export const isCompressible = (type: string) => COMPRESSIBLE.test(type);
 
 /** Accept-Encoding with q-values: an encoding listed with q=0 is refused. */
-function pick(req: IncomingMessage): 'br' | 'gzip' | null {
+export function pickEncoding(req: IncomingMessage): 'br' | 'gzip' | null {
   const q = new Map<string, number>();
   for (const part of String(req.headers['accept-encoding'] ?? '').split(',')) {
     const [name, ...params] = part.trim().toLowerCase().split(';');
@@ -31,9 +31,10 @@ function pick(req: IncomingMessage): 'br' | 'gzip' | null {
 
 /** Ends the response with `body`, compressed when the client accepts it and the type benefits. */
 export async function endCompressed(req: IncomingMessage, res: ServerResponse, type: string, body: Buffer, quality = 6) {
+  if (res.destroyed || res.writableEnded) return;
   const compressible = isCompressible(type) && body.length >= MIN_BYTES;
   if (compressible) res.setHeader('Vary', 'Accept-Encoding');
-  const enc = compressible ? pick(req) : null;
+  const enc = compressible ? pickEncoding(req) : null;
   if (!enc) {
     res.setHeader('Content-Length', body.length);
     res.end(req.method === 'HEAD' ? undefined : body);

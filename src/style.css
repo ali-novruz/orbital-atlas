@@ -21,8 +21,8 @@
 :root {
   --void: #05070b;
   --ink: #eceff4;
-  --ink-2: #9aa5b4;
-  --ink-3: #657285;
+  --ink-2: #aeb9c8;
+  --ink-3: #8a98ad;
   --line: rgba(214, 224, 240, 0.11);
   --line-2: rgba(214, 224, 240, 0.22);
   --line-3: rgba(214, 224, 240, 0.34);
@@ -74,6 +74,7 @@ button {
   cursor: pointer;
 }
 :focus-visible { outline: 1.5px solid var(--sodium); outline-offset: 2px; border-radius: 2px; }
+[tabindex='-1']:focus { outline: none; }
 
 .num {
   font-family: var(--mono);
@@ -420,7 +421,7 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
   font-size: 12.5px;
   line-height: 1.32;
 }
-.layer[aria-pressed='false'] .name { color: var(--ink-2); opacity: 0.72; }
+.layer[aria-pressed='false'] .name { color: var(--ink-3); }
 .layer .meta {
   color: var(--ink-3);
   font-size: 11px;
@@ -2449,6 +2450,36 @@ body.broadcast-mode .studio-root,
 .st-stage-nav .btn[disabled] { opacity: 0.34; cursor: default; }
 .st-stage-nav .btn.primary { margin-left: auto; }
 .st-keyhint { font-family: var(--mono); font-size: 10.5px; color: var(--ink-3); margin-left: 4px; }
+.st-lc-btns { display: inline-flex; align-items: center; gap: 6px; }
+.st-lc-badge.prog { color: var(--sodium); border-color: rgba(224, 166, 75, 0.45); background: rgba(224, 166, 75, 0.12); }
+.st-lc-badge.done { color: var(--aurora); border-color: rgba(94, 196, 144, 0.45); background: rgba(94, 196, 144, 0.12); }
+.st-pace {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: rgba(5, 7, 11, 0.45);
+}
+.st-pace-btn {
+  padding: 3px 7px;
+  border-radius: 2px;
+  font-size: 11px;
+  color: var(--ink-3);
+  transition: color 130ms ease, background-color 130ms ease;
+}
+.st-pace-btn:hover { color: var(--ink); }
+.st-pace-btn[aria-pressed='true'] {
+  color: var(--ink);
+  background: rgba(214, 224, 240, 0.12);
+}
+.st-pace-sec {
+  padding: 0 6px 0 4px;
+  font-size: 10.5px;
+  color: var(--ink-2);
+  border-left: 1px solid var(--line);
+}
 .st-stage-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 15px; }
 .st-stage-actions .btn { display: inline-flex; align-items: center; gap: 6px; padding: 8px 13px; font-size: 13px; }
 
@@ -2816,7 +2847,16 @@ body.studio-projector .st-lc-desc { font-size: 14px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+  .live-dot::before,
+  .bc-dot {
+    animation: none !important;
+  }
 }
 
 /* Why a value reads "—" (missing upstream data), under human-geography dossiers and the compare table. */

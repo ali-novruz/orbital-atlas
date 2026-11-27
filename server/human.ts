@@ -19,6 +19,7 @@ const CABLE_TTL = 24 * 3600_000;
 const FLAG_TTL = 7 * 24 * 3600_000;
 const FAIL_BACKOFF = 2 * 60_000;
 const MAX_ENTRIES = 1200; // ~250 flags + ~700 cables + wb; flags are ~1 KB, cable records ~5 KB
+const MAX_FAILED = 500;
 const MAX_INFLIGHT = 24;
 
 export const WB_INDICATORS = {
@@ -63,6 +64,22 @@ function remember(key: string, body: Buffer) {
   }
 }
 
+function recordFailure(key: string, status: number, error: string) {
+  const now = Date.now();
+  failed.delete(key);
+  failed.set(key, { until: now + FAIL_BACKOFF, error, status });
+  if (failed.size > MAX_FAILED) {
+    for (const [k, v] of failed) {
+      if (now >= v.until) failed.delete(k);
+    }
+    while (failed.size > MAX_FAILED) {
+      const oldest = failed.keys().next().value;
+      if (oldest === undefined) break;
+      failed.delete(oldest);
+    }
+  }
+}
+
 async function getCached(key: string, ttl: number, load: () => Promise<Buffer>) {
   const hit = memo.get(key);
   if (hit) {
@@ -71,9 +88,12 @@ async function getCached(key: string, ttl: number, load: () => Promise<Buffer>) 
     if (Date.now() - hit.at < ttl) return { body: hit.body, at: hit.at, stale: false, error: null as string | null };
   }
   const f = failed.get(key);
-  if (f && Date.now() < f.until) {
-    if (hit) return { body: hit.body, at: hit.at, stale: true, error: f.error };
-    throw new HttpError(f.status, f.error);
+  if (f) {
+    if (Date.now() < f.until) {
+      if (hit) return { body: hit.body, at: hit.at, stale: true, error: f.error };
+      throw new HttpError(f.status, f.error);
+    }
+    failed.delete(key);
   }
   let p = inflight.get(key);
   if (!p) {
@@ -89,7 +109,7 @@ async function getCached(key: string, ttl: number, load: () => Promise<Buffer>) 
       })
       .catch((e) => {
         const status = e instanceof HttpError && e.status === 404 ? 404 : 502;
-        failed.set(key, { until: Date.now() + FAIL_BACKOFF, error: String((e as Error)?.message ?? e), status });
+        recordFailure(key, status, String((e as Error)?.message ?? e));
         throw e;
       })
       .finally(() => inflight.delete(key));

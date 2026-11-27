@@ -11,7 +11,7 @@ import type { PadGroup } from '../layers/launches';
 import { SAT_GROUPS, type SatState } from '../layers/satellites';
 import type { Pick } from '../layers/types';
 import { drawKp, drawSpark, drawXray } from './charts';
-import { h, ICONS, svgIcon } from './dom';
+import { h, ICONS, moveFocus, svgIcon } from './dom';
 import { fmtFixed, ago, countdown, escapeHtml, flareClass, latLon, nf0, nf1, utcShortDate, utcStamp } from './format';
 import { eventCategoryLabel, feedInfo, launchStatusLabel, launchTitle, onLangChange, satGroupLabel, tr } from './i18n';
 import { trd } from './i18n-deep';
@@ -139,18 +139,60 @@ export class Panel {
     }
   }
 
-  show(p: Pick | null) {
+  show(p: Pick | null, movePanelFocus = false) {
+    const prev = this.selection;
     if (p) this.setCollapsed(false);
     else if (this.selection) this.setCollapsed(true);
     this.selection = p;
     this.render();
+    if (movePanelFocus) {
+      if (p && p.id !== prev?.id) {
+        const heading = this.body.querySelector<HTMLElement>('.title, h2, button.back');
+        moveFocus(heading);
+      } else if (!p && prev) {
+        const activeTab = this.tabsEl.querySelector<HTMLElement>('button[aria-selected="true"]:not([hidden])');
+        moveFocus(activeTab);
+      }
+    }
   }
 
-  /** Re-render the current view in place (keeps the scroll position). */
+  /** Re-render the current view in place (keeps scroll position and preserves keyboard focus inside the panel). */
   refresh() {
     const top = this.body.scrollTop;
+    const act = document.activeElement instanceof HTMLElement && this.body.contains(document.activeElement) ? document.activeElement : null;
+    const wasBack = act?.classList.contains('back') ?? false;
+    const wasTitle = act?.classList.contains('title') ?? false;
+    const wasInput = act instanceof HTMLInputElement ? { cls: act.className, placeholder: act.placeholder, start: act.selectionStart, end: act.selectionEnd } : null;
+    const wasLinkHref = act instanceof HTMLAnchorElement ? act.getAttribute('href') : null;
+    const wasPassText = act?.classList.contains('pass') ? act.textContent : null;
+    const btnText = act?.tagName === 'BUTTON' ? act.textContent : null;
     this.render();
     this.body.scrollTop = top;
+    if (act) {
+      let target: HTMLElement | null = null;
+      if (wasInput) {
+        const inp = [...this.body.querySelectorAll<HTMLInputElement>('input')].find(
+          (el) => el.className === wasInput.cls && el.placeholder === wasInput.placeholder,
+        ) ?? this.body.querySelector<HTMLInputElement>('input');
+        if (inp) {
+          moveFocus(inp);
+          if (wasInput.start !== null && wasInput.end !== null) {
+            try {
+              inp.setSelectionRange(wasInput.start, wasInput.end);
+            } catch {
+              /* input type may not support selection */
+            }
+          }
+          return;
+        }
+      }
+      if (wasBack) target = this.body.querySelector<HTMLElement>('button.back');
+      else if (wasTitle) target = this.body.querySelector<HTMLElement>('.title, h2');
+      else if (wasLinkHref) target = [...this.body.querySelectorAll<HTMLAnchorElement>('a[href]')].find((a) => a.getAttribute('href') === wasLinkHref) ?? null;
+      else if (wasPassText) target = [...this.body.querySelectorAll<HTMLElement>('.pass')].find((el) => el.textContent === wasPassText) ?? null;
+      else if (btnText) target = [...this.body.querySelectorAll<HTMLElement>('button')].find((b) => b.textContent === btnText) ?? null;
+      moveFocus(target ?? this.body.querySelector<HTMLElement>('.title, h2, button.back') ?? this.body);
+    }
   }
 
   get current() {
@@ -171,7 +213,7 @@ export class Panel {
       atlas: [],
       world: [],
     };
-    if (deps[this.tab].includes(name)) this.render();
+    if (deps[this.tab].includes(name)) this.refresh();
   }
 
   /** Called once per second. */

@@ -11,6 +11,7 @@
  */
 import { BufferAttribute, BufferGeometry, DoubleSide, Group, Mesh, ShaderMaterial, Uniform, Vector2, Vector3, Matrix4, Ray, AlwaysStencilFunc, ReplaceStencilOp } from 'three';
 import { EARTH_RADIUS_KM } from '../astro/astro';
+import { prefersReducedMotion } from '../core/motion';
 import { TERRAIN_STENCIL } from './atmosphere';
 import type { L } from '../layers/physio/data';
 
@@ -401,8 +402,12 @@ export class InteriorView {
 
   update(dt: number, t: number) {
     if (!this.active) return;
-    const speed = 1 / 2.2;
-    this.raw = Math.min(1, Math.max(0, this.raw + Math.sign(this.target - this.raw) * dt * speed));
+    if (prefersReducedMotion()) {
+      this.raw = this.target;
+    } else {
+      const speed = 1 / 2.2;
+      this.raw = Math.min(1, Math.max(0, this.raw + Math.sign(this.target - this.raw) * dt * speed));
+    }
     this.open = ease(this.raw);
     const alpha = Math.max(this.open * HALF, 1e-4);
     this.mat.uniforms.uAlpha.value = alpha;

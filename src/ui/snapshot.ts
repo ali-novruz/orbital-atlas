@@ -4,7 +4,7 @@
  * either as a pure interface-free 3D PNG or as a framed Telemetry Poster with an
  * editorial corner stamp (date, UTC clock, focus subject, coordinates, source) in AZ or EN.
  */
-import { h, ICONS, svgIcon } from './dom';
+import { h, ICONS, moveFocus, svgIcon } from './dom';
 import { fmtDate, fmtTime } from './format';
 import { onLangChange } from './i18n';
 import { trb } from './i18n-broadcast';
@@ -136,18 +136,21 @@ export class SnapshotController {
 
   toggleMenu(anchor: HTMLElement) {
     if (!this.menu.hidden && this.openAnchor === anchor) {
-      this.close();
+      this.close(true);
       return;
     }
     this.openAnchor = anchor;
     this.refreshPreview();
     this.menu.hidden = false;
     this.positionMenu(anchor);
+    moveFocus(this.lastMode === 'clean' ? this.pureBtn : this.posterBtn);
   }
 
-  close() {
+  close(restoreFocus = false) {
+    const anchor = this.openAnchor;
     this.menu.hidden = true;
     this.openAnchor = null;
+    if (restoreFocus && anchor) moveFocus(anchor);
   }
 
   private positionMenu(anchor: HTMLElement) {

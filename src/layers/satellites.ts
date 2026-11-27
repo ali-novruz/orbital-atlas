@@ -452,7 +452,8 @@ export class SatelliteLayer implements Layer {
     const epochStale = this.lastEpochAsked !== this.epoch;
     if (!document.hidden && (epochStale || Math.abs(ctx.now - this.stateTime) > maxAgeMs)) this.requestTick();
     // Refresh the selected orbit occasionally (perturbations / time warp).
-    if (this.selected >= 0 && Math.abs(dt) < 5 && ctx.t % 20 < ctx.dt) {
+    const wallSec = performance.now() * 0.001;
+    if (this.selected >= 0 && Math.abs(dt) < 5 && wallSec % 20 < ctx.dt) {
       this.worker.postMessage({ type: 'orbit', index: this.selected, time: ctx.now });
     }
   }

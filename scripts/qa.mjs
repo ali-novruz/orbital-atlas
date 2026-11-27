@@ -14,6 +14,7 @@ const SUITES = {
   climate: ['scripts/verify_climate.mjs'],
   physio: ['scripts/verify_physio.mjs', 'auto', 'shots/physio'],
   p0: ['scripts/verify_p0.mjs', 'shots/p0'],
+  p1: ['scripts/verify_p1.mjs', 'shots/p1'],
 };
 const pick = process.argv.slice(2);
 for (const p of pick) if (!(p in SUITES)) throw new Error(`unknown suite "${p}" (have: ${Object.keys(SUITES).join(', ')})`);

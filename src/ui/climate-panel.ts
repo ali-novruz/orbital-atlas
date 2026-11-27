@@ -18,7 +18,7 @@ import {
   wmoWeather,
   type KoppenGroup,
 } from '../layers/climate/catalog';
-import { h, ICONS, svgIcon } from './dom';
+import { h, ICONS, moveFocus, svgIcon } from './dom';
 import { fmtFixed, latLon, nf0, nf1 } from './format';
 import { getLang, onLangChange } from './i18n';
 import { compass16, trc } from './i18n-climate';
@@ -51,10 +51,15 @@ export class ClimateDock {
     onLangChange(() => this.render());
   }
 
-  focusTab(tab: ClimateDockTab) {
+  focusTab(tab: ClimateDockTab, focusEl = false) {
+    const wasHidden = this.el.hidden || this.collapsed;
     this.activeTab = tab;
     this.collapsed = false;
     this.render();
+    if (focusEl && wasHidden) {
+      const btn = this.headerEl.querySelector<HTMLElement>('button.gd-tab[aria-selected="true"]');
+      moveFocus(btn ?? this.el);
+    }
   }
 
   syncVisibility() {

@@ -11,6 +11,7 @@
  */
 import { MathUtils, Matrix4, PerspectiveCamera, Quaternion, Vector3 } from 'three';
 import { DEG, latLonToLocal } from '../astro/astro';
+import { prefersReducedMotion } from './motion';
 
 /** hdg: compass direction the camera faces (degrees, 0 = north). */
 export type GlobeView = { kind: 'globe'; lat: number; lon: number; dist: number; hdg?: number };
@@ -140,6 +141,11 @@ export class CameraRig {
   }
 
   flyTo(view: View, duration = 2.6) {
+    if (prefersReducedMotion()) {
+      this.set(view);
+      this.vel.x = this.vel.y = 0;
+      return;
+    }
     const from = this.camera.position.clone();
     const dest = this.desired(view);
     const angle = from.angleTo(dest.pos);
@@ -365,8 +371,12 @@ export class CameraRig {
 
   update(dt: number) {
     const v = this.view;
-    // Inertia
-    if (this.pointers.size === 0 && (Math.abs(this.vel.x) > 0.01 || Math.abs(this.vel.y) > 0.01)) {
+    const reduced = prefersReducedMotion();
+    if (reduced && this.transition) this.transition = null;
+    // Inertia (disabled under reduced motion)
+    if (reduced) {
+      this.vel.x = this.vel.y = 0;
+    } else if (this.pointers.size === 0 && (Math.abs(this.vel.x) > 0.01 || Math.abs(this.vel.y) > 0.01)) {
       this.applyDrag(this.vel.x, this.vel.y);
       const decay = Math.exp(-dt * 5.5);
       this.vel.x *= decay;
@@ -379,8 +389,8 @@ export class CameraRig {
       if (this.distTarget < minD) this.distTarget = minD;
       if (v.dist < minD) v.dist = minD;
     }
-    // Smooth zoom
-    const k = 1 - Math.exp(-dt * 7);
+    // Smooth zoom (instant under reduced motion)
+    const k = reduced ? 1 : 1 - Math.exp(-dt * 7);
     v.dist += (this.distTarget - v.dist) * k;
     // Field of view: wide when standing on the ground, the cinematic lens otherwise.
     const fovGoal = v.kind === 'ground' ? this.fovTarget : this.baseFov;
@@ -394,8 +404,8 @@ export class CameraRig {
       if (w > 0) v.lon -= (dA / DEG) * w;
     }
     this.lastEarthAngle = this.earthAngle;
-    // Cinematic broadcast drift or standard idle drift
-    if (this.cinematicDrift && !this.transition && this.pointers.size === 0) {
+    // Cinematic broadcast drift or standard idle drift (both paused under reduced motion)
+    if (!reduced && this.cinematicDrift && !this.transition && this.pointers.size === 0) {
       const cd = this.cinematicDrift;
       if (v.kind === 'globe') {
         if (cd.lon) v.lon += dt * cd.lon;
@@ -414,7 +424,7 @@ export class CameraRig {
           this.distTarget = MathUtils.clamp(this.distTarget * Math.exp(cd.zoom * dt), v.minDist, v.maxDist);
         }
       }
-    } else if (this.autoRotate && v.kind === 'globe' && !this.transition && this.idleSeconds > 12) {
+    } else if (!reduced && this.autoRotate && v.kind === 'globe' && !this.transition && this.idleSeconds > 12) {
       const ramp = MathUtils.smoothstep(this.idleSeconds, 12, 18);
       // Same apparent drift on screen at any height (2.2°/s at the default distance would be ~250 km/s low down);
       // slower in near space so labels stay readable.
@@ -487,7 +497,7 @@ export class CameraRig {
     this.camera.position.copy(d.pos);
     this.lookNow.copy(d.look);
     this.upNow.copy(d.up);
-    const k2 = 1 - Math.exp(-dt * 10);
+    const k2 = reduced ? 1 : 1 - Math.exp(-dt * 10);
     const fov = this.camera.fov + (fovGoal - this.camera.fov) * k2;
     if (Math.abs(this.camera.fov - fov) > 1e-3) {
       this.camera.fov = fov;

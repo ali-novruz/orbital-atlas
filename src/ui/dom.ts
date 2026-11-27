@@ -64,9 +64,45 @@ export const ICONS = {
   trophy: '<path d="M8.5 20.5h7M12 16.5v4M7.5 4.5h9v5a4.5 4.5 0 0 1-9 0v-5z"/><path d="M7.5 6.5h-3v2a3 3 0 0 0 3 3M16.5 6.5h3v2a3 3 0 0 1-3 3"/>',
   refresh: '<path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.5 4.5v4.8h-4.8"/>',
   hint: '<path d="M9.5 18h5M10.5 21h3M12 2.5a6.5 6.5 0 0 0-3.8 11.8c.6.5 1 1.2 1 2h5.6c0-.8.4-1.5 1-2A6.5 6.5 0 0 0 12 2.5z"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l2.92-2.92a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-2.92 2.92a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
 };
 
 /** Set text only when it differs (rewriting identical text still invalidates style / layout). */
 export function setText(el: HTMLElement, text: string) {
   if (el.textContent !== text) el.textContent = text;
+}
+
+/** True when keyboard input belongs to a form field or editable surface. */
+export function isTextInputTarget(target: EventTarget | null): boolean {
+  const el = target instanceof HTMLElement ? target : null;
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+}
+
+/**
+ * True when focus sits on an interactive element whose native Space / Enter activation must not be stolen
+ * by global shortcuts (buttons, links, tabs, listbox options, etc.).
+ */
+export function isInteractiveTarget(target: EventTarget | null): boolean {
+  const el = target instanceof Element ? target : null;
+  if (!el) return false;
+  if (el instanceof HTMLElement && isTextInputTarget(el)) return true;
+  return (
+    el.closest(
+      'button, a[href], summary, [role="button"], [role="tab"], [role="option"], [role="menuitem"], [role="link"], [role="slider"], [role="checkbox"], [role="switch"], [role="radio"], [role="combobox"]',
+    ) !== null
+  );
+}
+
+/** Programmatically move focus into a newly opened panel, dialog, or card without scrolling the viewport. */
+export function moveFocus(el: HTMLElement | null) {
+  if (!el || !el.isConnected) return;
+  if (el.tabIndex < 0 && !el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+  try {
+    el.focus({ preventScroll: true });
+  } catch {
+    el.focus();
+  }
 }

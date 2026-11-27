@@ -25,7 +25,7 @@ import {
 import type { MeasureLayer, ProfileSample } from '../layers/geo/measure';
 import type { SeasonsLayer } from '../layers/geo/seasons';
 import type { TimeZoneLayer } from '../layers/geo/timezones';
-import { h, ICONS, svgIcon } from './dom';
+import { h, ICONS, moveFocus, svgIcon } from './dom';
 import { fmtFixed, fmtSigned, latLon, nf0, nf1 } from './format';
 import { getLang, onLangChange } from './i18n';
 import { trg } from './i18n-geo';
@@ -78,10 +78,15 @@ export class GeoDock {
   }
 
   /** Activate or switch to a tool tab when a layer is turned on. */
-  focusTab(tab: GeoToolTab) {
+  focusTab(tab: GeoToolTab, focusEl = false) {
+    const wasHidden = this.el.hidden || this.collapsed;
     this.activeTab = tab;
     this.collapsed = false;
     this.render();
+    if (focusEl && wasHidden) {
+      const btn = this.headerEl.querySelector<HTMLElement>('button.gd-tab[aria-selected="true"]');
+      moveFocus(btn ?? this.el);
+    }
   }
 
   /** Sync visibility when layers toggle on/off. */

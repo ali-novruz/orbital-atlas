@@ -9,6 +9,7 @@ import { getLang, type Lang } from './i18n';
 
 export type AppMode = 'space' | 'geo' | 'studio';
 export type QuizCategoryId = 'all' | 'countries' | 'capitals' | 'mountains-rivers' | 'straits-seas' | 'climate-biomes';
+export type ReadingPace = 'slow' | 'normal' | 'fast';
 
 export interface StudioStrings {
   // Top mode switcher
@@ -29,6 +30,9 @@ export interface StudioStrings {
   lessonStepsCount: (n: number) => string;
   lessonMinutes: (m: number) => string;
   lessonStart: string;
+  lessonResume: (cur: number, total: number) => string;
+  lessonFromStart: string;
+  lessonCompletedBadge: string;
   lessonFeaturedBadge: string;
 
   // Lesson stage player
@@ -38,6 +42,11 @@ export interface StudioStrings {
   lessonFinish: string;
   lessonAutoPlay: string;
   lessonPause: string;
+  lessonPaceAria: string;
+  lessonPaceLabels: Record<ReadingPace, string>;
+  lessonPaceSec: (sec: number) => string;
+  lessonShareLink: string;
+  lessonLinkCopied: string;
   lessonRefocus: string;
   lessonExit: string;
   lessonTakeaway: string;
@@ -141,6 +150,9 @@ const EN: StudioStrings = {
   lessonStepsCount: (n) => `${n} stops`,
   lessonMinutes: (m) => `~${m} min`,
   lessonStart: 'Start lesson',
+  lessonResume: (cur, total) => `Continue (${cur}/${total})`,
+  lessonFromStart: 'Restart',
+  lessonCompletedBadge: 'Completed',
   lessonFeaturedBadge: 'Featured',
 
   lessonStepOf: (cur, total) => `Stop ${cur} of ${total}`,
@@ -149,6 +161,11 @@ const EN: StudioStrings = {
   lessonFinish: 'Complete lesson',
   lessonAutoPlay: 'Auto-advance',
   lessonPause: 'Pause',
+  lessonPaceAria: 'Reading pace for auto-advance',
+  lessonPaceLabels: { slow: 'Slow', normal: 'Normal', fast: 'Fast' },
+  lessonPaceSec: (sec) => `${sec}s`,
+  lessonShareLink: 'Copy link',
+  lessonLinkCopied: 'Copied',
   lessonRefocus: 'Re-centre camera',
   lessonExit: 'All lessons',
   lessonTakeaway: 'Key takeaway',
@@ -272,6 +289,9 @@ const AZ: StudioStrings = {
   lessonStepsCount: (n) => `${n} dayanacaq`,
   lessonMinutes: (m) => `~${m} dəq`,
   lessonStart: 'Dərsə başla',
+  lessonResume: (cur, total) => `Davam et (${cur}/${total})`,
+  lessonFromStart: 'Başdan',
+  lessonCompletedBadge: 'Tamamlandı',
   lessonFeaturedBadge: 'Seçilmiş',
 
   lessonStepOf: (cur, total) => `Dayanacaq ${cur} / ${total}`,
@@ -280,6 +300,11 @@ const AZ: StudioStrings = {
   lessonFinish: 'Dərsi tamamla',
   lessonAutoPlay: 'Avto-keçid',
   lessonPause: 'Fasilə',
+  lessonPaceAria: 'Avto-keçid üçün oxu sürəti',
+  lessonPaceLabels: { slow: 'Yavaş', normal: 'Normal', fast: 'Sürətli' },
+  lessonPaceSec: (sec) => `${sec} san`,
+  lessonShareLink: 'Linki kopyala',
+  lessonLinkCopied: 'Kopyalandı',
   lessonRefocus: 'Kameranı mərkəzlə',
   lessonExit: 'Bütün dərslər',
   lessonTakeaway: 'Əsas nəticə',

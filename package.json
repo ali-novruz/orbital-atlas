@@ -4,9 +4,12 @@
   "description": "Live 3D Earth, space and global events command center",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit -p . && vite build",
-    "start": "npm run build && tsx server/serve.ts",
-    "serve": "tsx server/serve.ts",
+    "build:client": "vite build",
+    "build:server": "vite build --config vite.server.config.ts",
+    "build": "tsc --noEmit -p . && npm run build:client && npm run build:server",
+    "start": "npm run build && node dist-server/serve.js",
+    "serve": "node dist-server/serve.js",
+    "serve:dev": "tsx server/serve.ts",
     "typecheck": "tsc --noEmit -p .",
     "qa": "npm run build && node scripts/qa.mjs",
     "qa:server": "node scripts/verify_server.mjs",
@@ -15,22 +18,23 @@
     "qa:human": "node scripts/verify_human.mjs",
     "qa:climate": "node scripts/verify_climate.mjs",
     "qa:physio": "node scripts/verify_physio.mjs auto shots/physio",
-    "qa:p0": "node scripts/verify_p0.mjs shots/p0"
+    "qa:p0": "node scripts/verify_p0.mjs shots/p0",
+    "qa:p1": "node scripts/verify_p1.mjs shots/p1"
   },
   "type": "module",
   "dependencies": {
+    "sharp": "^0.35.5"
+  },
+  "devDependencies": {
     "@fontsource-variable/source-serif-4": "^5.3.1",
     "@fontsource/ibm-plex-mono": "^5.3.0",
     "@fontsource/ibm-plex-sans": "^5.3.0",
-    "astronomy-engine": "^2.1.19",
-    "satellite.js": "^7.2.0",
-    "three": "^0.187.0"
-  },
-  "devDependencies": {
     "@types/node": "^26.6.6",
     "@types/three": "^0.187.0",
+    "astronomy-engine": "^2.1.19",
     "playwright-core": "^1.65.1",
-    "sharp": "^0.35.5",
+    "satellite.js": "^7.2.0",
+    "three": "^0.187.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"

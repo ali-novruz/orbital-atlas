@@ -28,10 +28,10 @@ import type { QuakeLayer } from '../layers/quakes';
 import type { SatelliteLayer } from '../layers/satellites';
 import type { TectonicLayer } from '../layers/tectonics';
 import type { GeoLayerState, Pick } from '../layers/types';
-import { h, ICONS, svgIcon } from '../ui/dom';
+import { h, ICONS, isInteractiveTarget, moveFocus, svgIcon } from '../ui/dom';
 import { nf0, nf1 } from '../ui/format';
 import { getLang, onLangChange } from '../ui/i18n';
-import { trst, type QuizCategoryId } from '../ui/i18n-studio';
+import { trst, type QuizCategoryId, type ReadingPace } from '../ui/i18n-studio';
 import { LESSONS, type LessonLayerPreset, type LessonPack, type LessonStop } from './lessons';
 import { QUIZ_QUESTIONS, type QuizQuestion } from './quiz-data';
 import { distanceToArea, HINT_PENALTY, loadQuizRegions, nearestOnLines, scoreGuess, type LL, type QuizRegion } from './quiz-geom';
@@ -64,6 +64,7 @@ export interface StudioHooks {
   selectPick(p: Pick | null, fly?: boolean): void;
   refreshRail(): void;
   onStateChange(): void;
+  onUrlChange?(mode: 'push' | 'replace'): void;
 }
 
 type StudioHubTab = 'lessons' | 'quiz';
@@ -133,6 +134,88 @@ const QUIZ_RECORDS_KEY = 'orbital-atlas-quiz-records';
  * centroid-radius rules. It cannot be attributed to a category / length, so it is dropped (not migrated).
  */
 const LEGACY_QUIZ_BEST_KEY = 'orbital-atlas-quiz-best';
+/** Saved lesson progress per lesson id: { "<lessonId>": { step, completed, updatedAt } }. */
+const LESSON_PROGRESS_KEY = 'orbital-atlas-lesson-progress';
+/** Saved classroom reading pace for lesson auto-advance ('slow' | 'normal' | 'fast'). */
+const LESSON_PACE_KEY = 'orbital-atlas-lesson-pace';
+
+interface LessonProgress {
+  step: number;
+  completed: boolean;
+  updatedAt: number;
+}
+
+const PACE_CONFIG: Record<ReadingPace, { wpm: number; minSec: number; maxSec: number }> = {
+  slow: { wpm: 110, minSec: 14, maxSec: 45 },
+  normal: { wpm: 165, minSec: 9, maxSec: 32 },
+  fast: { wpm: 240, minSec: 6, maxSec: 22 },
+};
+
+function loadLessonProgressAll(): Record<string, LessonProgress> {
+  let raw: string | null;
+  try {
+    raw = localStorage.getItem(LESSON_PROGRESS_KEY);
+  } catch {
+    return {};
+  }
+  if (!raw) return {};
+  try {
+    const j = JSON.parse(raw);
+    const out: Record<string, LessonProgress> = {};
+    if (j && typeof j === 'object' && !Array.isArray(j)) {
+      for (const [k, v] of Object.entries(j as Record<string, unknown>)) {
+        const p = v as Partial<LessonProgress> | null;
+        if (p && typeof p.step === 'number' && Number.isInteger(p.step) && p.step >= 0) {
+          out[k] = {
+            step: p.step,
+            completed: Boolean(p.completed),
+            updatedAt: typeof p.updatedAt === 'number' && Number.isFinite(p.updatedAt) ? p.updatedAt : 0,
+          };
+        }
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function saveLessonProgress(lessonId: string, step: number, completed: boolean) {
+  const all = loadLessonProgressAll();
+  all[lessonId] = { step: Math.max(0, Math.floor(step)), completed, updatedAt: Date.now() };
+  try {
+    localStorage.setItem(LESSON_PROGRESS_KEY, JSON.stringify(all));
+  } catch {
+    /* localStorage blocked */
+  }
+}
+
+function loadLessonPace(): ReadingPace {
+  try {
+    const v = localStorage.getItem(LESSON_PACE_KEY);
+    if (v === 'slow' || v === 'normal' || v === 'fast') return v;
+  } catch {
+    /* localStorage blocked */
+  }
+  return 'normal';
+}
+
+function saveLessonPace(pace: ReadingPace) {
+  try {
+    localStorage.setItem(LESSON_PACE_KEY, pace);
+  } catch {
+    /* localStorage blocked */
+  }
+}
+
+/** Compute reading-time-based auto-advance duration (seconds) for a lesson stop from its text length & pace. */
+export function computeStopDurationSec(stop: LessonStop, lang: 'en' | 'az', pace: ReadingPace): number {
+  const cfg = PACE_CONFIG[pace];
+  const text = [stop.title[lang], stop.body[lang], stop.takeaway[lang], ...stop.facts.map((f) => `${f.label[lang]} ${f.value[lang]}`)].join(' ');
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  const sec = Math.round((words / cfg.wpm) * 60 + 3.5);
+  return Math.max(cfg.minSec, Math.min(cfg.maxSec, sec));
+}
 
 interface QuizRecord {
   score: number;
@@ -226,8 +309,10 @@ export class StudioController {
   activeLesson: LessonPack | null = null;
   lessonStep = 0;
   lessonCompleted = false;
+  lessonPace: ReadingPace = loadLessonPace();
   private lessonAutoPlay = false;
   private lessonAutoTimer = 0;
+  private lessonLinkCopiedUntil = 0;
   /** Unified monotonic token guarding all async scene/layer transitions (lessons, quiz, restore). */
   private sceneSeq = 0;
 
@@ -296,8 +381,8 @@ export class StudioController {
     let geo: GeoLayerState | null = null;
     if (!on) {
       const snap = this.savedSnapshot;
-      this.stopLesson(false);
-      this.stopQuiz(false);
+      this.stopLesson(false, true);
+      this.stopQuiz(false, true);
       if (snap) {
         if (!keepGeo) geo = geoPart(snap);
         void this.restoreSnapshot(keepGeo);
@@ -306,6 +391,9 @@ export class StudioController {
     } else {
       this.hooks.clearSelection();
       this.renderAll();
+      if (!this.inStage) {
+        moveFocus(this.hubEl.querySelector<HTMLElement>('.st-title'));
+      }
     }
     this.syncBodyClasses();
     this.hooks.onStateChange();
@@ -412,25 +500,33 @@ export class StudioController {
   // ============================================================================
   // LESSON TOUR ENGINE
   // ============================================================================
-  async startLesson(lessonId: string, startIndex = 0) {
+  async startLesson(lessonId: string, startIndex?: number, opts?: { fromUrl?: boolean; resume?: boolean }) {
     const pack = LESSONS.find((l) => l.id === lessonId);
     if (!pack) return;
-    if (this.quizActive) this.stopQuiz(false);
+    if (this.quizActive) this.stopQuiz(false, true);
     this.captureSnapshot();
+    let idx = startIndex;
+    if (idx === undefined) {
+      const saved = opts?.resume ? loadLessonProgressAll()[pack.id] : undefined;
+      idx = saved && !saved.completed && saved.step > 0 && saved.step < pack.stops.length ? saved.step : 0;
+    }
     this.activeLesson = pack;
-    this.lessonStep = Math.max(0, Math.min(pack.stops.length - 1, startIndex));
+    this.lessonStep = Math.max(0, Math.min(pack.stops.length - 1, idx));
     this.lessonCompleted = false;
+    saveLessonProgress(pack.id, this.lessonStep, false);
     this.stopAutoPlay();
     this.hooks.clearSelection();
     this.syncBodyClasses();
     this.renderAll();
+    if (!opts?.fromUrl) this.hooks.onUrlChange?.('push');
+    moveFocus(this.stageEl.querySelector<HTMLElement>('.st-stage-title'));
     const ok = await this.applyLessonStop(pack.stops[this.lessonStep]);
     if (!ok) return;
     sound.select();
     this.hooks.onStateChange();
   }
 
-  stopLesson(restore = true) {
+  stopLesson(restore = true, fromUrl = false) {
     this.sceneSeq++;
     this.stopAutoPlay();
     if (!this.activeLesson) return;
@@ -440,10 +536,12 @@ export class StudioController {
     if (restore) void this.restoreSnapshot();
     this.syncBodyClasses();
     this.renderAll();
+    if (!fromUrl) this.hooks.onUrlChange?.('push');
+    if (this.open && !this.inStage) moveFocus(this.hubEl.querySelector<HTMLElement>('.st-title'));
     this.hooks.onStateChange();
   }
 
-  async goToLessonStep(idx: number) {
+  async goToLessonStep(idx: number, opts?: { fromAuto?: boolean; fromUrl?: boolean }) {
     if (!this.activeLesson) return;
     if (idx < 0) return;
     // A manual step re-arms auto-play only after its stop is applied: the old timer must not fire meanwhile.
@@ -452,13 +550,17 @@ export class StudioController {
       this.sceneSeq++; // an in-flight last stop must not land on the completion card
       this.stopAutoPlay();
       this.lessonCompleted = true;
+      saveLessonProgress(this.activeLesson.id, this.activeLesson.stops.length - 1, true);
       sound.correct();
       this.renderAll();
+      moveFocus(this.stageEl.querySelector<HTMLElement>('.st-stage-title'));
       return;
     }
     this.lessonCompleted = false;
     this.lessonStep = idx;
+    saveLessonProgress(this.activeLesson.id, this.lessonStep, false);
     this.renderAll();
+    if (!opts?.fromUrl) this.hooks.onUrlChange?.(opts?.fromAuto ? 'replace' : 'push');
     const ok = await this.applyLessonStop(this.activeLesson.stops[idx]);
     if (!ok) return;
     sound.tick();
@@ -471,6 +573,20 @@ export class StudioController {
     if (!stop) return;
     this.hooks.rig.flyTo({ kind: 'globe', ...stop.view }, 1.8);
     sound.tick();
+  }
+
+  /** Auto-advance duration in seconds for the current stop based on text length and reading pace. */
+  currentStopAutoSec(): number {
+    const stop = this.activeLesson?.stops[this.lessonStep];
+    if (!stop) return 14;
+    return computeStopDurationSec(stop, getLang(), this.lessonPace);
+  }
+
+  setLessonPace(pace: ReadingPace) {
+    this.lessonPace = pace;
+    saveLessonPace(pace);
+    if (this.lessonAutoPlay) this.scheduleAutoAdvance();
+    this.renderStage();
   }
 
   toggleLessonAutoPlay() {
@@ -488,12 +604,13 @@ export class StudioController {
 
   private scheduleAutoAdvance() {
     clearTimeout(this.lessonAutoTimer);
+    const delayMs = this.currentStopAutoSec() * 1000;
     this.lessonAutoTimer = window.setTimeout(() => {
       if (!this.lessonAutoPlay || !this.activeLesson) return;
       if (this.lessonStep + 1 < this.activeLesson.stops.length) {
-        void this.goToLessonStep(this.lessonStep + 1);
-      } else void this.goToLessonStep(this.activeLesson.stops.length); // same completion path as a manual "next"
-    }, 11_000);
+        void this.goToLessonStep(this.lessonStep + 1, { fromAuto: true });
+      } else void this.goToLessonStep(this.activeLesson.stops.length, { fromAuto: true }); // same completion path as manual "next"
+    }, delayMs);
   }
 
   private async applyLessonStop(stop: LessonStop): Promise<boolean> {
@@ -645,8 +762,8 @@ export class StudioController {
   // ============================================================================
   // 3D MAP QUIZ ENGINE
   // ============================================================================
-  async startQuiz(category: QuizCategoryId = this.quizCategory, roundSize = this.quizRoundSize) {
-    if (this.activeLesson) this.stopLesson(false);
+  async startQuiz(category: QuizCategoryId = this.quizCategory, roundSize = this.quizRoundSize, fromUrl = false) {
+    if (this.activeLesson) this.stopLesson(false, true);
     const seq = ++this.sceneSeq;
     this.captureSnapshot();
 
@@ -697,6 +814,8 @@ export class StudioController {
     k.rig.flyTo({ kind: 'globe', lat: 25, lon: 34, dist: 3.1 }, 1.5);
     this.syncBodyClasses();
     this.renderAll();
+    if (!fromUrl) this.hooks.onUrlChange?.('push');
+    moveFocus(this.quizPromptEl.querySelector<HTMLElement>('.qp-question'));
 
     const [, , , , , , , countries, physio, , regions] = await Promise.allSettled([
       k.setPhysioLayers({ hydro: false, landforms: false, currents: false }, false),
@@ -735,7 +854,7 @@ export class StudioController {
     this.hooks.onStateChange();
   }
 
-  stopQuiz(restore = true) {
+  stopQuiz(restore = true, fromUrl = false) {
     this.sceneSeq++;
     this.quizAdvancing = false;
     this.quizLoading = false;
@@ -748,6 +867,8 @@ export class StudioController {
     if (restore) void this.restoreSnapshot();
     this.syncBodyClasses();
     this.renderAll();
+    if (!fromUrl) this.hooks.onUrlChange?.('push');
+    if (this.open && !this.inStage) moveFocus(this.hubEl.querySelector<HTMLElement>('.st-title'));
     this.hooks.onStateChange();
   }
 
@@ -798,6 +919,7 @@ export class StudioController {
     sound.wrong();
     this.syncBodyClasses();
     this.renderQuizHud();
+    moveFocus(this.quizFeedbackEl.querySelector<HTMLElement>('[data-quiz-next]'));
   }
 
   async nextQuizQuestion() {
@@ -831,6 +953,7 @@ export class StudioController {
       sound.correct();
       this.syncBodyClasses();
       this.renderAll();
+      moveFocus(this.quizSummaryEl.querySelector<HTMLElement>('.qs-title'));
       return;
     }
 
@@ -843,6 +966,7 @@ export class StudioController {
     sound.tick();
     this.syncBodyClasses();
     this.renderQuizHud();
+    moveFocus(this.quizPromptEl.querySelector<HTMLElement>('.qp-question'));
   }
 
   /** Every country entry sharing an ISO-3 code (e.g. AUS = mainland + Ashmore & Cartier + Coral Sea Islands). */
@@ -949,6 +1073,7 @@ export class StudioController {
 
     this.syncBodyClasses();
     this.renderQuizHud();
+    moveFocus(this.quizFeedbackEl.querySelector<HTMLElement>('[data-quiz-next]'));
   }
 
   /**
@@ -1098,6 +1223,7 @@ export class StudioController {
   handleKeydown(e: KeyboardEvent): boolean {
     if (!this.open) return false;
     const k = e.key.toLowerCase();
+    const onControl = isInteractiveTarget(e.target);
 
     if (this.activeLesson) {
       if (k === 'escape') {
@@ -1115,7 +1241,8 @@ export class StudioController {
         else if (this.lessonStep > 0) void this.goToLessonStep(this.lessonStep - 1);
         return true;
       }
-      if (k === ' ') {
+      // Never steal Space from a focused button / link / tab (let native button activation run!)
+      if (k === ' ' && !onControl) {
         e.preventDefault();
         this.toggleLessonAutoPlay();
         return true;
@@ -1127,7 +1254,8 @@ export class StudioController {
         this.stopQuiz(true);
         return true;
       }
-      if ((k === ' ' || k === 'enter') && this.quizAnswered && !this.quizFinished) {
+      // Never steal Space or Enter from a focused button (e.g. Quit quiz, A+ Large, Next question)
+      if ((k === ' ' || k === 'enter') && !onControl && this.quizAnswered && !this.quizFinished) {
         e.preventDefault();
         void this.nextQuizQuestion();
         return true;
@@ -1161,6 +1289,15 @@ export class StudioController {
   private renderHub() {
     const s = trst();
     const lang = getLang();
+    const activeEl = document.activeElement instanceof HTMLElement && this.hubEl.contains(document.activeElement) ? document.activeElement : null;
+    const hubFocusKey = activeEl
+      ? ['data-hub-ctl', 'data-hub-tab', 'data-quiz-cat', 'data-quiz-len', 'data-start-lesson', 'data-restart-lesson', 'data-start-quiz']
+          .map((attr) => {
+            const v = activeEl.getAttribute(attr);
+            return v !== null ? `[${attr}="${v}"]` : null;
+          })
+          .find(Boolean) ?? null
+      : null;
 
     const header = h(
       'div.st-head',
@@ -1178,6 +1315,7 @@ export class StudioController {
           'button.st-pill',
           {
             type: 'button',
+            'data-hub-ctl': 'projector',
             'aria-pressed': String(this.projector),
             title: s.projectorTitle,
             onclick: () => {
@@ -1191,6 +1329,7 @@ export class StudioController {
           'button.st-pill',
           {
             type: 'button',
+            'data-hub-ctl': 'layers',
             'aria-pressed': String(this.peekLayers),
             title: s.layersPeekTitle,
             onclick: () => {
@@ -1212,6 +1351,7 @@ export class StudioController {
         {
           type: 'button',
           role: 'tab',
+          'data-hub-tab': 'lessons',
           'aria-selected': String(this.hubTab === 'lessons'),
           onclick: () => {
             this.hubTab = 'lessons';
@@ -1227,6 +1367,7 @@ export class StudioController {
         {
           type: 'button',
           role: 'tab',
+          'data-hub-tab': 'quiz',
           'aria-selected': String(this.hubTab === 'quiz'),
           onclick: () => {
             this.hubTab = 'quiz';
@@ -1243,8 +1384,24 @@ export class StudioController {
 
     if (this.hubTab === 'lessons') {
       body.append(h('p.st-intro', {}, s.lessonsIntro));
+      const progressAll = loadLessonProgressAll();
       const grid = h('div.st-lesson-grid');
       for (const pack of LESSONS) {
+        const prog = progressAll[pack.id];
+        const canResume = !!prog && !prog.completed && prog.step > 0 && prog.step < pack.stops.length;
+        const done = !!prog?.completed;
+        const badge = done
+          ? h('span.st-lc-badge.done', { 'data-lesson-completed': pack.id }, s.lessonCompletedBadge)
+          : canResume
+            ? h('span.st-lc-badge.prog.num', { 'data-lesson-progress': String(prog.step + 1) }, `${prog.step + 1}/${pack.stops.length}`)
+            : pack.featured
+              ? h('span.st-lc-badge', {}, s.lessonFeaturedBadge)
+              : '';
+        const primaryLabel = canResume
+          ? s.lessonResume(prog.step + 1, pack.stops.length)
+          : done
+            ? s.lessonRestart
+            : s.lessonStart;
         const card = h(
           'article.st-lesson-card',
           { style: `--la:${pack.accent}`, 'data-lesson-id': pack.id },
@@ -1252,7 +1409,7 @@ export class StudioController {
             'div.st-lc-top',
             {},
             h('span.st-lc-sub', {}, pack.subtitle[lang]),
-            pack.featured ? h('span.st-lc-badge', {}, s.lessonFeaturedBadge) : '',
+            badge,
           ),
           h('h3.st-lc-title', {}, pack.title[lang]),
           h('p.st-lc-desc', {}, pack.summary[lang]),
@@ -1270,14 +1427,30 @@ export class StudioController {
               `${s.lessonStepsCount(pack.stops.length)} · ${s.lessonMinutes(pack.minutes)}`,
             ),
             h(
-              'button.btn.primary.st-start-btn',
-              {
-                type: 'button',
-                'data-start-lesson': pack.id,
-                onclick: () => void this.startLesson(pack.id),
-              },
-              svgIcon(ICONS.play, 12),
-              s.lessonStart,
+              'div.st-lc-btns',
+              {},
+              canResume
+                ? h(
+                    'button.st-pill.st-lc-restart',
+                    {
+                      type: 'button',
+                      'data-restart-lesson': pack.id,
+                      onclick: () => void this.startLesson(pack.id, 0),
+                    },
+                    svgIcon(ICONS.refresh, 11),
+                    s.lessonFromStart,
+                  )
+                : '',
+              h(
+                'button.btn.primary.st-start-btn',
+                {
+                  type: 'button',
+                  'data-start-lesson': pack.id,
+                  onclick: () => void this.startLesson(pack.id, canResume ? prog.step : 0),
+                },
+                svgIcon(ICONS.play, 12),
+                primaryLabel,
+              ),
             ),
           ),
         );
@@ -1379,6 +1552,41 @@ export class StudioController {
     }
 
     this.hubEl.replaceChildren(header, tabs, body);
+    if (activeEl && hubFocusKey) {
+      moveFocus(this.hubEl.querySelector<HTMLElement>(hubFocusKey) ?? this.hubEl.querySelector<HTMLElement>('.st-title'));
+    }
+  }
+
+  private copyLessonLink() {
+    const url = location.href;
+    const markCopied = () => {
+      this.lessonLinkCopiedUntil = Date.now() + 2000;
+      sound.tick();
+      this.renderStage();
+      setTimeout(() => {
+        if (Date.now() >= this.lessonLinkCopiedUntil) this.renderStage();
+      }, 2100);
+    };
+    const fallbackCopy = () => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = url;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+        document.body.append(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        if (ok) markCopied();
+      } catch {
+        /* clipboard unavailable */
+      }
+    };
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(url).then(markCopied, fallbackCopy);
+    } else {
+      fallbackCopy();
+    }
   }
 
   private renderStage() {
@@ -1387,6 +1595,17 @@ export class StudioController {
     const s = trst();
     const lang = getLang();
     this.stageEl.style.setProperty('--la', pack.accent);
+
+    // Preserve keyboard focus inside the lesson card across DOM re-renders (never drop focus to document.body)
+    const activeEl = document.activeElement instanceof HTMLElement && this.stageEl.contains(document.activeElement) ? document.activeElement : null;
+    const focusKey = activeEl
+      ? ['data-lesson-next', 'data-lesson-prev', 'data-lesson-auto', 'data-lesson-pace', 'data-lesson-share', 'data-lesson-proj', 'data-lesson-refocus', 'data-lesson-dot', 'data-exit-lesson']
+          .map((attr) => {
+            const v = activeEl.getAttribute(attr);
+            return v !== null ? `[${attr}="${v}"]` : null;
+          })
+          .find(Boolean) ?? null
+      : null;
 
     if (this.lessonCompleted) {
       this.stageEl.replaceChildren(
@@ -1404,7 +1623,7 @@ export class StudioController {
             s.lessonExit,
           ),
         ),
-        h('h2.st-stage-title', {}, s.lessonCompletedTitle),
+        h('h2.st-stage-title', { tabindex: '-1' }, s.lessonCompletedTitle),
         h('p.st-stage-body', {}, s.lessonCompletedBody(pack.title[lang])),
         h(
           'div.st-stage-actions',
@@ -1437,11 +1656,14 @@ export class StudioController {
           ),
         ),
       );
+      if (activeEl) moveFocus(this.stageEl.querySelector<HTMLElement>('.st-stage-title'));
       return;
     }
 
     const stop = pack.stops[this.lessonStep];
     const activeLayerKeys = layerBadgesFor(stop.layers);
+    const autoSec = this.currentStopAutoSec();
+    const linkCopied = Date.now() < this.lessonLinkCopiedUntil;
 
     // Step dots bar
     const dots = h(
@@ -1450,6 +1672,7 @@ export class StudioController {
       ...pack.stops.map((st, idx) =>
         h(`button.st-dot${idx < this.lessonStep ? '.done' : ''}`, {
           type: 'button',
+          'data-lesson-dot': String(idx),
           title: `${idx + 1}. ${st.title[lang]}`,
           'aria-label': `${idx + 1}. ${st.title[lang]}`,
           'aria-selected': String(idx === this.lessonStep),
@@ -1475,6 +1698,19 @@ export class StudioController {
           'button.st-pill',
           {
             type: 'button',
+            'data-lesson-share': '1',
+            title: s.lessonShareLink,
+            'aria-label': linkCopied ? s.lessonLinkCopied : s.lessonShareLink,
+            onclick: () => this.copyLessonLink(),
+          },
+          svgIcon(ICONS.link, 12),
+          linkCopied ? s.lessonLinkCopied : s.lessonShareLink,
+        ),
+        h(
+          'button.st-pill',
+          {
+            type: 'button',
+            'data-lesson-proj': '1',
             'aria-pressed': String(this.projector),
             title: s.projectorTitle,
             onclick: () => {
@@ -1488,7 +1724,9 @@ export class StudioController {
           'button.st-pill',
           {
             type: 'button',
+            'data-lesson-refocus': '1',
             title: s.lessonRefocus,
+            'aria-label': s.lessonRefocus,
             onclick: () => this.refocusCurrentStop(),
           },
           svgIcon(ICONS.refresh, 12),
@@ -1532,6 +1770,27 @@ export class StudioController {
         )
       : null;
 
+    const paceGroup = h(
+      'div.st-pace',
+      { role: 'group', 'aria-label': s.lessonPaceAria },
+      ...(['slow', 'normal', 'fast'] as ReadingPace[]).map((p) =>
+        h(
+          'button.st-pace-btn',
+          {
+            type: 'button',
+            'data-lesson-pace': p,
+            'aria-pressed': String(this.lessonPace === p),
+            onclick: () => {
+              this.setLessonPace(p);
+              sound.tick();
+            },
+          },
+          s.lessonPaceLabels[p],
+        ),
+      ),
+      h('span.st-pace-sec.num', { 'data-lesson-auto-sec': String(autoSec) }, s.lessonPaceSec(autoSec)),
+    );
+
     const isLast = this.lessonStep >= pack.stops.length - 1;
     const nav = h(
       'div.st-stage-nav',
@@ -1551,13 +1810,14 @@ export class StudioController {
         'button.btn',
         {
           type: 'button',
+          'data-lesson-auto': '1',
           'aria-pressed': String(this.lessonAutoPlay),
           onclick: () => this.toggleLessonAutoPlay(),
         },
         svgIcon(this.lessonAutoPlay ? ICONS.pause : ICONS.play, 12),
         this.lessonAutoPlay ? s.lessonPause : s.lessonAutoPlay,
       ),
-      h('span.st-keyhint', {}, s.lessonKeyHint),
+      paceGroup,
       h(
         'button.btn.primary',
         {
@@ -1573,13 +1833,19 @@ export class StudioController {
     this.stageEl.replaceChildren(
       topBar,
       dots,
-      h('h2.st-stage-title', { 'aria-live': 'polite' }, stop.title[lang]),
+      h('h2.st-stage-title', { 'aria-live': 'polite', tabindex: '-1' }, stop.title[lang]),
       h('p.st-stage-body', {}, stop.body[lang]),
       factsRow ?? '',
       takeaway,
       layerRow ?? '',
       nav,
     );
+
+    if (activeEl) {
+      const nextTarget = focusKey ? this.stageEl.querySelector<HTMLButtonElement>(focusKey) : null;
+      if (nextTarget && !nextTarget.disabled) moveFocus(nextTarget);
+      else moveFocus(this.stageEl.querySelector<HTMLElement>('.st-stage-title'));
+    }
   }
 
   private renderQuizHud() {

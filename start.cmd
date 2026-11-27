@@ -10,7 +10,7 @@ call npm run build || goto :fail
 start "" http://localhost:5173
 echo.
 echo Orbital Atlas is running at http://localhost:5173  -  keep this window open.
-call npx tsx server/serve.ts
+node dist-server/serve.js
 goto :eof
 :fail
 echo.

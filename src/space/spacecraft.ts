@@ -817,8 +817,9 @@ export class SpacecraftManager {
         // (prevents an unrelated satellite 200 km away from popping up oversized behind ISS/Hubble).
         const camAlt = camPos.length() - 1;
         if (followedSatIndex < 0 && !selectedPadKey && !jwstSelected && camAlt < 4.0) {
-          if (ctx.t - this.lastNearestScan > 0.25) {
-            this.lastNearestScan = ctx.t;
+          const wallSec = performance.now() * 0.001;
+          if (wallSec - this.lastNearestScan > 0.25) {
+            this.lastNearestScan = wallSec;
             this.cachedNearestSat = sats.nearestWithin(camPos, 0.11);
           }
           if (this.cachedNearestSat >= 0 && sats.isGroupVisible(this.cachedNearestSat)) {

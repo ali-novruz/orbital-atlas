@@ -27,6 +27,7 @@ const MAX_BYTES = 8 * 1024 * 1024;
 const MAX_TOTAL = 64 * 1024 * 1024;
 const MAX_FAILED = 500;
 const MAX_PARALLEL = 6;
+const MAX_QUEUE = 64;
 const MAX_HOPS = 3;
 const DEADLINE = 15_000;
 
@@ -139,14 +140,22 @@ async function download(start: string): Promise<{ body: Buffer; type: string }> 
   throw new Fail('redirects', `> ${MAX_HOPS}`);
 }
 
+class QueueFullError extends Error {}
+
 async function slot<T>(fn: () => Promise<T>): Promise<T> {
-  if (running >= MAX_PARALLEL) await new Promise<void>((r) => queue.push(r));
-  running++;
+  if (running >= MAX_PARALLEL) {
+    if (queue.length >= MAX_QUEUE) throw new QueueFullError('image queue full');
+    // Slot ownership transfers directly from the finishing caller without releasing `running`.
+    await new Promise<void>((r) => queue.push(r));
+  } else {
+    running++;
+  }
   try {
     return await fn();
   } finally {
-    running--;
-    queue.shift()?.();
+    const next = queue.shift();
+    if (next) next();
+    else running--;
   }
 }
 
@@ -179,6 +188,11 @@ function load(u: string): Promise<void> {
           failed.delete(u);
         },
         (e) => {
+          if (e instanceof QueueFullError) {
+            // Do not negative-cache valid URLs just because local download concurrency was briefly saturated.
+            console.warn('[img] download queue full');
+            return;
+          }
           const f = e instanceof Fail ? e : new Fail('network', String((e as Error)?.message ?? e));
           failed.delete(u); // re-insert: Map order = age, so a fresh failure is evicted last
           failed.set(u, { until: Date.now() + (transient(f.code) ? TRANSIENT_TTL : GONE_TTL), code: f.code });
@@ -200,6 +214,7 @@ function load(u: string): Promise<void> {
 }
 
 function noImage(res: ServerResponse, code: Code) {
+  if (res.destroyed || res.writableEnded) return;
   res.statusCode = 204;
   res.setHeader('X-Upstream-Error', code);
   res.setHeader('Access-Control-Expose-Headers', 'X-Upstream-Error');
@@ -208,11 +223,12 @@ function noImage(res: ServerResponse, code: Code) {
 }
 
 function sendImage(res: ServerResponse, e: { at: number; body: Buffer; type: string }) {
+  if (res.destroyed || res.writableEnded) return;
   res.statusCode = 200;
   res.setHeader('Content-Type', e.type);
   res.setHeader('Content-Length', String(e.body.length));
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+  res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox; frame-ancestors 'none'");
   res.setHeader('Cache-Control', `public, max-age=${Math.max(0, Math.floor((e.at + TTL - Date.now()) / 1000))}`);
   res.end(e.body);
 }

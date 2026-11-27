@@ -32,7 +32,7 @@ import { toScreen } from './layers/types';
 import { Moon, Sun } from './space/bodies';
 import { Sky, type Constellation, type StarCatalog } from './space/sky';
 import { jwstPosition, MODEL_SPECS, modelForSatellite, NORAD_CHANDRA, NORAD_FERMI, NORAD_HUBBLE, NORAD_TIANGONG, SpacecraftManager } from './space/spacecraft';
-import { h, ICONS, setText, svgIcon } from './ui/dom';
+import { h, ICONS, isInteractiveTarget, isTextInputTarget, moveFocus, setText, svgIcon } from './ui/dom';
 import { fmtFixed, ago, dur, latLon, nf0, utcClock, utcDate } from './ui/format';
 import { eventCategoryLabel, feedInfo, getLang, launchTitle, onLangChange, satGroupLabel, setLang, tr, type Lang } from './ui/i18n';
 import { trg } from './ui/i18n-geo';
@@ -45,6 +45,7 @@ import { type CompareItem, HumanAtlas, itemPoint, placeName } from './layers/hum
 import type { Cable, Chokepoint, City, Corridor, Country } from './layers/human/data';
 import { haversineKm } from './layers/human/data';
 import { lite, whenIdle } from './core/device';
+import { prefersReducedMotion } from './core/motion';
 import { trh } from './ui/i18n-human';
 import { cableDossier, cityDossier, compareDossier, countryDist, countryDossier, fmtBig, tradeDossier, worldTab, type HumanUiHooks } from './ui/human-panel';
 import { trb } from './ui/i18n-broadcast';
@@ -65,8 +66,6 @@ import { trd } from './ui/i18n-deep';
 import { StudioOverlayLayer } from './layers/quiz-marker';
 import type { StudioController } from './studio/controller';
 import { trst, type AppMode, type QuizCategoryId } from './ui/i18n-studio';
-
-const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 function loadTex(loader: TextureLoader, url: string): Promise<Texture> {
   return new Promise((resolve, reject) => loader.load(url, resolve, undefined, () => reject(new Error(`Could not load ${url}`))));
@@ -95,6 +94,12 @@ export class App {
   private deepBtn = h('button.btn') as HTMLButtonElement;
   private scaleBar = h('div.scalebar', {}, h('i'), h('span.num'));
   private pendingNeo: string | null = null;
+  private pendingQuake: string | null = null;
+  private pendingEvent: string | null = null;
+  private pendingPad: string | null = null;
+  private urlSyncSuspended = true;
+  private navSeq = 0;
+  private srcBtn!: HTMLButtonElement;
   quakes = new QuakeLayer();
   tectonics = new TectonicLayer();
   graticule = new GraticuleLayer();
@@ -285,6 +290,7 @@ export class App {
       const key = this.human.compareOpen && pa && pb ? [`${pa.lat},${pa.lon}`, `${pb.lat},${pb.lon}`].sort().join('|') : null;
       if (key && key !== this.compareFramed) requestAnimationFrame(() => requestAnimationFrame(() => this.frameCompare()));
       this.compareFramed = key;
+      if (this.human.compareOpen) this.syncUrl('replace');
     };
     this.humanUi = this.makeHumanUi();
     this.earth.group.add(...this.physio.groups, ...this.climate.groups, ...this.human.groups);
@@ -389,18 +395,21 @@ export class App {
     if (countryParam && !deepCountry) console.warn(`[deep link] unknown country code "${countryParam}"`);
     const compareParam = params.get('compare');
     if (compareParam) {
+      const cmpBootSeq = this.navSeq;
       void Promise.all([this.human.ensureCountries(), this.human.ensureCities()]).then(() => {
+        if (this.navSeq !== cmpBootSeq) return;
         const items = compareParam.split(',').map((tok) => this.resolveCompareToken(tok.trim()));
+        if (items.some((x) => x?.kind === 'city')) this.human.setCompareMode('city');
         if (items[0]) this.human.setCompare('a', items[0]);
         if (items[1]) this.human.setCompare('b', items[1]);
-        this.openCompare();
+        this.openCompare(undefined, { historyMode: 'replace', focus: false });
       });
     }
     const probeParam = params.get('probe');
     if (probeParam) {
       const [pla, plo] = probeParam.split(',').map(Number);
       if (isFinite(pla) && isFinite(plo)) {
-        void this.probeClimatePoint(pla, plo, undefined, false);
+        void this.probeClimatePoint(pla, plo, undefined, false, undefined, { historyMode: 'replace', focus: false });
       }
     }
     if (params.has('t')) clock.jumpTo(Date.parse(params.get('t')!));
@@ -417,7 +426,7 @@ export class App {
       startView.dist = Number(params.get('dist') ?? 3.2);
       if (params.has('hdg')) startView.hdg = Number(params.get('hdg'));
     }
-    const intro = !reducedMotion && !params.has('nointro');
+    const intro = !prefersReducedMotion() && !params.has('nointro');
     this.rig.set(intro ? { ...startView, dist: 30, lon: startView.lon - 55 } : { ...startView });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden || !this.loopParked) return;
@@ -444,17 +453,52 @@ export class App {
         // Warm the code-split feature chunks while idle so Broadcast / Snapshot open instantly.
         whenIdle(() => void Promise.all([import('./ui/broadcast'), import('./ui/snapshot')]));
       });
+    const bootSeq = this.navSeq;
+    const bootAlive = () => this.navSeq === bootSeq;
+    const bootSelectOpts = { historyMode: 'replace' as const, focus: false };
     // Deep link: ?physio=…,interior opens the Earth's-interior cutaway.
     if (params.get('physio')?.toLowerCase().includes('interior')) this.toggleInterior(true);
+    // Deep links for shareable geography & space objects (?city, ?cable, ?choke, ?corridor, ?physio_item, ?moon, ?craft, ?quake, ?event, ?pad)
+    const cityParam = params.get('city');
+    if (cityParam) {
+      void this.human.ensureCities().then(() => {
+        if (!bootAlive()) return;
+        const c = this.findCityByToken(cityParam);
+        if (c) void this.selectCity(c, bootAlive, bootSelectOpts);
+      });
+    }
+    const cableParam = params.get('cable');
+    if (cableParam) {
+      void this.toggleHumanLayer('cables', true).then(() => {
+        if (!bootAlive()) return;
+        const c = this.human.cables.cables.find((x) => x.id === cableParam);
+        if (c) this.select(this.human.cables.cablePick(c), true, bootSelectOpts);
+      });
+    }
+    const chokeParam = params.get('choke');
+    if (chokeParam) void this.selectTrade('choke', chokeParam, bootAlive, bootSelectOpts);
+    const corridorParam = params.get('corridor');
+    if (corridorParam) void this.selectTrade('corridor', corridorParam, bootAlive, bootSelectOpts);
+    const physioItemParam = params.get('physio_item');
+    if (physioItemParam) void this.selectPhysioByToken(physioItemParam, true, bootAlive, bootSelectOpts);
+    if (params.has('moon')) this.select(this.moonPick());
+    if (params.has('quake')) this.pendingQuake = params.get('quake');
+    if (params.has('event')) this.pendingEvent = params.get('event');
+    if (params.has('pad')) this.pendingPad = params.get('pad');
     // Deep link: ?jwst opens the James Webb Space Telescope at Sun-Earth L2.
     if (params.has('jwst')) {
       jwstPosition(clock.now(), sunVector(clock.date(), this.sunDir).dir, this.spacecraft.jwstPos);
       this.select(this.jwstPick());
     }
-    // Deep links into near space: ?near (overview), ?neo=<designation>, ?l1 / ?l2.
+    // Deep links into near space: ?near (overview), ?neo=<designation>, ?l1 / ?l2, ?craft=<id>.
     if (params.has('near')) this.flyNearSpace();
     if (params.has('neo')) this.pendingNeo = params.get('neo');
     if (params.has('l1') || params.has('l2')) this.select(this.cis.lPick(params.has('l1') ? 'L1' : 'L2'));
+    const craftParam = params.get('craft');
+    if (craftParam) {
+      const c = this.cis.craft(craftParam as CraftEntry['c']['id']);
+      if (c) this.select(this.cis.craftPick(c));
+    }
     // Deep link: ?obs=lat,lon[&sky] opens a sky-watch point (and optionally the ground view).
     const obs = params.get('obs');
     if (obs) {
@@ -470,9 +514,10 @@ export class App {
       const delay = intro ? 2600 : 120;
       setTimeout(() => this.startBroadcast(stopId).catch(() => {}), delay); // failure reported by chunkFailed
     }
-    // Deep links for Top Mode Switcher & Geography Studio (?mode=space|geo|studio, ?lesson=<id>, ?quiz=<cat>)
+    // Deep links for Top Mode Switcher & Geography Studio (?mode=space|geo|studio, ?lesson=<id>&step=<1..N>, ?quiz=<cat>)
     const modeParam = params.get('mode')?.toLowerCase();
     const lessonParam = params.get('lesson');
+    const stepParam = params.get('step');
     const quizParam = params.get('quiz');
     const hasGeoDeepLink =
       geoParam !== null ||
@@ -480,22 +525,39 @@ export class App {
       climateParam !== null ||
       humanParam !== null ||
       countryParam !== null ||
+      cityParam !== null ||
+      cableParam !== null ||
+      chokeParam !== null ||
+      corridorParam !== null ||
+      physioItemParam !== null ||
       compareParam !== null ||
       probeParam !== null;
     if (lessonParam || quizParam !== null || modeParam === 'studio') {
       this.setMode('studio', true);
-      void this.ensureStudio().then((st) => {
-        if (this.mode !== 'studio') return;
-        if (lessonParam) void st.startLesson(lessonParam);
-        else if (quizParam !== null) {
-          const validCats: QuizCategoryId[] = ['all', 'countries', 'capitals', 'mountains-rivers', 'straits-seas', 'climate-biomes'];
-          const cat = validCats.includes(quizParam as QuizCategoryId) ? (quizParam as QuizCategoryId) : 'all';
-          void st.startQuiz(cat);
+      void this.ensureStudio().then(async (st) => {
+        try {
+          if (this.mode !== 'studio') return;
+          if (lessonParam) {
+            const parsedStep = stepParam ? Math.max(0, parseInt(stepParam, 10) - 1) : 0;
+            const stepIdx = Number.isFinite(parsedStep) ? parsedStep : 0;
+            await st.startLesson(lessonParam, stepIdx, { fromUrl: true });
+          } else if (quizParam !== null) {
+            const validCats: QuizCategoryId[] = ['all', 'countries', 'capitals', 'mountains-rivers', 'straits-seas', 'climate-biomes'];
+            const cat = validCats.includes(quizParam as QuizCategoryId) ? (quizParam as QuizCategoryId) : 'all';
+            await st.startQuiz(cat, st.quizRoundSize, true);
+          }
+        } finally {
+          this.urlSyncSuspended = false;
+          this.syncUrl('replace');
         }
       });
     } else if (modeParam === 'geo' || (!modeParam && hasGeoDeepLink)) {
       this.setMode('geo', true);
+      this.urlSyncSuspended = false;
+    } else {
+      this.urlSyncSuspended = false;
     }
+    window.addEventListener('popstate', () => void this.applyUrlFromHistory());
   }
 
   /** Link the programs of layers that start hidden (aircraft, plates, sky watch, near space…) so toggling them later doesn't hitch. */
@@ -618,10 +680,20 @@ export class App {
       this.quakes.setData(d.features);
       this.timeline.quakes = this.quakes.quakes;
       this.announceQuakes(d.features);
+      if (this.pendingQuake) {
+        const q = this.quakes.quakes.find((x) => x.id === this.pendingQuake);
+        this.pendingQuake = null;
+        if (q) this.selectQuake(q, { historyMode: 'replace', focus: false });
+      }
       this.refreshRail();
     });
     feeds.events.on((d) => {
       this.events.setData(d.events);
+      if (this.pendingEvent) {
+        const ev = this.events.events.find((x) => x.id === this.pendingEvent);
+        this.pendingEvent = null;
+        if (ev) this.selectEvent(ev, { historyMode: 'replace', focus: false });
+      }
       this.refreshRail();
     });
     feeds.aurora.on((d) => {
@@ -631,6 +703,11 @@ export class App {
     feeds.launches.on((d) => {
       this.launches.setData(d, Date.now());
       this.timeline.launches = d;
+      if (this.pendingPad) {
+        const pad = this.launches.pads.find((p) => p.key === this.pendingPad);
+        this.pendingPad = null;
+        if (pad) this.select(this.padPick(pad), true, { historyMode: 'replace', focus: false });
+      }
       this.refreshRail();
     });
     feeds.tle.on((txt) => {
@@ -667,7 +744,7 @@ export class App {
       if (this.pendingNeo) {
         const e = this.cis.flyby(this.pendingNeo);
         this.pendingNeo = null;
-        if (e) this.select(this.cis.flybyPick(e));
+        if (e) this.select(this.cis.flybyPick(e), true, { historyMode: 'replace', focus: false });
       }
     });
     feeds.deep.on((d) => {
@@ -748,7 +825,7 @@ export class App {
    */
   private updateGlobeLight(dt: number) {
     const want = this.atlasLightOn && this.mode !== 'space' && !this.skyMode && !this.seasons.visible ? 1 : 0;
-    this.atlasMix = reducedMotion ? want : this.atlasMix + (want - this.atlasMix) * (1 - Math.exp(-dt * 2.2));
+    this.atlasMix = prefersReducedMotion() ? want : this.atlasMix + (want - this.atlasMix) * (1 - Math.exp(-dt * 2.2));
     if (Math.abs(want - this.atlasMix) < 1e-3) this.atlasMix = want;
     if (this.atlasMix === 0) {
       this.globeLight.copy(this.sunDir);
@@ -891,12 +968,14 @@ export class App {
     this.snapBtn = h('button.iconbtn', {}, svgIcon(ICONS.camera, 16)) as HTMLButtonElement;
     this.snapBtn.onclick = () => void this.ensureSnapshot().then((sn) => sn.toggleMenu(this.snapBtn));
     const srcBtn = h('button.iconbtn', {}, svgIcon(ICONS.sources, 16)) as HTMLButtonElement;
-    srcBtn.onclick = () => this.sources.classList.toggle('open');
+    this.srcBtn = srcBtn;
+    srcBtn.onclick = () => this.setSourcesOpen(!this.sources.classList.contains('open'));
     const hideBtn = h('button.iconbtn.hide-btn', {}, svgIcon(ICONS.hide, 16)) as HTMLButtonElement;
     const layersBtn = h('button.iconbtn.mobile-only', {}, svgIcon(ICONS.layers, 16)) as HTMLButtonElement;
     layersBtn.onclick = () => {
       document.body.classList.remove('show-search');
-      document.body.classList.toggle('show-rail');
+      const opened = document.body.classList.toggle('show-rail');
+      if (opened) moveFocus(this.rail.querySelector<HTMLElement>('button.layer'));
     };
     const searchBtn = h('button.iconbtn.mobile-only', {}, svgIcon(ICONS.search, 16)) as HTMLButtonElement;
     searchBtn.onclick = () => {
@@ -1164,6 +1243,7 @@ export class App {
     onLangChange(() => {
       this.updateSkyHud();
       if (this.watch.place && this.watch.place.source !== 'search') this.watch.nameIt(this.watch.place);
+      if (new URLSearchParams(location.search).has('lang')) this.syncUrl('replace');
     });
   }
 
@@ -1194,7 +1274,7 @@ export class App {
     if (prev === 'space' && next !== 'space') {
       // Sky view, Mission Broadcast and the guided tour are Space features.
       if (this.broadcast?.active) this.broadcast.stop();
-      if (this.skyMode) this.exitSky(false);
+      if (this.skyMode) this.exitSky(false, false);
       this.stopTour();
       this.savedSpaceLayers = {
         sats: this.sats.visible,
@@ -1248,7 +1328,295 @@ export class App {
         () => this.mode === 'studio' && this.setMode(prev === 'studio' ? 'space' : prev), // chunkFailed already said why
       );
     if (!silent) document.body.classList.remove('show-rail');
+    if (!silent && prev !== next) {
+      this.clearPendingDeepLinks();
+      this.navSeq++;
+      this.syncUrl('push');
+    }
     this.refreshRail();
+  }
+
+  private clearPendingDeepLinks() {
+    this.pendingQuake = null;
+    this.pendingEvent = null;
+    this.pendingPad = null;
+    this.pendingNeo = null;
+  }
+
+  // ------------------------------------------------ shareable URL & history ----
+  private setSourcesOpen(open: boolean) {
+    const wasOpen = this.sources.classList.contains('open');
+    this.sources.classList.toggle('open', open);
+    if (open && !wasOpen) {
+      moveFocus(this.sources.querySelector<HTMLElement>('button.iconbtn') ?? this.sources);
+    } else if (!open && wasOpen) {
+      moveFocus(this.srcBtn);
+    }
+  }
+
+  private findCityByToken(tok: string): City | null {
+    const numId = Number(tok);
+    if (Number.isInteger(numId)) {
+      const byId = this.human.cityList.find((c) => c.id === numId);
+      if (byId) return byId;
+    }
+    const low = tok.toLowerCase();
+    return this.human.cityList.find((c) => c.name.en.toLowerCase() === low || (c.name.az ?? '').toLowerCase() === low) ?? null;
+  }
+
+  private async selectPhysioByToken(tok: string, fly = true, alive?: () => boolean, opts?: { historyMode?: 'push' | 'replace' | 'none'; focus?: boolean }) {
+    const [kind, id] = tok.split(':');
+    if (!kind || !id) return;
+    await this.physio.ensure().catch(() => {});
+    if (alive && !alive()) return;
+    const d = this.physio.data;
+    if (!d) return;
+    let it: PhysioItem | null = null;
+    if (kind === 'river') {
+      const r = d.rivers.find((x) => x.id === id);
+      if (r) it = { kind: 'river', item: r };
+    } else if (kind === 'lake') {
+      const l = d.lakes.find((x) => x.id === id);
+      if (l) it = { kind: 'lake', item: l };
+    } else if (kind === 'landform') {
+      const f = d.features.find((x) => x.id === id);
+      if (f) it = { kind: 'landform', item: f };
+    } else if (kind === 'current') {
+      const c = d.currents.find((x) => x.id === id);
+      if (c) it = { kind: 'current', item: c };
+    }
+    if (it) {
+      if (it.kind === 'river' || it.kind === 'lake') await this.setPhysioLayers({ hydro: true }, false);
+      else if (it.kind === 'current') await this.setPhysioLayers({ currents: true }, false);
+      else await this.setPhysioLayers({ landforms: true }, false);
+      if (alive && !alive()) return;
+      this.select(this.physio.pickOf(it), fly, opts);
+    }
+  }
+
+  /** Sync active workspace mode, selection, and lesson/step state into the browser URL. */
+  syncUrl(historyMode: 'push' | 'replace' = 'replace') {
+    if (this.urlSyncSuspended) return;
+    const cur = new URLSearchParams(location.search);
+    const p = new URLSearchParams();
+    for (const k of ['nointro', 'lite', 'full', 'relief', 't']) {
+      if (cur.has(k)) p.set(k, cur.get(k) ?? '');
+    }
+    if (cur.has('lang')) p.set('lang', getLang());
+
+    if (this.mode === 'studio') {
+      p.set('mode', 'studio');
+      if (this.studio?.activeLesson) {
+        p.set('lesson', this.studio.activeLesson.id);
+        p.set('step', String(this.studio.lessonStep + 1));
+      } else if (this.studio?.quizActive) {
+        p.set('quiz', this.studio.quizCategory);
+      }
+    } else if (this.mode === 'geo') {
+      p.set('mode', 'geo');
+      const sel = this.selection;
+      if (this.physio.interior.active && !this.physio.interior.closing) {
+        p.set('physio', 'interior');
+      } else if (sel?.kind === 'country') {
+        p.set('country', (sel.data as Country).a3);
+      } else if (sel?.kind === 'city') {
+        p.set('city', String((sel.data as City).id));
+      } else if (sel?.kind === 'compare') {
+        const tok = (it: CompareItem | null) => (!it ? '' : it.kind === 'country' ? it.c.a3 : `city:${it.c.id}`);
+        const vals = [tok(this.human.compare.a), tok(this.human.compare.b)].filter(Boolean);
+        p.set('compare', vals.join(','));
+      } else if (sel?.kind === 'cable') {
+        p.set('cable', (sel.data as Cable).id);
+      } else if (sel?.kind === 'trade') {
+        const td = sel.data as { kind: 'corridor' | 'choke'; item: { id: string } };
+        p.set(td.kind, td.item.id);
+      } else if (sel?.kind === 'physio') {
+        const it = sel.data as PhysioItem;
+        p.set('physio_item', `${it.kind}:${it.item.id}`);
+      } else if (sel?.kind === 'climate' && this.climate.probe) {
+        p.set('probe', `${this.climate.probe.lat.toFixed(3)},${this.climate.probe.lon.toFixed(3)}`);
+      }
+    } else {
+      const sel = this.selection;
+      if (sel?.kind === 'satellite') {
+        p.set('sat', sel.id);
+        if (this.following?.id === sel.id) p.set('ride', '1');
+      } else if (sel?.kind === 'quake') {
+        p.set('quake', sel.id);
+      } else if (sel?.kind === 'event') {
+        p.set('event', sel.id);
+      } else if (sel?.kind === 'launch') {
+        p.set('pad', sel.id);
+      } else if (sel?.kind === 'moon') {
+        p.set('moon', '1');
+      } else if (sel?.kind === 'jwst') {
+        p.set('jwst', '1');
+      } else if (sel?.kind === 'lpoint') {
+        p.set(sel.id.toLowerCase(), '1');
+      } else if (sel?.kind === 'probe') {
+        p.set('craft', sel.id);
+      } else if (sel?.kind === 'asteroid') {
+        p.set('neo', (sel.data as FlybyEntry).f.des);
+      } else if (sel?.kind === 'place' && this.watch.place) {
+        p.set('obs', `${this.watch.place.lat.toFixed(3)},${this.watch.place.lon.toFixed(3)}`);
+        if (this.skyMode && !this.leavingSky) p.set('sky', '1');
+      }
+    }
+
+    const qs = p
+      .toString()
+      .replace(/\b(nointro|lite|full)=($|&)/g, '$1$2');
+    const nextSearch = qs ? `?${qs}` : '';
+    if (nextSearch === location.search) return;
+    const nextUrl = `${location.pathname}${nextSearch}${location.hash}`;
+    if (historyMode === 'push') history.pushState(null, '', nextUrl);
+    else history.replaceState(null, '', nextUrl);
+  }
+
+  /** Restore workspace mode, lesson/step, or selected object when the user navigates Back / Forward. */
+  private async applyUrlFromHistory() {
+    const seq = ++this.navSeq;
+    const alive = () => seq === this.navSeq;
+    this.clearPendingDeepLinks();
+    this.urlSyncSuspended = true;
+    try {
+      const params = new URLSearchParams(location.search);
+      const targetMode = modeFromParams(params);
+      if (this.mode !== targetMode) this.setMode(targetMode, true);
+
+      if (targetMode === 'studio') {
+        const st = await this.ensureStudio();
+        if (!alive()) return;
+        st.setOpen(true);
+        const lessonParam = params.get('lesson');
+        const stepParam = params.get('step');
+        const quizParam = params.get('quiz');
+        if (lessonParam) {
+          const parsedStep = stepParam ? Math.max(0, parseInt(stepParam, 10) - 1) : 0;
+          const stepIdx = Number.isFinite(parsedStep) ? parsedStep : 0;
+          if (st.activeLesson?.id === lessonParam) {
+            const clampedStep = Math.min(Math.max(0, st.activeLesson.stops.length - 1), stepIdx);
+            if (st.lessonStep !== clampedStep || st.lessonCompleted) await st.goToLessonStep(clampedStep, { fromUrl: true });
+          } else {
+            await st.startLesson(lessonParam, stepIdx, { fromUrl: true });
+          }
+        } else if (quizParam !== null) {
+          const validCats: QuizCategoryId[] = ['all', 'countries', 'capitals', 'mountains-rivers', 'straits-seas', 'climate-biomes'];
+          const cat = validCats.includes(quizParam as QuizCategoryId) ? (quizParam as QuizCategoryId) : 'all';
+          if (!st.quizActive || st.quizCategory !== cat) await st.startQuiz(cat, st.quizRoundSize, true);
+        } else {
+          if (st.activeLesson) st.stopLesson(true, true);
+          if (st.quizActive) st.stopQuiz(true, true);
+        }
+        return;
+      }
+
+      if (targetMode === 'geo') {
+        const wantInterior = params.get('physio')?.toLowerCase().includes('interior') ?? false;
+        if (wantInterior) {
+          if (!this.physio.interior.active || this.physio.interior.closing) this.toggleInterior(true);
+          return;
+        }
+        if (this.physio.interior.active) this.toggleInterior(false);
+
+        const countryParam = params.get('country');
+        const cityParam = params.get('city');
+        const compareParam = params.get('compare');
+        const cableParam = params.get('cable');
+        const chokeParam = params.get('choke');
+        const corridorParam = params.get('corridor');
+        const physioItemParam = params.get('physio_item');
+        const probeParam = params.get('probe');
+
+        if (countryParam) {
+          await this.human.ensureCountries().catch(() => {});
+          if (!alive()) return;
+          const c = this.human.byA3.get(countryParam.toUpperCase());
+          if (c) this.select(this.human.countryPick(c), true);
+        } else if (cityParam) {
+          await this.human.ensureCities().catch(() => {});
+          if (!alive()) return;
+          const c = this.findCityByToken(cityParam);
+          if (c) await this.selectCity(c, alive);
+        } else if (compareParam !== null) {
+          await Promise.all([this.human.ensureCountries(), this.human.ensureCities()]).catch(() => {});
+          if (!alive()) return;
+          const items = compareParam ? compareParam.split(',').map((tok) => this.resolveCompareToken(tok.trim())) : [];
+          this.human.setCompareMode(items.some((x) => x?.kind === 'city') ? 'city' : 'country');
+          this.human.setCompare('a', items[0] ?? null);
+          this.human.setCompare('b', items[1] ?? null);
+          this.openCompare();
+        } else if (cableParam) {
+          await this.toggleHumanLayer('cables', true);
+          if (!alive()) return;
+          const c = this.human.cables.cables.find((x) => x.id === cableParam);
+          if (c) this.select(this.human.cables.cablePick(c));
+        } else if (chokeParam) {
+          await this.selectTrade('choke', chokeParam, alive);
+        } else if (corridorParam) {
+          await this.selectTrade('corridor', corridorParam, alive);
+        } else if (physioItemParam) {
+          await this.selectPhysioByToken(physioItemParam, true, alive);
+        } else if (probeParam) {
+          const [pla, plo] = probeParam.split(',').map(Number);
+          if (isFinite(pla) && isFinite(plo)) await this.probeClimatePoint(pla, plo, undefined, true, alive);
+        } else {
+          this.select(null, false);
+        }
+        return;
+      }
+
+      // Space mode
+      const satParam = params.get('sat');
+      const quakeParam = params.get('quake');
+      const eventParam = params.get('event');
+      const padParam = params.get('pad');
+      const craftParam = params.get('craft');
+      const neoParam = params.get('neo');
+      const obsParam = params.get('obs');
+      if (!obsParam && this.skyMode) this.exitSky(false, false);
+
+      if (satParam) {
+        const idx = this.sats.indexOf(Number(satParam));
+        if (idx >= 0) {
+          const p = this.satPick(idx);
+          this.select(p, !params.has('ride'));
+          if (params.has('ride') && this.following?.id !== p.id) this.toggleFollow(p);
+        }
+      } else if (quakeParam) {
+        const q = this.quakes.quakes.find((x) => x.id === quakeParam);
+        if (q) this.selectQuake(q);
+      } else if (eventParam) {
+        const ev = this.events.events.find((x) => x.id === eventParam);
+        if (ev) this.selectEvent(ev);
+      } else if (padParam) {
+        const pad = this.launches.pads.find((p) => p.key === padParam);
+        if (pad) this.select(this.padPick(pad));
+      } else if (params.has('moon')) {
+        this.select(this.moonPick());
+      } else if (params.has('jwst')) {
+        this.select(this.jwstPick());
+      } else if (params.has('l1') || params.has('l2')) {
+        this.select(this.cis.lPick(params.has('l1') ? 'L1' : 'L2'));
+      } else if (craftParam) {
+        const c = this.cis.craft(craftParam as CraftEntry['c']['id']);
+        if (c) this.select(this.cis.craftPick(c));
+      } else if (neoParam) {
+        const e = this.cis.flyby(neoParam);
+        if (e) this.select(this.cis.flybyPick(e));
+      } else if (obsParam) {
+        const [la, lo] = obsParam.split(',').map(Number);
+        if (isFinite(la) && isFinite(lo)) {
+          this.setPlace({ name: null, sub: null, lat: la, lon: lo, elevM: 0, timezone: null, source: 'click' }, !params.has('sky'));
+          if (params.has('sky') && !this.skyMode) this.enterSky();
+          else if (!params.has('sky') && this.skyMode) this.exitSky(false, false);
+        }
+      } else {
+        this.select(null, false);
+      }
+    } finally {
+      if (alive()) this.urlSyncSuspended = false;
+    }
   }
 
   /** What the user has asked for (a layer still loading counts as on), not just what is drawn right now. */
@@ -1744,7 +2112,7 @@ export class App {
         this.geoDock.collapsed = true;
         this.geoDock.render();
       }
-      this.climateDock.focusTab(tab);
+      this.climateDock.focusTab(tab, !this.studio?.inStage && !this.urlSyncSuspended);
     } else if (!on) {
       this.climateDock.syncVisibility();
     }
@@ -1768,11 +2136,19 @@ export class App {
     this.refreshRail();
   }
 
-  async probeClimatePoint(lat: number, lon: number, label?: { name: string; sub?: string }, fly = false) {
+  async probeClimatePoint(
+    lat: number,
+    lon: number,
+    label?: { name: string; sub?: string },
+    fly = false,
+    alive?: () => boolean,
+    opts?: { historyMode?: 'push' | 'replace' | 'none'; focus?: boolean },
+  ) {
+    if (alive && !alive()) return;
     if (this.physio.interior.active) this.toggleInterior(false);
     const p = this.climate.probePoint(lat, lon, label);
     const pk = this.climate.probePick();
-    if (pk) this.select(pk, fly);
+    if (pk) this.select(pk, fly, opts);
     return p;
   }
 
@@ -2041,21 +2417,23 @@ export class App {
     return compareDossier(this.humanUi, live);
   }
 
-  private async selectCity(c: City) {
+  private async selectCity(c: City, alive?: () => boolean, opts?: { historyMode?: 'push' | 'replace' | 'none'; focus?: boolean }) {
     if (!this.human.cities.visible) await this.toggleHumanLayer('cities', true);
-    this.select(this.human.cities.cityPick(c));
+    if (alive && !alive()) return;
+    this.select(this.human.cities.cityPick(c), true, opts);
   }
 
-  private async selectTrade(kind: 'corridor' | 'choke', id: string) {
+  private async selectTrade(kind: 'corridor' | 'choke', id: string, alive?: () => boolean, opts?: { historyMode?: 'push' | 'replace' | 'none'; focus?: boolean }) {
     if (!this.human.trade.visible) await this.toggleHumanLayer('trade', true);
+    if (alive && !alive()) return;
     const t = this.human.trade;
     if (kind === 'choke') {
       const c = t.chokepoints.find((x) => x.id === id);
-      if (c) this.select(t.chokePick(c));
+      if (c) this.select(t.chokePick(c), true, opts);
     } else {
       const c = t.corridors.find((x) => x.id === id);
       if (c) {
-        this.select(t.corridorPick(c), false);
+        this.select(t.corridorPick(c), false, opts);
         const leg = c.legs.reduce((a, b) => (b.pts.length > a.pts.length ? b : a), c.legs[0]);
         const [lon, lat] = leg.pts[Math.floor(leg.pts.length / 2)];
         this.rig.flyTo({ kind: 'globe', lat, lon, dist: Math.min(3.4, 1.6 + c.lengthKm / 9000) }, 2.6);
@@ -2063,7 +2441,7 @@ export class App {
     }
   }
 
-  openCompare(seed?: CompareItem) {
+  openCompare(seed?: CompareItem, opts?: { historyMode?: 'push' | 'replace' | 'none'; focus?: boolean }) {
     void Promise.all([this.human.ensureCountries(), this.human.ensureCities()]).catch((e) => this.toast(trh().loadError, String(e?.message ?? e)));
     if (seed) {
       const cmp = this.human.compare;
@@ -2074,7 +2452,7 @@ export class App {
       }
     }
     this.human.setCompareOpen(true);
-    this.select(this.human.comparePick(), false);
+    this.select(this.human.comparePick(), false, opts);
   }
 
   /** Item for a globe click in compare mode: the country under the point, or the nearest city within 400 km. */
@@ -2096,11 +2474,11 @@ export class App {
     return best ? { kind: 'city', c: best } : null;
   }
 
-  /** "AZE" → country, "city:Baku" → city (deep links). */
+  /** "AZE" → country, "city:123" or "city:Baku" → city (deep links). */
   private resolveCompareToken(tok: string): CompareItem | null {
     if (/^city:/i.test(tok)) {
-      const n = tok.slice(5).toLowerCase();
-      const c = this.human.cityList.find((x) => x.name.en.toLowerCase() === n || (x.name.az ?? '').toLowerCase() === n);
+      const raw = tok.slice(5);
+      const c = this.findCityByToken(raw);
       return c ? { kind: 'city', c } : null;
     }
     const c = this.human.byA3.get(tok.toUpperCase());
@@ -2242,7 +2620,7 @@ export class App {
         this.climateDock.collapsed = true;
         this.climateDock.render();
       }
-      this.geoDock.focusTab(tab);
+      this.geoDock.focusTab(tab, !this.studio?.inStage && !this.urlSyncSuspended);
     } else if (!on) this.geoDock.syncVisibility();
     this.refreshRail();
   }
@@ -2289,7 +2667,7 @@ export class App {
       );
     });
     this.sources.replaceChildren(
-      h('div.row', {}, h('p.title.sm', { style: 'margin:0 0 8px' }, t.sourcesTitle), h('button.iconbtn', { 'aria-label': t.btnCloseAria, style: 'width:28px;height:28px', onclick: () => this.sources.classList.remove('open') }, svgIcon(ICONS.close))),
+      h('div.row', {}, h('p.title.sm', { style: 'margin:0 0 8px' }, t.sourcesTitle), h('button.iconbtn', { 'aria-label': t.btnCloseAria, style: 'width:28px;height:28px', onclick: () => this.setSourcesOpen(false) }, svgIcon(ICONS.close))),
       h('table', {}, h('tbody', {}, ...rows)),
       h('p.muted', { style: 'font-size:11.5px;margin:10px 0 0' }, t.sourcesAttribution),
     );
@@ -2440,16 +2818,16 @@ export class App {
     return { kind: 'jwst', id: 'jwst', data: null, world: () => this.spacecraft.jwstPos.clone() };
   }
 
-  selectQuake(q: Quake) {
-    this.select({ kind: 'quake', id: q.id, data: q, world: () => latLonWorld(q.lat, q.lon, relief.markerR(q.lat, q.lon, 1.0072), this.ctx.earthMatrix) });
+  selectQuake(q: Quake, opts?: { historyMode?: 'push' | 'replace' | 'none'; focus?: boolean }) {
+    this.select({ kind: 'quake', id: q.id, data: q, world: () => latLonWorld(q.lat, q.lon, relief.markerR(q.lat, q.lon, 1.0072), this.ctx.earthMatrix) }, true, opts);
   }
 
-  selectEvent(e: EonetEvent) {
+  selectEvent(e: EonetEvent, opts?: { historyMode?: 'push' | 'replace' | 'none'; focus?: boolean }) {
     const g = e.geometry[e.geometry.length - 1];
-    this.select({ kind: 'event', id: e.id, data: e, world: () => latLonWorld(g.lat, g.lon, relief.markerR(g.lat, g.lon, 1.0078), this.ctx.earthMatrix) });
+    this.select({ kind: 'event', id: e.id, data: e, world: () => latLonWorld(g.lat, g.lon, relief.markerR(g.lat, g.lon, 1.0078), this.ctx.earthMatrix) }, true, opts);
   }
 
-  select(p: Pick | null, fly = true) {
+  select(p: Pick | null, fly = true, opts?: { historyMode?: 'push' | 'replace' | 'none'; focus?: boolean }) {
     // A geography result picked from Space (global search) opens Geography, and a satellite / launch / near-space
     // result picked in Geography goes back to Space, so a selection is never made on a layer that is hidden.
     if (p && this.mode === 'space' && GEO_ONLY.has(p.kind)) this.setMode('geo', true);
@@ -2472,8 +2850,16 @@ export class App {
       this.refreshRail();
     }
     if (this.following && (!p || p.id !== this.following.id)) this.following = null;
-    this.panel.show(p);
+    const selChanged = prev?.kind !== p?.kind || prev?.id !== p?.id;
+    const histMode = opts?.historyMode ?? 'push';
+    if (selChanged && !this.urlSyncSuspended && histMode === 'push') {
+      this.clearPendingDeepLinks();
+      this.navSeq++;
+    }
+    const movePanelFocus = opts?.focus ?? (!this.urlSyncSuspended && !this.studio?.inStage && selChanged);
+    this.panel.show(p, movePanelFocus);
     this.tooltip.classList.remove('on');
+    if (selChanged && histMode !== 'none') this.syncUrl(histMode);
     if (p) sound.select();
     if (!p && this.rig.view.kind === 'target' && isDeep(prev)) {
       // Leaving a near-space object: pull back to the near-space overview, not all the way home.
@@ -2714,6 +3100,7 @@ export class App {
       this.following = null;
       const ll = this.latLonOfWorld(p.world());
       this.rig.flyTo({ kind: 'globe', lat: ll.lat, lon: ll.lon, dist: 2.2 }, 2.5);
+      this.syncUrl('replace');
       return;
     }
     this.following = p;
@@ -2725,6 +3112,7 @@ export class App {
       { kind: 'target', get: () => p.world(), az, el: 0.26, dist: spec.rideDist, minDist: spec.minDist, maxDist: Math.max(6, alt * 1.5), label: p.id },
       3.0,
     );
+    this.syncUrl('replace');
   }
 
   private latLonOfWorld(w: Vector3) {
@@ -2862,6 +3250,7 @@ export class App {
           this.R.renderer.domElement.classList.toggle('quiz-aim', st.awaitingQuizClick);
           this.refreshRail();
         },
+        onUrlChange: (mode) => this.syncUrl(mode),
       });
       this.ui.append(st.el);
       this.watchUiBlockers([...st.el.children] as HTMLElement[]);
@@ -3381,17 +3770,19 @@ export class App {
     window.addEventListener('keydown', (e) => {
       this.tooltip.classList.remove('on');
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      const tag = (e.target as HTMLElement).tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (!this.broadcast?.active && this.studio?.handleKeydown(e)) return;
+      if (isTextInputTarget(e.target)) return;
       const k = e.key.toLowerCase();
+      const onControl = isInteractiveTarget(e.target);
+      // Never intercept Space or Enter when focus is on a button/link/tab so native activation works cleanly.
+      if ((k === ' ' || k === 'enter') && onControl) return;
+      if (!this.broadcast?.active && this.studio?.handleKeydown(e)) return;
       if (k === '/') {
         if (this.broadcast?.active) return;
         e.preventDefault();
         (document.querySelector('.search input') as HTMLInputElement)?.focus();
       } else if (k === 'escape') {
         if (this.snapshot?.isOpen) {
-          this.snapshot.close();
+          this.snapshot.close(true);
           return;
         }
         this.broadcastWanted = false; // also cancels a Broadcast whose chunk is still loading
@@ -3400,7 +3791,7 @@ export class App {
           return;
         }
         if (this.sources.classList.contains('open')) {
-          this.sources.classList.remove('open');
+          this.setSourcesOpen(false);
           return;
         }
         this.stopTour();
@@ -3934,16 +4325,24 @@ export class App {
     this.rig.flyTo({ kind: 'ground', pos, east: sc.basis.east, north: sc.basis.north, up: sc.basis.up, az: az * DEG, el: el * DEG, fov: 78, dist: pos.length() }, duration);
     if (this.selection?.kind !== 'place') this.select(this.placePick(), false);
     this.setSkyMode(true);
+    this.syncUrl('push');
   }
 
-  exitSky(fly = true) {
+  exitSky(fly = true, syncHistory = true) {
     if (!this.skyMode || this.leavingSky) return;
     const p = this.watch.place;
     this.leavingSky = true;
     document.body.classList.remove('sky-mode');
     if (fly && p) this.rig.flyTo({ kind: 'globe', lat: p.lat, lon: p.lon, dist: 1.62 }, 3.6);
-    // Keep the ground and sky dressing until the camera has lifted off.
-    this.skyOffTimer = window.setTimeout(() => this.setSkyMode(false), fly ? 900 : 0);
+    if (syncHistory) this.syncUrl('push');
+    // Keep the ground and sky dressing until the camera has lifted off; snap synchronously when not flying or reduced motion.
+    if (fly && !prefersReducedMotion()) {
+      this.skyOffTimer = window.setTimeout(() => {
+        this.setSkyMode(false);
+      }, 900);
+    } else {
+      this.setSkyMode(false);
+    }
     this.updateSkyHud();
   }
 
@@ -4125,7 +4524,7 @@ export class App {
   private updateRelief(dt: number) {
     const cam = this.R.camera;
     const target = this.skyMode ? 0 : 1;
-    relief.setBlend(relief.blend + (target - relief.blend) * (1 - Math.exp(-dt * 3)));
+    relief.setBlend(prefersReducedMotion() ? target : relief.blend + (target - relief.blend) * (1 - Math.exp(-dt * 3)));
     const alt = cam.position.length() - 1;
     relief.setCameraAltitude(alt);
     this.earth.update(this.globeLight, this.ctx.t, cam.position);
@@ -4197,7 +4596,7 @@ export class App {
     const dt = Math.min(this.timer.getDelta(), 0.1);
     const ctx = this.ctx;
     ctx.dt = dt;
-    ctx.t += dt;
+    if (!prefersReducedMotion()) ctx.t += dt;
     ctx.now = clock.now();
     ctx.date = new Date(ctx.now);
     ctx.width = innerWidth;
@@ -4297,14 +4696,18 @@ interface SearchItem {
 /** Feeds Geography / Studio draw; everything else in `feeds` is Space-only and starts lazily. */
 const GEO_FEEDS: FeedName[] = ['quakes', 'events'];
 
-/** The mode the URL opens in (same rules as the deep-link block at the end of App.start). */
-function bootMode(): AppMode {
-  const p = new URLSearchParams(location.search);
+/** Resolve workspace mode from a URLSearchParams object (shared by boot and popstate history restore). */
+function modeFromParams(p: URLSearchParams): AppMode {
   const mode = p.get('mode')?.toLowerCase();
   if (p.get('lesson') || p.has('quiz') || mode === 'studio') return 'studio';
-  const geoLink = ['geo', 'physio', 'climate', 'human', 'country', 'compare', 'probe'].some((k) => p.has(k));
+  const geoLink = ['geo', 'physio', 'physio_item', 'climate', 'human', 'country', 'city', 'cable', 'choke', 'corridor', 'compare', 'probe'].some((k) => p.has(k));
   if (mode === 'geo' || (!mode && geoLink)) return 'geo';
   return 'space';
+}
+
+/** The mode the URL opens in (same rules as the deep-link block at the end of App.start). */
+function bootMode(): AppMode {
+  return modeFromParams(new URLSearchParams(location.search));
 }
 
 const GEO_ONLY = new Set<PickKind>(['physio', 'interior', 'climate', 'country', 'city', 'cable', 'trade', 'compare']);

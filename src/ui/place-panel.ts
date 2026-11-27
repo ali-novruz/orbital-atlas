@@ -89,7 +89,19 @@ function passRow(w: SkyWatch, p: Pass, hooks: PlaceHooks, live: (fn: () => void)
   const focused = w.focus === p;
   const row = h(
     `div.pass${focused ? '.focused' : ''}`,
-    { role: 'button', tabindex: '0', 'aria-pressed': String(focused), onclick: () => hooks.focus(p), onkeydown: (e: KeyboardEvent) => e.key === 'Enter' && hooks.focus(p) },
+    {
+      role: 'button',
+      tabindex: '0',
+      'aria-pressed': String(focused),
+      onclick: () => hooks.focus(p),
+      onkeydown: (e: KeyboardEvent) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          hooks.focus(p);
+        }
+      },
+    },
     h('div.pass-head', {}, h('span.pass-name', {}, h('i', { style: `background:${color}` }), name), when),
     h('div.pass-day.dim', {}, `${day} · ${tm(p.start.t)} – ${tm(p.end.t)}${w.zoneLabel(p.start.t) === 'UTC' ? '' : ` ${w.zoneLabel(p.start.t)}`}`),
     h(

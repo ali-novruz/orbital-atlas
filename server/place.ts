@@ -7,15 +7,42 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 
 const UA = 'OrbitalAtlas/1.0 (live dashboard)';
+const MAX_CACHE = 500;
+const MAX_INFLIGHT = 24;
 const cache = new Map<string, { at: number; body: string }>();
+const inflight = new Map<string, Promise<string>>();
+
+class BadRequestError extends Error {}
 
 async function cached(key: string, ttlMs: number, load: () => Promise<unknown>) {
+  const now = Date.now();
   const hit = cache.get(key);
-  if (hit && Date.now() - hit.at < ttlMs) return hit.body;
-  const body = JSON.stringify(await load());
-  cache.set(key, { at: Date.now(), body });
-  if (cache.size > 500) cache.delete(cache.keys().next().value!);
-  return body;
+  if (hit && now - hit.at < ttlMs) {
+    // True LRU touch on read
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit.body;
+  }
+  if (hit) cache.delete(key);
+  let p = inflight.get(key);
+  if (!p) {
+    if (inflight.size >= MAX_INFLIGHT) throw new Error('too many concurrent location requests');
+    p = load()
+      .then((data) => {
+        const body = JSON.stringify(data);
+        cache.delete(key);
+        cache.set(key, { at: Date.now(), body });
+        while (cache.size > MAX_CACHE) {
+          const oldest = cache.keys().next().value;
+          if (oldest === undefined) break;
+          cache.delete(oldest);
+        }
+        return body;
+      })
+      .finally(() => inflight.delete(key));
+    inflight.set(key, p);
+  }
+  return p;
 }
 
 async function getJson(url: string) {
@@ -34,14 +61,16 @@ async function getJson(url: string) {
 
 const lang = (v: string | null) => (v === 'az' ? 'az' : 'en');
 const num = (v: string | null, lo: number, hi: number) => {
+  if (v === null || v.trim() === '') throw new BadRequestError(`invalid coordinate ${v}`);
   const n = Number(v);
-  if (v === null || !isFinite(n) || n < lo || n > hi) throw new Error(`invalid coordinate ${v}`);
+  if (!isFinite(n) || n < lo || n > hi) throw new BadRequestError(`invalid coordinate ${v}`);
   return Math.round(n * 1000) / 1000;
 };
 
 export async function handlePlace(name: string, url: URL, res: ServerResponse, _req: IncomingMessage): Promise<boolean> {
   if (name !== 'geocode' && name !== 'reverse' && name !== 'sitewx') return false;
   const send = (status: number, body: string) => {
+    if (res.destroyed || res.writableEnded) return;
     res.statusCode = status;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
@@ -99,6 +128,7 @@ export async function handlePlace(name: string, url: URL, res: ServerResponse, _
     });
     return send(200, body), true;
   } catch (e: any) {
+    if (e instanceof BadRequestError) return send(400, JSON.stringify({ error: e.message })), true;
     console.warn(`[api] ${name}: ${e?.message ?? e}`);
     return send(502, JSON.stringify({ error: String(e?.message ?? e) })), true;
   }

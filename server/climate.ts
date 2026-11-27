@@ -26,7 +26,16 @@ const ARCHIVE_END = '2024-12-31';
 const PERIOD = `${ARCHIVE_START.slice(0, 4)}–${ARCHIVE_END.slice(0, 4)}`;
 const NORMALS_FORMAT = 1;
 /** ERA5 normals on disk. Default: <cache dir>/era5 (ATLAS_CACHE_DIR or .cache). QA probes point it at the real one. */
+const CACHE_DIR = path.resolve(process.cwd(), process.env.ATLAS_CACHE_DIR ?? '.cache');
 const ERA5_DIR = path.resolve(process.cwd(), process.env.ATLAS_ERA5_DIR ?? path.join(process.env.ATLAS_CACHE_DIR ?? '.cache', 'era5'));
+/** Proactive daily outgoing ERA5 archive call cap (persisted outside ERA5_DIR so cell listings stay clean). */
+const ERA5_DAILY_LIMIT = (() => {
+  const raw = process.env.ATLAS_ERA5_DAILY_LIMIT;
+  if (raw === undefined || raw === '') return 400;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? Math.floor(n) : 400;
+})();
+const QUOTA_STATE_FILE = path.join(CACHE_DIR, 'era5-quota.state');
 /** API origins (overridable so scripts/verify_server.mjs can stand in a local upstream that answers 429). */
 const ARCHIVE_ORIGIN = process.env.ATLAS_OPEN_METEO_ARCHIVE ?? 'https://archive-api.open-meteo.com';
 const FORECAST_ORIGIN = process.env.ATLAS_OPEN_METEO_FORECAST ?? 'https://api.open-meteo.com';
@@ -107,12 +116,92 @@ const currentCache = new Map<string, CacheBox<CurrentWeather>>();
 const normalsCache = new Map<string, CacheBox<ClimateNormals>>();
 const inflightCurrent = new Map<string, Promise<CurrentWeather>>();
 const inflightNormals = new Map<string, Promise<{ data: ClimateNormals; hit: boolean }>>();
-/** Set by an archive 429: every cell waits for the quota window instead of re-asking (and failing) per click. */
+/** Set by an archive 429 or daily budget cap: every cell waits for the quota window instead of re-asking per click. */
 let normalsBlocked: UpstreamError | null = null;
 let currentBlocked: UpstreamError | null = null;
 /** Keep the longest open quota window (a later, shorter 429 must not shorten a daily block). */
 const widerBlock = (cur: UpstreamError | null, e: UpstreamError) => (cur && Date.now() < cur.retryAt! && cur.retryAt! >= e.retryAt! ? cur : e);
 const blocked = (b: UpstreamError | null) => !!b && Date.now() < b.retryAt!;
+
+interface Era5DailyState {
+  day: string;
+  count: number;
+  blockedUntil: number | null;
+}
+
+const utcDay = (now = Date.now()) => new Date(now).toISOString().slice(0, 10);
+const nextUtcMidnight = (now = Date.now()) => {
+  const d = new Date(now);
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1);
+};
+
+let quotaState: Era5DailyState | null = null;
+let quotaLoadP: Promise<Era5DailyState> | null = null;
+let quotaSaveChain: Promise<void> = Promise.resolve();
+const MAX_INFLIGHT = 24;
+
+async function loadQuotaState(): Promise<Era5DailyState> {
+  const today = utcDay();
+  if (quotaState) {
+    if (quotaState.day !== today) quotaState = { day: today, count: 0, blockedUntil: null };
+    return quotaState;
+  }
+  quotaLoadP ??= (async () => {
+    try {
+      const txt = await readFile(QUOTA_STATE_FILE, 'utf8');
+      const j = JSON.parse(txt);
+      if (j && j.day === today && typeof j.count === 'number' && Number.isFinite(j.count) && j.count >= 0) {
+        const bu = typeof j.blockedUntil === 'number' && Number.isFinite(j.blockedUntil) && j.blockedUntil > Date.now() ? j.blockedUntil : null;
+        quotaState = { day: today, count: Math.floor(j.count), blockedUntil: bu };
+        return quotaState;
+      }
+    } catch {
+      /* missing or unreadable state: start clean for today */
+    }
+    quotaState = { day: today, count: 0, blockedUntil: null };
+    return quotaState;
+  })().finally(() => {
+    quotaLoadP = null;
+  });
+  return quotaLoadP;
+}
+
+/** Hydrate persisted ERA5 daily quota at module load so /api/health is accurate immediately after restart. */
+void loadQuotaState();
+
+function saveQuotaState(): Promise<void> {
+  // Serialize disk writes and always persist the latest in-memory snapshot to prevent out-of-order renames.
+  const run = quotaSaveChain.then(async () => {
+    if (!quotaState) return;
+    const snap = JSON.stringify(quotaState);
+    await mkdir(CACHE_DIR, { recursive: true });
+    const tmp = `${QUOTA_STATE_FILE}.${process.pid}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(tmp, snap);
+      await rename(tmp, QUOTA_STATE_FILE);
+    } catch (e) {
+      await unlink(tmp).catch(() => {});
+      throw e;
+    }
+  });
+  quotaSaveChain = run.catch(() => {});
+  return run;
+}
+
+export function era5QuotaStatus() {
+  const today = utcDay();
+  const st = quotaState && quotaState.day === today ? quotaState : null;
+  const blockedUntil = Math.max(
+    normalsBlocked && Date.now() < (normalsBlocked.retryAt ?? 0) ? normalsBlocked.retryAt! : 0,
+    st?.blockedUntil && Date.now() < st.blockedUntil ? st.blockedUntil : 0,
+  );
+  return {
+    day: today,
+    dailyUsed: st?.count ?? 0,
+    dailyLimit: ERA5_DAILY_LIMIT,
+    blockedUntil: blockedUntil || null,
+  };
+}
 
 function setLRU<T>(map: Map<string, CacheBox<T>>, key: string, data: T) {
   if (map.has(key)) map.delete(key);
@@ -313,10 +402,15 @@ async function getCached<T>(
 ): Promise<{ data: T; hit: boolean; stale: boolean; fetchedAt: number; error?: string; code?: UpstreamCode; retryAt?: number | null }> {
   const existing = map.get(key);
   if (existing && Date.now() - existing.at < ttlMs) {
+    map.delete(key); // true LRU touch
+    map.set(key, existing);
     return { data: existing.data, hit: true, stale: false, fetchedAt: existing.at };
   }
   let p = inflight.get(key);
   if (!p) {
+    if (inflight.size >= MAX_INFLIGHT) {
+      throw new UpstreamError('Too many concurrent climate requests', 'upstream');
+    }
     p = loader()
       .then((data) => {
         setLRU(map, key, data);
@@ -386,16 +480,42 @@ function getNormals(key: string, lat: number, lon: number): Promise<{ data: Clim
   }
   let p = inflightNormals.get(key);
   if (!p) {
+    if (inflightNormals.size >= MAX_INFLIGHT) {
+      return Promise.reject(new UpstreamError('Too many concurrent climate archive requests', 'upstream'));
+    }
     p = (async () => {
       const disk = await readNormals(key);
       if (disk) return { data: disk, hit: true };
       if (blocked(normalsBlocked)) throw normalsBlocked;
+      const qs = await loadQuotaState();
+      if (qs.blockedUntil && Date.now() < qs.blockedUntil) {
+        const e = new UpstreamError('ERA5 archive quota exhausted until 00:00 UTC', 'quota', qs.blockedUntil);
+        normalsBlocked = widerBlock(normalsBlocked, e);
+        throw normalsBlocked;
+      }
+      if (qs.count >= ERA5_DAILY_LIMIT) {
+        const midnight = nextUtcMidnight();
+        qs.blockedUntil = midnight;
+        void saveQuotaState().catch((err) => console.warn(`[api] could not save ERA5 quota state: ${(err as Error)?.message ?? err}`));
+        const e = new UpstreamError(`ERA5 daily quota protection limit reached (${ERA5_DAILY_LIMIT}/day)`, 'quota', midnight);
+        normalsBlocked = widerBlock(normalsBlocked, e);
+        throw normalsBlocked;
+      }
+      qs.count++;
+      void saveQuotaState().catch((err) => console.warn(`[api] could not save ERA5 quota state: ${(err as Error)?.message ?? err}`));
       try {
         const data = await fetchNormals(lat, lon);
         await writeNormals(key, data).catch((e) => console.error(`[api] could not save ERA5 normals ${era5File(key)}: ${e?.message ?? e}`));
         return { data, hit: false };
       } catch (e) {
-        if (e instanceof UpstreamError && e.code === 'quota') normalsBlocked = widerBlock(normalsBlocked, e);
+        if (e instanceof UpstreamError && e.code === 'quota') {
+          normalsBlocked = widerBlock(normalsBlocked, e);
+          if (e.retryAt) {
+            const cur = await loadQuotaState();
+            cur.blockedUntil = Math.max(cur.blockedUntil ?? 0, e.retryAt);
+            void saveQuotaState().catch(() => {});
+          }
+        }
         throw e;
       }
     })()
@@ -410,8 +530,9 @@ function getNormals(key: string, lat: number, lon: number): Promise<{ data: Clim
 }
 
 function parseCoord(v: string | null, lo: number, hi: number): number {
+  if (v === null || v.trim() === '') throw new Error(`invalid coordinate ${v}`);
   const n = Number(v);
-  if (v === null || !Number.isFinite(n) || n < lo || n > hi) throw new Error(`invalid coordinate ${v}`);
+  if (!Number.isFinite(n) || n < lo || n > hi) throw new Error(`invalid coordinate ${v}`);
   return n;
 }
 
@@ -421,6 +542,7 @@ const snapKey = (lat: number, lon: number) => `${(Math.round(lat * 20) / 20).toF
 export async function handleClimate(name: string, url: URL, res: ServerResponse, req: IncomingMessage): Promise<boolean> {
   if (name !== 'climate') return false;
   const sendJson = (status: number, obj: unknown, extraHeaders?: Record<string, string>) => {
+    if (res.destroyed || res.writableEnded) return;
     res.statusCode = status;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');

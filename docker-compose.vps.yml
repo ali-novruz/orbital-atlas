@@ -15,9 +15,11 @@ services:
       - NODE_ENV=production
       - HOST=0.0.0.0
       - PORT=5173
-      # Requests arrive as client -> Vercel -> Traefik; X-Forwarded-For carries the visitor's IP.
+      # Requests arrive as client -> Vercel -> Traefik. Traefik rewrites X-Forwarded-For to its direct
+      # peer (a Vercel egress IP); Vercel carries the visitor's IP in X-Vercel-Forwarded-For.
       - TRUST_PROXY=1
-      - TRUST_PROXY_HOPS=2
+      - TRUST_PROXY_HOPS=1
+      - TRUST_PROXY_HEADER=x-vercel-forwarded-for
     volumes:
       - ./.cache:/app/.cache
     mem_limit: 1g

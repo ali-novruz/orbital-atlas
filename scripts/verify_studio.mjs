@@ -25,7 +25,7 @@ import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launch } from './perf/lib.mjs';
+import { launch, TEST_RATE_LIMITS } from './perf/lib.mjs';
 
 // ERA5 normals are a closed historical period: probes share the real on-disk set (.cache/era5 only, never tle.*)
 // so repeated runs do not spend Open-Meteo's daily archive quota again.
@@ -49,7 +49,7 @@ async function startIsolatedServer() {
   const tsx = fileURLToPath(new URL('../node_modules/tsx/dist/cli.mjs', import.meta.url));
   const proc = spawn(process.execPath, [tsx, 'server/serve.ts'], {
     cwd: rootDir,
-    env: { ...process.env, PORT: String(PORT), ATLAS_CACHE_DIR: cacheDir, ATLAS_ERA5_DIR: ERA5_DIR },
+    env: { ...process.env, PORT: String(PORT), ATLAS_CACHE_DIR: cacheDir, ATLAS_ERA5_DIR: ERA5_DIR, ...TEST_RATE_LIMITS },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';

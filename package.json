@@ -19,7 +19,8 @@
     "qa:climate": "node scripts/verify_climate.mjs",
     "qa:physio": "node scripts/verify_physio.mjs auto shots/physio",
     "qa:p0": "node scripts/verify_p0.mjs shots/p0",
-    "qa:p1": "node scripts/verify_p1.mjs shots/p1"
+    "qa:p1": "node scripts/verify_p1.mjs shots/p1",
+    "qa:solar": "node scripts/verify_solar.mjs shots/solar"
   },
   "type": "module",
   "dependencies": {

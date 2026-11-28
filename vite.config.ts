@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import { handleApi } from './server/api';
 
@@ -29,6 +30,17 @@ function threeDecodersFromPublic(): Plugin {
 const HOST = process.env.HOST || '127.0.0.1';
 
 export default defineConfig({
+  resolve: {
+    alias: [
+      // The Solar System chunk's own instance of astronomy-engine (`?solar` = a separate module id). Its extra
+      // functions (JupiterMoons, RotationAxis...) then ship with that lazy chunk instead of growing the shared
+      // `astro` vendor chunk every Earth boot downloads.
+      {
+        find: /^astronomy-engine-solar$/,
+        replacement: `${fileURLToPath(new URL('./node_modules/astronomy-engine/esm/astronomy.js', import.meta.url))}?solar`,
+      },
+    ],
+  },
   server: { port: 5173, host: HOST },
   preview: { host: HOST },
   build: {
@@ -44,7 +56,7 @@ export default defineConfig({
           groups: [
             { name: 'three', test: /node_modules[\\/]three[\\/]build[\\/]/, priority: 30 },
             { name: 'three-fx', test: /node_modules[\\/]three[\\/]examples[\\/]jsm[\\/](postprocessing|shaders|lines)[\\/]/, priority: 20 },
-            { name: 'astro', test: /node_modules[\\/](astronomy-engine|satellite\.js)[\\/]/, priority: 20 },
+            { name: 'astro', test: /node_modules[\\/](astronomy-engine|satellite\.js)[\\/][^?]*$/, priority: 20 },
           ],
         },
       },

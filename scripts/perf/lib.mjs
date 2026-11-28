@@ -15,6 +15,12 @@ const ERA5_DIR = fileURLToPath(new URL('../../.cache/era5', import.meta.url));
 export const ROOT = process.env.ATLAS_APP_ROOT ? pathToFileURL(path.resolve(process.env.ATLAS_APP_ROOT) + path.sep) : new URL('../../', import.meta.url);
 
 /**
+ * One test browser fires hundreds of /api calls a minute from one IP; the gateway's per-IP limiter (65cc06d, tested
+ * on its own in verify_p1.mjs with its own server) would answer 429 and fail suites that are about something else.
+ */
+export const TEST_RATE_LIMITS = { ATLAS_RL_API_MAX: '100000', ATLAS_RL_EXPENSIVE_MAX: '100000' };
+
+/**
  * Start the production server (dist/ + /api) on a port and wait until it answers.
  * The gateway runs on a throw-away copy of .cache/ (ATLAS_CACHE_DIR) so probes never write to the real cache.
  */
@@ -34,7 +40,7 @@ export async function startServer(port, { pinAircraft = false } = {}) {
   const tsx = new URL('../../node_modules/tsx/dist/cli.mjs', import.meta.url);
   const proc = spawn(process.execPath, [fileURLToPath(tsx), 'server/serve.ts'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(port), ATLAS_CACHE_DIR: cacheDir, ATLAS_ERA5_DIR: ERA5_DIR },
+    env: { ...process.env, PORT: String(port), ATLAS_CACHE_DIR: cacheDir, ATLAS_ERA5_DIR: ERA5_DIR, ...TEST_RATE_LIMITS },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let log = '';

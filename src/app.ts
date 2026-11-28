@@ -65,6 +65,7 @@ import { flybyDossier, lpointDossier, probeDossier, weekSection, type DeepHooks 
 import { trd } from './ui/i18n-deep';
 import { StudioOverlayLayer } from './layers/quiz-marker';
 import type { StudioController } from './studio/controller';
+import type { SolarMode } from './solar/mode';
 import { trst, type AppMode, type QuizCategoryId } from './ui/i18n-studio';
 
 function loadTex(loader: TextureLoader, url: string): Promise<Texture> {
@@ -126,6 +127,13 @@ export class App {
   /** Geography layers that were on when the app last left for Space (put back when Geography / Studio opens). */
   private savedGeoLayers: GeoLayerState | null = null;
   mode: AppMode = 'space';
+  /** Solar System workspace: its own chunk, scene and WebGL context, created on entry and destroyed on exit. */
+  solar: SolarMode | null = null;
+  private solarModP: Promise<typeof import('./solar/mode')> | null = null;
+  private solarOpenP: Promise<SolarMode | null> | null = null;
+  private solarSeq = 0;
+  /** The workspace the Solar System was entered from (Earth comes back exactly as it was left). */
+  private beforeSolar: Exclude<AppMode, 'solar'> = 'space';
   private modeSwitchEl!: HTMLElement;
   private modeBtns = new Map<AppMode, HTMLButtonElement>();
   private savedSpaceLayers: { sats: boolean; aurora: boolean; launches: boolean; aircraft: boolean; constellations: boolean; cis: boolean } | null = null;
@@ -429,7 +437,7 @@ export class App {
     const intro = !prefersReducedMotion() && !params.has('nointro');
     this.rig.set(intro ? { ...startView, dist: 30, lon: startView.lon - 55 } : { ...startView });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden || !this.loopParked) return;
+      if (document.hidden || !this.loopParked || this.solar) return;
       this.loopParked = false;
       this.timer.reset();
       requestAnimationFrame(this.loop);
@@ -512,7 +520,7 @@ export class App {
     if (params.has('ambient') || params.has('broadcast')) {
       const stopId = params.get('stop') ?? undefined;
       const delay = intro ? 2600 : 120;
-      setTimeout(() => this.startBroadcast(stopId).catch(() => {}), delay); // failure reported by chunkFailed
+      setTimeout(() => this.mode !== 'solar' && this.startBroadcast(stopId).catch(() => {}), delay); // failure reported by chunkFailed
     }
     // Deep links for Top Mode Switcher & Geography Studio (?mode=space|geo|studio, ?lesson=<id>&step=<1..N>, ?quiz=<cat>)
     const modeParam = params.get('mode')?.toLowerCase();
@@ -532,7 +540,14 @@ export class App {
       physioItemParam !== null ||
       compareParam !== null ||
       probeParam !== null;
-    if (lessonParam || quizParam !== null || modeParam === 'studio') {
+    if (modeParam === 'solar') {
+      this.setMode('solar', true);
+      void this.solarOpenP?.then((sol) => {
+        sol?.applyParams(params, false);
+        this.urlSyncSuspended = false;
+        this.syncUrl('replace');
+      });
+    } else if (lessonParam || quizParam !== null || modeParam === 'studio') {
       this.setMode('studio', true);
       void this.ensureStudio().then(async (st) => {
         try {
@@ -965,9 +980,9 @@ export class App {
     this.tourBtn.onclick = () => (this.touring ? this.stopTour() : this.startTour());
     this.broadcastBtn = h('button.iconbtn.broadcast-btn', { 'aria-pressed': 'false' }, svgIcon(ICONS.broadcast, 16)) as HTMLButtonElement;
     this.broadcastBtn.onclick = () => this.toggleBroadcast();
-    this.snapBtn = h('button.iconbtn', {}, svgIcon(ICONS.camera, 16)) as HTMLButtonElement;
+    this.snapBtn = h('button.iconbtn.snap-btn', {}, svgIcon(ICONS.camera, 16)) as HTMLButtonElement;
     this.snapBtn.onclick = () => void this.ensureSnapshot().then((sn) => sn.toggleMenu(this.snapBtn));
-    const srcBtn = h('button.iconbtn', {}, svgIcon(ICONS.sources, 16)) as HTMLButtonElement;
+    const srcBtn = h('button.iconbtn.src-btn', {}, svgIcon(ICONS.sources, 16)) as HTMLButtonElement;
     this.srcBtn = srcBtn;
     srcBtn.onclick = () => this.setSourcesOpen(!this.sources.classList.contains('open'));
     const hideBtn = h('button.iconbtn.hide-btn', {}, svgIcon(ICONS.hide, 16)) as HTMLButtonElement;
@@ -1004,6 +1019,7 @@ export class App {
       { id: 'space', icon: ICONS.orbit },
       { id: 'geo', icon: ICONS.globe },
       { id: 'studio', icon: ICONS.studio },
+      { id: 'solar', icon: ICONS.solar },
     ];
     this.modeSwitchEl = h('nav.mode-switch.glass', { role: 'group' });
     for (const m of modeSpecs) {
@@ -1258,7 +1274,27 @@ export class App {
    * aside which layers were on, so each workspace comes back exactly as it was left and nothing from one is drawn,
    * labelled or picked in the other.
    */
-  setMode(next: AppMode, silent = false) {
+  setMode(next: AppMode, silent = false): void {
+    if (next === 'solar' || this.mode === 'solar') {
+      if (next === this.mode) return;
+      if (next === 'solar') return this.enterSolar(silent);
+      // Leaving the Solar System: back to the Earth workspace it was entered from, then on to `next` if different.
+      this.leaveSolar();
+      const back = this.beforeSolar;
+      this.mode = back;
+      document.body.dataset.mode = back;
+      if (next !== back) return this.setMode(next, silent);
+      // Studio's chunk may have landed while the Solar System was up (its open was skipped then): open it now.
+      if (back === 'studio') void this.ensureStudio().then((st) => this.mode === 'studio' && st.setOpen(true), () => {});
+      for (const [id, b] of this.modeBtns) b.setAttribute('aria-pressed', String(id === next));
+      if (!silent) {
+        this.clearPendingDeepLinks();
+        this.navSeq++;
+        this.syncUrl('push');
+      }
+      this.refreshRail();
+      return;
+    }
     const prev = this.mode;
     this.mode = next;
     document.body.dataset.mode = next;
@@ -1336,6 +1372,80 @@ export class App {
     this.refreshRail();
   }
 
+  /**
+   * Open the Solar System: Earth's Space-only activities stop (Broadcast, tour, sky view, lesson autoplay), the
+   * Earth render loop parks once the solar scene is up, and the solar chunk + maps load now, never before.
+   */
+  private enterSolar(silent: boolean) {
+    const prev = this.mode as Exclude<AppMode, 'solar'>;
+    this.beforeSolar = prev;
+    this.broadcastWanted = false;
+    if (this.broadcast?.active) this.broadcast.stop();
+    this.stopTour();
+    if (this.skyMode) this.exitSky(false, false);
+    this.studio?.stopAutoPlay();
+    this.tooltip.classList.remove('on');
+    this.mode = 'solar';
+    document.body.dataset.mode = 'solar';
+    for (const [id, b] of this.modeBtns) b.setAttribute('aria-pressed', String(id === 'solar'));
+    document.body.classList.remove('show-rail');
+    const seq = ++this.solarSeq;
+    this.solarOpenP = this.openSolar(seq);
+    if (!silent) {
+      this.clearPendingDeepLinks();
+      this.navSeq++;
+      this.syncUrl('push');
+    }
+  }
+
+  private async openSolar(seq: number): Promise<SolarMode | null> {
+    let mod: typeof import('./solar/mode') | null = null;
+    try {
+      mod = await (this.solarModP ??= import('./solar/mode'));
+      if (seq !== this.solarSeq || this.mode !== 'solar') return null;
+      this.solar = new mod.SolarMode({
+        ui: this.ui,
+        startMs: clock.now(),
+        lite,
+        reducedMotion: prefersReducedMotion(),
+        onUrlChange: (m) => this.syncUrl(m),
+        toast: (title, body) => this.toast(title, body),
+      });
+      document.body.classList.add('solar-ready');
+      document.body.classList.remove('hide-ui'); // a ?mode=solar deep link doesn't wait for the Earth intro
+      return this.solar;
+    } catch (e) {
+      console.error('[solar] could not open the Solar System', e);
+      if (!mod) {
+        this.solarModP = null; // chunk download failed: fetch it again next time
+        this.toast(trst().modes.solar, tr().fatalStart((e as Error).message));
+      } else this.toast(trst().modes.solar, (e as Error).message); // already localized by the solar module
+      if (seq === this.solarSeq && this.mode === 'solar') {
+        this.setMode(this.beforeSolar, true);
+        this.syncUrl('replace');
+      }
+      return null;
+    }
+  }
+
+  /** Tear the solar scene down (GPU context included) and wake the Earth loop. */
+  private leaveSolar() {
+    this.solarSeq++;
+    this.solarOpenP = null;
+    document.body.classList.remove('solar-ready');
+    if (this.solar) {
+      this.lastSolarTeardown = this.solar.dispose();
+      this.solar = null;
+    }
+    if (this.loopParked && !document.hidden) {
+      this.loopParked = false;
+      this.timer.reset();
+      requestAnimationFrame(this.loop);
+    }
+  }
+  /** What the last solar teardown released (read by the QA suite). */
+  lastSolarTeardown: ReturnType<SolarMode['dispose']> | null = null;
+
   private clearPendingDeepLinks() {
     this.pendingQuake = null;
     this.pendingEvent = null;
@@ -1404,7 +1514,14 @@ export class App {
     }
     if (cur.has('lang')) p.set('lang', getLang());
 
-    if (this.mode === 'studio') {
+    if (this.mode === 'solar') {
+      if (this.solar) this.solar.writeParams(p);
+      else {
+        // chunk still loading: keep the requested body / scale
+        p.set('mode', 'solar');
+        for (const k of ['body', 'scale']) if (cur.has(k)) p.set(k, cur.get(k)!);
+      }
+    } else if (this.mode === 'studio') {
       p.set('mode', 'studio');
       if (this.studio?.activeLesson) {
         p.set('lesson', this.studio.activeLesson.id);
@@ -1483,6 +1600,13 @@ export class App {
       const params = new URLSearchParams(location.search);
       const targetMode = modeFromParams(params);
       if (this.mode !== targetMode) this.setMode(targetMode, true);
+
+      if (targetMode === 'solar') {
+        const sol = await this.solarOpenP;
+        if (!alive() || !sol) return;
+        sol.applyParams(params, true);
+        return;
+      }
 
       if (targetMode === 'studio') {
         const st = await this.ensureStudio();
@@ -2704,6 +2828,7 @@ export class App {
     this.ui.style.opacity = this.ui.style.opacity === '0' ? '' : '0';
     this.ui.style.pointerEvents = this.ui.style.opacity === '0' ? 'none' : '';
     this.labelsEl.style.opacity = this.ui.style.opacity;
+    document.body.classList.toggle('chrome-off', this.ui.style.opacity === '0'); // solar labels follow (solar.css)
   }
 
   // ------------------------------------------------------------- search ----
@@ -3775,6 +3900,13 @@ export class App {
       const onControl = isInteractiveTarget(e.target);
       // Never intercept Space or Enter when focus is on a button/link/tab so native activation works cleanly.
       if ((k === ' ' || k === 'enter') && onControl) return;
+      if (this.mode === 'solar') {
+        // Earth shortcuts (search, Broadcast, snapshot, tour...) don't apply here; sound and hide-chrome do.
+        if (this.solar?.handleKey(e)) return;
+        if (k === 'm') this.soundBtn.click();
+        else if (k === 'h') this.toggleChrome();
+        return;
+      }
       if (!this.broadcast?.active && this.studio?.handleKeydown(e)) return;
       if (k === '/') {
         if (this.broadcast?.active) return;
@@ -4587,7 +4719,8 @@ export class App {
   /** Rendering stops while the tab is in the background and resumes on the next visible frame. */
   private loopParked = false;
   private loop = () => {
-    if (document.hidden) {
+    // Hidden tab, or the Solar System has the screen (its own renderer runs): no Earth frames at all.
+    if (document.hidden || this.solar) {
       this.loopParked = true;
       return;
     }
@@ -4699,6 +4832,7 @@ const GEO_FEEDS: FeedName[] = ['quakes', 'events'];
 /** Resolve workspace mode from a URLSearchParams object (shared by boot and popstate history restore). */
 function modeFromParams(p: URLSearchParams): AppMode {
   const mode = p.get('mode')?.toLowerCase();
+  if (mode === 'solar') return 'solar';
   if (p.get('lesson') || p.has('quiz') || mode === 'studio') return 'studio';
   const geoLink = ['geo', 'physio', 'physio_item', 'climate', 'human', 'country', 'city', 'cable', 'choke', 'corridor', 'compare', 'probe'].some((k) => p.has(k));
   if (mode === 'geo' || (!mode && geoLink)) return 'geo';

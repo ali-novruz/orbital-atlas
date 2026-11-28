@@ -57,6 +57,7 @@ export const ICONS = {
   play: '<path d="M7.5 5.5v13l11-6.5z"/>',
   pause: '<rect x="6.5" y="5.5" width="3.5" height="13" rx="0.5"/><rect x="14" y="5.5" width="3.5" height="13" rx="0.5"/>',
   orbit: '<circle cx="12" cy="12" r="2.8"/><ellipse cx="12" cy="12" rx="9.6" ry="3.9" transform="rotate(-24 12 12)"/>',
+  solar: '<circle cx="12" cy="12" r="2.6"/><circle cx="12" cy="12" r="6.2"/><circle cx="12" cy="12" r="9.6" stroke-dasharray="2.2 2.2"/><circle cx="18.2" cy="12" r="1.4" fill="currentColor"/>',
   globe: '<circle cx="12" cy="12" r="8.8"/><path d="M3.2 12h17.6M12 3.2a13.5 13.5 0 0 1 0 17.6M12 3.2a13.5 13.5 0 0 0 0 17.6"/>',
   studio: '<path d="M2.5 7.5 12 3.5l9.5 4L12 11.5z"/><path d="M6 9.3v5.7c0 1.9 2.7 3.3 6 3.3s6-1.4 6-3.3V9.3"/>',
   book: '<path d="M4.5 5.5A2 2 0 0 1 6.5 3.5H19.5v16.5H6.5a2 2 0 0 0-2 2V5.5z"/><path d="M4.5 18A2 2 0 0 1 6.5 16h13"/>',

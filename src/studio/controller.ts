@@ -597,7 +597,8 @@ export class StudioController {
     this.renderStage();
   }
 
-  private stopAutoPlay() {
+  /** Also used when the app leaves for the Solar System, so a hidden lesson never advances on its own. */
+  stopAutoPlay() {
     this.lessonAutoPlay = false;
     clearTimeout(this.lessonAutoTimer);
   }

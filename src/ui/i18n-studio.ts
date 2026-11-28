@@ -7,7 +7,7 @@
  */
 import { getLang, type Lang } from './i18n';
 
-export type AppMode = 'space' | 'geo' | 'studio';
+export type AppMode = 'space' | 'geo' | 'studio' | 'solar';
 export type QuizCategoryId = 'all' | 'countries' | 'capitals' | 'mountains-rivers' | 'straits-seas' | 'climate-biomes';
 export type ReadingPace = 'slow' | 'normal' | 'fast';
 
@@ -131,11 +131,13 @@ const EN: StudioStrings = {
     space: 'Space',
     geo: 'Geography',
     studio: 'Lessons & Quiz',
+    solar: 'Solar System',
   },
   modeHints: {
     space: 'Satellites, live Earth feeds, Sun, launches & near space',
     geo: 'Cartography, physical relief, climate, biomes, countries & trade',
     studio: 'Guided classroom geography lessons & interactive 3D map quiz',
+    solar: 'Leave Earth: the Sun, planets, dwarf planets and major moons in real time, at visual or true scale',
   },
 
   studioTitle: 'Geography Studio',
@@ -270,11 +272,13 @@ const AZ: StudioStrings = {
     space: 'Kosmos',
     geo: 'Coğrafiya',
     studio: 'Dərs / Quiz',
+    solar: 'Günəş Sistemi',
   },
   modeHints: {
     space: 'Peyklər, canlı Yer axınları, Günəş, buraxılışlar və yaxın kosmos',
     geo: 'Kartoqrafiya, fiziki relyef, iqlim, biomlar, ölkələr və ticarət yolları',
     studio: 'Müəllim və şagirdlər üçün interaktiv 3D dərs turları və xəritə quizi',
+    solar: 'Yerdən çıxın: Günəş, planetlər, cırtdan planetlər və böyük peyklər real zamanda, vizual və ya real miqyasda',
   },
 
   studioTitle: 'Coğrafiya Studiyası',

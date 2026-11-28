@@ -77,3 +77,11 @@ Tarayıcıda çalışan, canlı gerçek veriyle beslenen 3D Dünya / uzay / kür
 - **İnteraktiv 3D Xəritə Quizi (`src/studio/quiz-data.ts`, `src/layers/quiz-marker.ts`):** 5 kateqoriya (Ölkələr, Paytaxtlar, Dağlar və Çaylar, Boğazlar/Kanallar/Dənizlər, İqlim və Biyomlar) + Qarışıq Atlas (55 sual). Cavab verilənədək xəritə etiketləri və tooltip-lər gizlənir; ölkələr poliqonla, çaylar/göllər xətt/sahil məsafəsi ilə qiymətləndirilir; seriya (streak) sayacı, 3D böyük dairə xəta qövsü, səhvdə kameranın doğru yerə uçuşu və öyrədici qeyd.
 - **Sinif / Proyektor Rejimi (`A+`):** Böyük ekranda net oxunuş üçün şrift və kontrast gücləndiricisi, klaviatura idarəsi (`←`/`→`, `Space`, `H`, `Esc`), `localStorage` rekordları (`.cache/`-ə toxunmur).
 - Doğrula: `node scripts/verify_studio.mjs shots/studio` (izole `.cache` kopyası). Deep link: `?mode=geo`, `?mode=studio`, `?lesson=azerbaijan-caucasus`, `?quiz=countries`.
+
+## Günəş Sistemi rejimi (2026-11-28)
+- Ayrı lazy chunk `src/solar/` (+ öz CSS-i, öz astronomy-engine nüsxəsi `astronomy-engine-solar` alias ilə): Yer açılışı yalnız mod düyməsinin ~0,7 KB gzip kodunu yükləyir; `astro` vendor chunk-ı HEAD ilə eyni hash.
+- Öz canvas + WebGL konteksti (logarithmic depth); çıxanda hər şey dispose + `forceContextLoss()`. Yer döngüsü solar açıq olanda dayanır.
+- Mövqelər: planetlər/Pluton/Ay/Qaliley peykləri astronomy-engine; cırtdan planetlər + Titan/Enselad/Fobos/Deymos/Triton/Xaron JPL Horizons oskulyasiya elementləri (2026-11-28), ±60 gün Horizons VECTORS ilə yoxlanıb (`.work/solar-data/`). Peyklərdə `n` ±730 günlük Horizons-a uyğunlaşdırılıb (J2), `nodeRate` = 0 (JPL Pnode Laplace qütbünə görədir).
+- Fırlanma: IAU WGCCRE 2015; Ayın Yerə baxan nöqtəsi astronomy-engine librasiyası ilə 0,03° üst-üstə düşür (QA yoxlayır).
+- Teksturlar: `reports/solar-textures.md` (USGS/NASA + Solar System Scope CC BY 4.0; Eris/Haumea/Makemake rəssam təsəvvürü — dosyedə yazılır).
+- Doğrula: `npm run qa:solar` (35 yoxlama, ekran görüntüləri `shots/solar/`).

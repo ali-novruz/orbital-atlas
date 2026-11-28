@@ -32,6 +32,10 @@ Orbital Atlas combines real-time public scientific feeds, published geospatial r
 | **NOAA SWPC & GOES** | OVATION aurora nowcast, Kp index & forecast, DSCOVR RTSW solar wind & IMF, GOES X-ray flux & flares, NOAA space-weather scales (`/api/aurora`, `/api/kp*`, `/api/wind`, `/api/mag`, `/api/xrays`, `/api/flares`, `/api/scales`) | U.S. Government / NOAA Public Domain |
 | **NOAA Ocean Service & Tomczak/Godfrey** | Schematic warm/cold ocean current paths (`public/assets/physio.json`) | Public domain / published oceanographic reference schematics |
 | **USGS Earthquake Hazards Program** | Past 7 days M2.5+ earthquake feed (`/api/quakes`) | U.S. Government / USGS Public Domain |
+| **USGS Astrogeology Science Center** (NASA mission mosaics: New Horizons, Dawn, Cassini, Galileo/Voyager, Viking) | Solar System mode maps of Pluto, Charon, Ceres, Titan, Enceladus, Io, Europa, Ganymede, Callisto, Triton, Phobos, Deimos (`public/assets/solar/`; details in `reports/solar-textures.md`) | U.S. Government / NASA & USGS Public Domain |
+| **Solar System Scope** (solarsystemscope.com/textures) | Solar System mode maps of the Sun, Mercury, Venus (cloud tops), Mars, Jupiter, Saturn + ring strip, Uranus, Neptune, Earth clouds, and the artist's-concept maps of Eris, Haumea, Makemake (`public/assets/solar/`) | **CC BY 4.0** — attribution: "Solar System Scope" (shown in each body's dossier) |
+| **NASA JPL Solar System Dynamics** (Horizons, satellite mean elements, physical parameters) & **NASA NSSDC fact sheets** | Solar System mode: osculating elements of the dwarf planets and Titan, Enceladus, Phobos, Deimos, Triton, Charon (2026-11-28), precession rates, physical facts, moon counts (`src/solar/catalog.ts`) | NASA/JPL & NASA NSSDC public data (attribution requested) |
+| **IAU WGCCRE 2015** (Archinal et al. 2018) | Pole and prime-meridian models of the moons and Ceres (`src/solar/catalog.ts`) | Published scientific reference |
 
 ---
 

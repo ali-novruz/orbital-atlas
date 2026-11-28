@@ -50,7 +50,9 @@ npm run qa          # builds, then every suite below in real Chrome; exit code 1
 ```
 
 `npm run qa` runs `scripts/qa.mjs`: `server` (gateway without the internet: loopback-only bind, ERA5 disk cache
-across a restart, 429 quota handling), `e2e` (`qa_e2e.mjs`), `studio`, `human`, `climate`, `physio`. One suite:
+across a restart, 429 quota handling), `e2e` (`qa_e2e.mjs`), `studio`, `human`, `climate`, `physio`, `p0`, `p1`,
+`solar` (`verify_solar.mjs`: lazy loading, orientation vs astronomy-engine, Saturn close-up, scales, URL, memory
+round trips, AZ/EN, phone). One suite:
 `node scripts/qa.mjs human` or `npm run qa:human`. Each suite starts its own production server on a temp copy of
 `.cache/` (ERA5 normals are shared with `.cache/era5/`; `tle.*` and the other feeds are never written).
 `scripts/verify_release.mjs` re-checks the release fixes with screenshots in `shots/release/` (compare framing,
@@ -58,13 +60,16 @@ lesson pins, stale badge, ERA5 disk cache / quota message, EN + AZ).
 
 ## Workspaces
 
-The switcher in the top bar (`Space | Geography | Lessons & Quiz`, AZ: `Kosmos | Coğrafiya | Dərs / Quiz`) keeps
-the two worlds apart on one globe:
+The switcher in the top bar (`Space | Geography | Lessons & Quiz | Solar System`, AZ: `Kosmos | Coğrafiya |
+Dərs / Quiz | Günəş Sistemi`) keeps the worlds apart:
 
 - **Space** — satellites, launches, aurora, aircraft, near space, sky watch, Broadcast.
 - **Geography** — cartography, physical, climate and political / human / economic geography. Space traffic is
   hidden while you are here.
 - **Lessons & Quiz** — guided 3D lesson tours and a map quiz built on the geography layers.
+- **Solar System** — leave Earth: the Sun, 8 planets, 5 dwarf planets and 11 major moons in 3D at their real
+  positions right now (see below). Its own scene and WebGL context; the Earth stops rendering meanwhile and comes
+  back exactly as it was left.
 
 Switching is clean in both directions: leaving Geography switches every geography layer off (and closes its
 cutaway, probe, docks, highlights and dossiers) and remembers which ones were on; coming back restores exactly
@@ -152,6 +157,40 @@ Deep links: `?near`, `?neo=2026 WD`, `?l1`, `?l2`, `?jwst`.
 Accuracy check: `npx tsx scripts/deepspace_probe.ts <out>` then `npx tsx scripts/verify_deepspace.ts <out>.flybys.json`
 — each Horizons trajectory's closest approach matches the JPL CAD distance to < 1 km and time to ≤ 2 s; L1/L2 match
 Horizons IDs 31/32 within 6 km; the Moon matches Horizons 301 within ~14 km.
+
+## Solar System
+
+One click on **Solar System / Günəş Sistemi** leaves Earth for the whole Solar System in real time:
+
+- **Bodies:** the Sun; Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune; the dwarf planets Pluto,
+  Ceres, Eris, Haumea (drawn as its measured triaxial ellipsoid) and Makemake; the Moon, Io, Europa, Ganymede,
+  Callisto, Titan, Enceladus, Phobos, Deimos, Triton and Charon.
+- **Positions:** planets and Pluto from astronomy-engine (VSOP87 / JPL-fitted models), the Moon from its lunar
+  theory, the Galilean moons from its L1.2 theory; the dwarf planets and the other moons are JPL Horizons osculating
+  elements (2026-11-28) propagated as two-body orbits with JPL mean nodal / apsidal precession — checked against
+  Horizons vectors ±60 days (`.work/solar-data/`). Orbit lines are the real ephemeris sampled over one period, so
+  their inclinations are the real ones.
+- **Spin:** IAU WGCCRE 2015 poles and prime meridians (axial tilt, rotation rate and which face points where;
+  the Moon shows Earth its near side, retrograde Venus / Uranus / Triton spin backwards). Eris, Haumea and Makemake
+  have no measured pole: they are drawn on the orbit normal and the dossier says so.
+- **Maps:** real spacecraft mosaics (NASA / USGS / JHUAPL; Solar System Scope CC BY 4.0 for the Sun and the giant
+  planets); Eris, Haumea and Makemake have never been imaged up close, so their maps are labelled artist's concepts.
+  Saturn's translucent rings cast their shadow on the planet and receive the planet's shadow; Uranus' 10 rings are
+  drawn from their measured radii, widths and optical depths; moons go dark in their planet's shadow.
+- **Two scales, blended smoothly:** *Visual* (radii ∝ √R, distances compressed, so every orbit fits) and
+  *True scale* (every size and distance real: the planets shrink to specks). Directions and orbital planes are real
+  at every point of the blend.
+- **Fly anywhere:** click a body (or its label, or the index) for a cinematic flight that arrives on its sunlit
+  side; the dossier shows live distance from the Sun and Earth, light time, and physical / orbital facts (NASA NSSDC,
+  JPL SSD, IAU) with their sources. Time runs live, or at 1 h / 1 d / 30 d / 1 yr per second.
+- **Lazy:** the solar code, its CSS and its maps are a separate chunk fetched only when the mode opens (the Earth's
+  first load is unchanged); maps stream in per body as it grows on screen, the 4K close-up maps (Earth, Moon, Mars,
+  Jupiter, Saturn, Venus) only in close-up and are dropped again afterwards. Leaving the mode disposes every
+  geometry, material and texture and releases the WebGL context itself.
+
+Deep links: `?mode=solar`, `?mode=solar&body=saturn`, `?mode=solar&body=jupiter&scale=real` (Back / Forward
+follow the flights). Keys: `Esc` whole system, `Space` pause, `V` visual / true scale.
+Check: `node scripts/verify_solar.mjs shots/solar` (also part of `npm run qa`).
 
 ## 3D spacecraft & rockets
 
@@ -261,6 +300,10 @@ Satellite dossier → **Ride along** follows the satellite in space.
 - `src/layers/` — instanced GPU layers; satellites are propagated with SGP4 in a worker and extrapolated
   on the GPU with two-body gravity between updates.
 - `src/layers/geo|physio|climate|human/` — geography layers; `src/studio/` — lesson tours and quiz (own chunk).
+- `src/solar/` — Solar System mode (own chunk + CSS): `catalog.ts` (25 bodies: facts, elements, rotation models),
+  `ephem.ts` (positions & IAU orientation, ECLIPJ2000), `scale.ts` (visual ↔ true scale), `scene.ts` (own WebGL
+  context with logarithmic depth, view-space lighting for float32 precision at 10⁶ units, flights, labels, LOD maps,
+  full teardown), `mode.ts` (index, dossier, scale / time bar, URL).
 - `server/human.ts`, `server/climate.ts`, `server/place.ts` — World Bank / cable / flag, Open-Meteo and geocoding
   gateways (memory cache, back-off, byte caps; ERA5 normals also on disk in `.cache/era5/`, override with
   `ATLAS_ERA5_DIR`). Upstream failures carry a code (`quota` / `unreachable` / `upstream`) and, for quotas, the time

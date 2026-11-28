@@ -1,0 +1,182 @@
+[
+  {
+    "name": "Earth boot loads no Solar System code, CSS or maps",
+    "ok": true,
+    "detail": "76 requests, solar chunk = /assets/mode-BAGIo6Bb.js + /assets/mode-CWLCk6ZO.css"
+  },
+  {
+    "name": "Mode switch has a \"Solar System\" button (EN)",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "Solar System opens from Earth in one click",
+    "ok": true,
+    "detail": "743 ms to first solar frame"
+  },
+  {
+    "name": "All 25 bodies placed at real positions",
+    "ok": true,
+    "detail": "25 / 25 positioned, 20 inside the overview frame"
+  },
+  {
+    "name": "All 8 planets labelled in the overview",
+    "ok": true,
+    "detail": "8 / 8"
+  },
+  {
+    "name": "URL says ?mode=solar",
+    "ok": true,
+    "detail": "http://localhost:5197/?nointro&lang=en&mode=solar"
+  },
+  {
+    "name": "Earth canvas hidden and its loop parked while Solar System runs",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "Moon shows Earth its real face (sub-Earth point vs libration < 0.5°)",
+    "ok": true,
+    "detail": "scene 4.46°, -2.68° vs 4.46°, -2.66°"
+  },
+  {
+    "name": "Earth's day side is real (sub-solar point < 1°)",
+    "ok": true,
+    "detail": "scene 9.91°, -21.35° vs 10.43°, -21.35°"
+  },
+  {
+    "name": "Overview frame is rendered (not blank)",
+    "ok": true,
+    "detail": "mean 7.4, sd 18.5"
+  },
+  {
+    "name": "Click Saturn → flight lands on Saturn",
+    "ok": true,
+    "detail": "rpx 179"
+  },
+  {
+    "name": "Saturn ring strip loaded (ring visible)",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "URL is shareable: body=saturn",
+    "ok": true,
+    "detail": "http://localhost:5197/?nointro&lang=en&mode=solar&body=saturn"
+  },
+  {
+    "name": "Dossier shows Saturn with live distance",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "Saturn close-up is rendered",
+    "ok": true,
+    "detail": "mean 24.5, sd 44.8"
+  },
+  {
+    "name": "Saturn close-up streams its 4K map",
+    "ok": true,
+    "detail": "hi, disc radius 314 px"
+  },
+  {
+    "name": "Maps settle: no re-requests while the view holds still",
+    "ok": true,
+    "detail": "19 → 19 map requests in 2 s"
+  },
+  {
+    "name": "True-scale blend reaches s = 1, URL scale=real",
+    "ok": true,
+    "detail": "http://localhost:5197/?nointro&lang=en&mode=solar&body=saturn&scale=real"
+  },
+  {
+    "name": "Browser Back returns to the previous solar view",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "Browser Forward flies to Jupiter again",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "Every solar WebGL context is released on exit",
+    "ok": true,
+    "detail": "true,true,true,true,true,true,true,true"
+  },
+  {
+    "name": "Nothing of the solar scene left in the DOM after exit",
+    "ok": true,
+    "detail": "2 canvases = Earth's 2"
+  },
+  {
+    "name": "No Solar System instance survives garbage collection",
+    "ok": true,
+    "detail": "0 of 8 still reachable"
+  },
+  {
+    "name": "Every solar texture loaded was disposed",
+    "ok": true,
+    "detail": "170 loaded / 170 disposed"
+  },
+  {
+    "name": "Earth GPU objects unchanged across round trips",
+    "ok": true,
+    "detail": "25 tex / 15 geo"
+  },
+  {
+    "name": "JS heap flat across 8 round trips (< 12 MB growth after trip 2)",
+    "ok": true,
+    "detail": "trip 2 14.0 MB → trip 8 14.5 MB (+0.6 MB)"
+  },
+  {
+    "name": "Earth renders again after the round trips",
+    "ok": true,
+    "detail": "mean 20.6"
+  },
+  {
+    "name": "No console errors (EN desktop)",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "Deep link ?mode=solar&body=saturn opens on Saturn",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "AZ: mode button \"Günəş Sistemi\"",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "AZ: index and dossier in Azerbaijani",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "No console errors (AZ desktop)",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "Phone AZ: bar fits, chip strip shown, ≥ 34 px chips",
+    "ok": true,
+    "detail": "{\"bar\":true,\"chips\":true,\"overlap\":false,\"minTap\":34}"
+  },
+  {
+    "name": "No console errors (phone AZ)",
+    "ok": true,
+    "detail": ""
+  },
+  {
+    "name": "Phone EN: bar fits, chip strip shown, ≥ 34 px chips",
+    "ok": true,
+    "detail": "{\"bar\":true,\"chips\":true,\"overlap\":false,\"minTap\":34}"
+  },
+  {
+    "name": "No console errors (phone EN)",
+    "ok": true,
+    "detail": ""
+  }
+]

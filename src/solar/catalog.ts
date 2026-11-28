@@ -6,7 +6,7 @@
  * in-plane rate fitted to Horizons vectors over ±730 d and `periRate` is the JPL apsidal rate. Fitted n + periRate
  * agrees with the IAU synchronous spin rate of each moon to <0.001 deg/d. Validation: .work/solar-data/validate.mjs.
  *
- * Physical facts: NASA NSSDC fact sheets, JPL SSD physical parameters, JPL SBDB, and the papers named per body.
+ * Physical facts: NASA NSSDC fact sheets (surface gravity = NSSDC "Surface gravity (mean)", 1-bar level for the giants), JPL SSD physical parameters, JPL SBDB, and the papers named per body.
  * Gravity / escape speed marked "derived" are GM/R² and √(2GM/R) from the quoted GM and mean radius.
  */
 import type { BodyDef, RotationModel } from './types';
@@ -124,7 +124,7 @@ export const BODIES: BodyDef[] = [
       radiusKm: 6371.0,
       massKg: 5.9722e24,
       density: 5.513,
-      gravity: 9.78,
+      gravity: 9.82,
       escapeKmS: 11.186,
       rotationH: 23.9345,
       axialTiltDeg: 23.44,
@@ -150,7 +150,7 @@ export const BODIES: BodyDef[] = [
       radiusKm: 3389.5,
       massKg: 6.4169e23,
       density: 3.934,
-      gravity: 3.69,
+      gravity: 3.73,
       escapeKmS: 5.03,
       rotationH: 24.6229,
       axialTiltDeg: 25.19,
@@ -176,7 +176,7 @@ export const BODIES: BodyDef[] = [
       radiusKm: 69911,
       massKg: 1.89813e27,
       density: 1.326,
-      gravity: 23.12,
+      gravity: 25.92,
       escapeKmS: 59.5,
       rotationH: 9.925,
       axialTiltDeg: 3.13,
@@ -202,7 +202,7 @@ export const BODIES: BodyDef[] = [
       radiusKm: 58232,
       massKg: 5.6832e26,
       density: 0.687,
-      gravity: 8.96,
+      gravity: 11.19,
       escapeKmS: 35.5,
       rotationH: 10.656,
       axialTiltDeg: 26.73,
@@ -228,7 +228,7 @@ export const BODIES: BodyDef[] = [
       radiusKm: 25362,
       massKg: 8.6811e25,
       density: 1.27,
-      gravity: 8.69,
+      gravity: 9.01,
       escapeKmS: 21.3,
       rotationH: -17.24,
       axialTiltDeg: 97.77,
@@ -254,7 +254,7 @@ export const BODIES: BodyDef[] = [
       radiusKm: 24622,
       massKg: 1.02409e26,
       density: 1.638,
-      gravity: 11.0,
+      gravity: 11.27,
       escapeKmS: 23.5,
       rotationH: 16.11,
       axialTiltDeg: 28.32,

@@ -11,10 +11,15 @@ import { fmtDateTime, fmtFixed, nf0, nf1, nf2 } from '../ui/format';
 import { getLang, onLangChange } from '../ui/i18n';
 import { BODIES } from './catalog';
 import { BASELINE_COMETS, type CometRecord } from './comets';
+import { SPIN_X } from './compare';
 import { trsol } from './i18n';
+import { LAB, meanSunKm, solarDayH, type Gas, type InteriorLayer } from './lab-data';
+import { trlab } from './lab-i18n';
 import { LOOK } from './look';
 import { PROBE_BY_ID, PROBES_CATALOG, type ProbeId, type SolarProbesResponse } from './probes';
 import {
+  SIM_MAX_MS,
+  SIM_MIN_MS,
   SolarScene,
   solarStats,
   type FocusId,
@@ -98,6 +103,35 @@ function sci(n: number, digits = 3): string {
   return `${fmtFixed(m, digits)} × 10${String(e).replace(/./g, (c) => SUP[c] ?? c)}`;
 }
 
+const GM_SUN = 1.32712440018e11; // km³/s² (IAU 2015 nominal)
+const PLANETS: BodyId[] = ['mercury', 'venus', 'earth', 'mars', 'jupiter', 'saturn', 'uranus', 'neptune'];
+const WEIGHT_KEY = 'orbital.solar.weightKg';
+const PCT_TRACE = 0.01;
+
+/** "78,08%" (AZ) / "78.08%" (EN); ppm as "420 ppm"; tiny percentages keep two significant digits. */
+function fmtGas(g: Gas): string {
+  if (g.ppm != null) return `${g.ppm >= 100 ? nf0.format(g.ppm) : fmtFixed(g.ppm, g.ppm >= 10 ? 1 : 2)} ppm`;
+  const v = g.pct!;
+  const d = v >= 10 ? 2 : v >= 1 ? 2 : v >= 0.1 ? 3 : 3;
+  return `${fmtFixed(v, d).replace(/([.,]\d*?)0+$/, '$1').replace(/[.,]$/, '')}%`;
+}
+/** Share of the bar for a gas (ppm → %). */
+const gasPct = (g: Gas) => (g.ppm != null ? g.ppm / 1e4 : g.pct!);
+
+/** Signed °C with a true minus sign (U+2212). */
+function fmtC(c: number): string {
+  const a = Math.abs(c);
+  const v = a >= 1e5 ? nf0.format(Math.round(a / 1e4) * 1e4) : a % 1 ? fmtFixed(a, 1) : nf0.format(a);
+  return `${c < 0 ? '−' : ''}${v} °C`;
+}
+
+function fmtBar(bar: number): string {
+  if (bar >= 0.1) return `${fmtFixed(bar, bar >= 10 ? 0 : 3).replace(/([.,]\d*?)0+$/, '$1').replace(/[.,]$/, '')} bar`;
+  if (bar >= 1e-4) return `${fmtFixed(bar * 1000, 2)} mbar`;
+  if (bar >= 1e-7) return `${fmtFixed(bar * 1e6, 0)} μbar`;
+  return `${sci(bar, 0).replace(/^1 × /, '')} bar`;
+}
+
 const SDO_CHANNEL_LIST: SdoChannelId[] = ['photo', '0171', '0193', '0304', '0131', 'HMIIC', 'HMIB'];
 const LAYER_LIST: SolarLayerKey[] = ['mainBelt', 'trojans', 'kuiper', 'comets', 'probes', 'heliosphere', 'orbits'];
 
@@ -141,6 +175,16 @@ export class SolarMode {
   private sdoBtns = new Map<SdoChannelId, HTMLButtonElement>();
   private probeCovNote = h('p.solar-fstatus', { hidden: true });
   private pendingDeepFocus: string | null = null;
+  private weightKg = this.loadWeight();
+  private tmOpen = false;
+  private tmPanel = h('aside.solar-tm.glass', { hidden: true, role: 'region' });
+  private tmRaf = 0;
+  private tmRows = new Map<BodyId, { speed: HTMLElement; orbits: HTMLElement; bar: HTMLElement; dot: SVGCircleElement }>();
+  private tmElapsed = h('span.num');
+  private tmMsg = h('p.solar-tm-msg', { role: 'status' });
+  private tmBtn: HTMLButtonElement | null = null;
+  private cmp: { a: BodyId; b: BodyId; cut: boolean } | null = null;
+  private cmpPanel = h('aside.solar-dossier.solar-cmp.glass', { hidden: true, role: 'region' });
 
   constructor(private host: SolarHost) {
     document.body.append(this.stage);
@@ -159,6 +203,12 @@ export class SolarMode {
             this.sdoStatus = st;
             this.syncSdoUi();
           },
+          layerLabel: (l) => (getLang() === 'az' ? l.name.az : l.name.en),
+          compareLabel: (id) => ({ name: bodyName(id), size: trlab().sizeLine(nf0.format(BY_ID.get(id)!.phys.radiusKm * 2)) }),
+          onTimeLimit: (edge) => {
+            host.toast(trlab().tmLimit(edge, fmtDateTime(this.scene.simMs, false)), '');
+            this.syncRate();
+          },
         },
         { startMs: host.startMs, lite: host.lite, reducedMotion: host.reducedMotion },
       );
@@ -167,7 +217,7 @@ export class SolarMode {
       throw new Error(trsol().webglError((e as Error).message));
     }
     this.liveTime = Math.abs(host.startMs - Date.now()) < 5000;
-    this.el.append(this.rail, this.chips, this.dossier, this.bar);
+    this.el.append(this.rail, this.chips, this.dossier, this.cmpPanel, this.tmPanel, this.bar);
     host.ui.append(this.el);
     this.scene.start();
     this.render();
@@ -265,6 +315,12 @@ export class SolarMode {
       belts: { ...this.scene.belts.stats },
       layers: { ...this.scene.layers },
       heliosphereAlpha: this.scene.heliosphere.alpha,
+      rateTarget: this.scene.rateTarget,
+      cut: this.scene.cutStats(),
+      compare: this.scene.compare
+        ? { ids: this.scene.compare.sides.map((x) => x.id), cut: this.scene.compare.cut, px: this.scene.compare.sides.map((x) => ({ id: x.id, x: Math.round(x.sx), y: Math.round(x.sy), r: +x.rpx.toFixed(1) })) }
+        : null,
+      tmOpen: this.tmOpen,
       sdoChannel: this.scene.sunSdoChannel,
       probesFeed: { ...this.probesMeta },
       cometsFeed: { ...this.cometsMeta },
@@ -324,17 +380,44 @@ export class SolarMode {
       this.pendingDeepFocus = null;
     }
     if (b !== this.focusId) this.focus(b);
+    const cmpTok = p.get('cmp');
+    if (cmpTok) {
+      const [x, y] = cmpTok.split(',').map((v) => parseBody(v));
+      if (x && y && BY_ID.has(x as BodyId) && BY_ID.has(y as BodyId)) {
+        this.openCompare(x as BodyId, y as BodyId, p.get('cmpcut') === '1');
+      } else {
+        // A hand-edited link: say so on screen (applyParams must not throw — the app resumes URL sync after it).
+        this.host.toast(trlab().badCmp(cmpTok), '');
+        if (this.cmp) this.closeCompare(false);
+      }
+    } else if (this.cmp) {
+      this.closeCompare(false);
+    }
+    const wantCut = p.get('cut') === '1' && BY_ID.has(b as BodyId) && !!LAB[b as BodyId].interior;
+    this.setCut(wantCut ? (b as BodyId) : null, false);
+    const tm = p.get('tm') === '1';
+    if (tm !== this.tmOpen) this.toggleTm(false);
   }
 
   writeParams(p: URLSearchParams) {
     p.set('mode', 'solar');
     if (this.scene.selected) p.set('body', this.scene.selected);
     if (this.scene.scaleTarget === 1) p.set('scale', 'real');
+    if (this.scene.cut) p.set('cut', '1');
+    if (this.cmp) {
+      p.set('cmp', `${this.cmp.a},${this.cmp.b}`);
+      if (this.cmp.cut) p.set('cmpcut', '1');
+    }
+    if (this.tmOpen) p.set('tm', '1');
   }
 
   handleKey(e: KeyboardEvent): boolean {
     const k = e.key.toLowerCase();
     if (k === 'escape') {
+      if (this.cmp) {
+        this.closeCompare();
+        return true;
+      }
       if (!this.scene.selected) return false;
       this.scene.flyTo('system');
       this.onPicked('system');
@@ -342,7 +425,11 @@ export class SolarMode {
     }
     if (k === ' ') {
       e.preventDefault();
-      this.setRate(this.scene.rate === 0 ? 1 : 0);
+      this.setRate(this.scene.rateTarget === 0 ? 1 : 0);
+      return true;
+    }
+    if (k === 't') {
+      this.toggleTm();
       return true;
     }
     if (k === 'v') {
@@ -353,20 +440,21 @@ export class SolarMode {
     return false;
   }
 
-  private onPicked(_id: FocusId) {
+  private onPicked(id: FocusId) {
+    if (this.scene.cut && this.scene.cut.id !== id) this.setCut(null, false);
     this.syncSelection();
     this.host.onUrlChange('push');
   }
 
   private setRate(r: number) {
-    this.scene.rate = r;
+    this.scene.setRate(r);
     if (r !== 1) this.liveTime = false;
     this.syncRate();
   }
 
   private goNow() {
-    this.scene.simMs = Date.now();
-    this.scene.rate = 1;
+    this.scene.setTime(Date.now());
+    this.scene.setRate(1, false);
     this.liveTime = true;
     this.syncRate();
   }
@@ -494,11 +582,16 @@ export class SolarMode {
       h('button', { type: 'button', title: t.scaleVisualHint, onclick: () => this.userScale(0) }, t.scaleVisual) as HTMLButtonElement,
       h('button', { type: 'button', title: t.scaleRealHint, onclick: () => this.userScale(1) }, t.scaleReal) as HTMLButtonElement,
     ];
-    const pauseBtn = h('button.solar-pause', { type: 'button', title: t.pause, 'aria-label': t.pause, onclick: () => this.setRate(this.scene.rate === 0 ? 1 : 0) }, svgIcon(ICONS.pause, 13)) as HTMLButtonElement;
-    this.rateBtns = [pauseBtn, ...t.rates.map((r) => h('button', { type: 'button', 'data-rate': String(r.r), onclick: () => this.setRate(r.r) }, r.label) as HTMLButtonElement)];
+    const lt = trlab();
+    const pauseBtn = h('button.solar-pause', { type: 'button', title: t.pause, 'aria-label': t.pause, 'data-rate': '0', onclick: () => this.setRate(this.scene.rateTarget === 0 ? 1 : 0) }, svgIcon(ICONS.pause, 13)) as HTMLButtonElement;
+    const rb = (r: { r: number; label: string; hint: string }) => h('button', { type: 'button', 'data-rate': String(r.r), title: r.hint, onclick: () => this.setRate(r.r) }, r.label) as HTMLButtonElement;
+    const back = lt.rates.filter((r) => r.r < 0).map(rb);
+    const fwd = lt.rates.filter((r) => r.r > 0).map(rb);
+    this.rateBtns = [...back, pauseBtn, ...fwd];
+    this.tmBtn = h('button.solar-tm-btn', { type: 'button', 'aria-pressed': String(this.tmOpen), title: `${lt.tmTitle} (T)`, 'aria-label': lt.tmTitle, onclick: () => this.toggleTm() }, h('span.ico', { 'aria-hidden': 'true' }, '⏱'), h('span.txt', {}, lt.tmOpen)) as HTMLButtonElement;
     this.bar.replaceChildren(
       h('div.solar-scale', {}, h('span.lbl', {}, t.scaleLabel), h('div.seg.solar-seg', { role: 'group', 'aria-label': t.scaleLabel }, ...this.scaleBtns)),
-      h('div.solar-time', {}, h('span.lbl', {}, t.timeLabel), h('div.warp', { role: 'group', 'aria-label': t.timeLabel }, ...this.rateBtns), h('button.tl-live', { type: 'button', title: t.nowHint, onclick: () => this.goNow() }, t.now)),
+      h('div.solar-time', {}, h('span.lbl', {}, t.timeLabel), h('div.warp', { role: 'group', 'aria-label': t.timeLabel }, ...this.rateBtns), h('button.tl-live', { type: 'button', title: t.nowHint, onclick: () => this.goNow() }, t.now), this.tmBtn),
       h('div.solar-clock', {}, this.dateEl, this.stateEl),
       this.scaleNote,
       h('p.solar-hint', {}, t.dragHint),
@@ -507,6 +600,8 @@ export class SolarMode {
     this.syncRate();
     this.syncSelection();
     this.renderDossier();
+    if (this.cmp) this.renderCompare();
+    if (this.tmOpen) this.renderTm();
   }
 
   private userScale(v: 0 | 1) {
@@ -527,8 +622,8 @@ export class SolarMode {
   }
 
   private syncRate() {
-    const r = this.scene.rate;
-    this.rateBtns.forEach((b, i) => b.setAttribute('aria-pressed', String(i === 0 ? r === 0 : Number(b.dataset.rate) === r)));
+    const r = this.scene.rateTarget;
+    this.rateBtns.forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.rate) === r)));
     this.tick();
   }
 
@@ -590,7 +685,11 @@ export class SolarMode {
   private renderDossier() {
     const id = this.scene.selected;
     this.lastDossier = this.focusId;
-    document.body.classList.toggle('solar-dossier-open', !!id);
+    document.body.classList.toggle('solar-dossier-open', !!id || !!this.cmp);
+    if (this.cmp) {
+      this.dossier.hidden = true;
+      return;
+    }
     if (!id) {
       this.dossier.hidden = true;
       return;
@@ -762,6 +861,7 @@ export class SolarMode {
 
     const liveDl = h('dl.dl.num');
     if (id !== 'sun') liveDl.append(h('dt', {}, t.distSun), h('dd', {}, this.live.sun));
+    if (id !== 'sun') liveDl.append(h('dt', {}, trlab().lightFromSun), h('dd', {}, this.live.lightSun));
     if (b.parent) liveDl.append(h('dt', {}, t.distParent(fromName(parentName!))), h('dd', {}, this.live.parent));
     if (id !== 'earth') {
       if (b.parent !== 'earth') liveDl.append(h('dt', {}, t.distEarth), h('dd', {}, this.live.earth));
@@ -800,10 +900,16 @@ export class SolarMode {
         'div.body',
         {},
         h('p.title', {}, bodyName(id)),
+        this.labActions(id),
         h('section', {}, h('h2', {}, t.liveNow), liveDl),
         sdoSection,
+        this.labSection(id),
+        this.weightSection(id),
+        this.atmoSection(id),
+        this.interiorSection(id),
         h('section', {}, h('h2', {}, t.physical), dl),
         h('section', {}, h('h2', {}, t.orbit), dl2),
+        this.missionsSection(id),
         h(
           'section.solar-sources',
           {},
@@ -836,7 +942,7 @@ export class SolarMode {
     }
     const top = document.querySelector('.topbar');
     const shown = (e: Element) => !(e as HTMLElement).hidden && (e as HTMLElement).offsetParent !== null;
-    const rects = [this.rail, this.chips, this.dossier, this.bar, ...(top ? [...top.children] : [])].filter(shown).map((e) => e.getBoundingClientRect());
+    const rects = [this.rail, this.chips, this.dossier, this.cmpPanel, this.tmPanel, this.bar, ...(top ? [...top.children] : [])].filter(shown).map((e) => e.getBoundingClientRect());
     this.scene.blockers = rects;
     const W = innerWidth;
     const H = innerHeight;
@@ -844,7 +950,7 @@ export class SolarMode {
     const topB = top ? Math.max(0, ...[...top.children].filter(shown).map((c) => c.getBoundingClientRect().bottom)) : 0;
     const bar = r(this.bar);
     const chips = r(this.chips);
-    const dos = r(this.dossier);
+    const dos = r(this.dossier) ?? r(this.cmpPanel);
     const rail = r(this.rail);
     const phone = W <= 820;
     const bottomEdge = Math.min(bar?.top ?? H, chips?.top ?? H, phone && dos ? dos.top : H);
@@ -943,7 +1049,11 @@ export class SolarMode {
     }
 
     const bid = id as BodyId;
-    if (bid !== 'sun') setText(this.live.sun, this.fmtDist(this.scene.helioKm(bid)));
+    if (bid !== 'sun') {
+      const hk = this.scene.helioKm(bid);
+      setText(this.live.sun, this.fmtDist(hk));
+      setText(this.live.lightSun, this.fmtLightTime(hk, false));
+    }
     const b = BY_ID.get(bid)!;
     if (b.parent) setText(this.live.parent, `${nf0.format(this.scene.nodes.get(bid)!.relKm.length())} ${t.units.km}`);
     if (bid !== 'earth') {
@@ -953,9 +1063,451 @@ export class SolarMode {
     }
   }
 
+  // -------------------------------------------------------- science lab ----
+  private loadWeight(): number {
+    const v = Number(localStorage.getItem(WEIGHT_KEY));
+    return v >= 1 && v <= 500 ? v : 70;
+  }
+
+  /** Weight a scale would show on `id` for someone weighing `kg` on Earth (NSSDC surface-gravity ratio). */
+  weightOn(id: BodyId, kg = this.weightKg): number | null {
+    const g = BY_ID.get(id)!.phys.gravity;
+    const ge = BY_ID.get('earth')!.phys.gravity!;
+    return g == null ? null : (kg * g) / ge;
+  }
+
+  private labActions(id: BodyId): HTMLElement {
+    const lt = trlab();
+    const hasInt = !!LAB[id].interior;
+    const partner: BodyId = id === 'earth' ? 'jupiter' : 'earth';
+    const cutBtn = h('button.btn.solar-cut-btn', { type: 'button', 'aria-pressed': String(this.scene.cut?.id === id), disabled: !hasInt, title: hasInt ? lt.cutHint : lt.noInterior, onclick: () => this.setCut(this.scene.cut?.id === id ? null : id) }, this.scene.cut?.id === id ? lt.cutClose : lt.cutOpen);
+    const cmpBtn = h('button.btn.solar-cmp-btn', { type: 'button', onclick: () => this.openCompare(id, partner) }, lt.compareWith(bodyName(partner)));
+    return h('div.solar-lab-actions', {}, cutBtn, cmpBtn);
+  }
+
+  private labSection(id: BodyId): HTMLElement {
+    const t = trsol();
+    const lt = trlab();
+    const lab = LAB[id];
+    const p = BY_ID.get(id)!.phys;
+    const dl = h('dl.dl.num');
+    const add = (k: string, v: string | HTMLElement) => dl.append(h('dt', {}, k), h('dd', {}, v));
+    if (lab.temp) {
+      const { min, max } = lab.temp;
+      const v = min != null && max != null ? (min === max ? `≈ ${fmtC(min)}` : `${fmtC(min)} … ${fmtC(max)}`) : max != null ? `≈ ${fmtC(max)}` : fmtC(min!);
+      add(lt.tempRange, h('span', {}, v, h('small.solar-note-inline', {}, getLang() === 'az' ? lab.temp.note.az : lab.temp.note.en)));
+    }
+    if (p.meanTempC != null) add(`${lt.tempMean}`, fmtC(p.meanTempC));
+    const sd = solarDayH(id);
+    if (sd != null) add(lt.solarDay, this.fmtHours(sd));
+    if (p.rotationH != null) add(lt.siderealDay, `${this.fmtHours(Math.abs(p.rotationH))}${p.rotationH < 0 ? ` (${t.retro})` : ''}`);
+    if (p.orbitalPeriodD != null && BY_ID.get(id)!.kind !== 'moon') add(lt.yearLen, p.orbitalPeriodD >= 730 ? `${fmtFixed(p.orbitalPeriodD / 365.25, 2)} ${t.units.yr} · ${nf0.format(p.orbitalPeriodD)} ${t.units.d}` : `${fmtFixed(p.orbitalPeriodD, 1)} ${t.units.d}`);
+    if (p.axialTiltDeg != null) add(t.tilt, `${fmtFixed(p.axialTiltDeg, 2)}°`);
+    const ms = meanSunKm(id);
+    if (ms != null) add(`${lt.lightFromSun} (${getLang() === 'az' ? 'orta' : 'mean'})`, `${fmtFixed(ms / C_KMS / 60, 1)} ${t.units.min}`);
+    add(lt.discovery, lab.discovery ? lt.discoveredBy(getLang() === 'az' ? lab.discovery.by.az : lab.discovery.by.en, String(lab.discovery.year)) : lt.ancient);
+    return h('section.solar-lab', {}, h('h2', {}, lt.lab), dl);
+  }
+
+  private fmtHours(hh: number): string {
+    const t = trsol();
+    if (hh >= 48) return `${fmtFixed(hh / 24, hh / 24 >= 100 ? 1 : 2)} ${t.units.d} · ${nf1.format(hh)} ${t.units.h}`;
+    return `${fmtFixed(hh, 3)} ${t.units.h}`;
+  }
+
+  private weightSection(id: BodyId): HTMLElement | null {
+    if (BY_ID.get(id)!.phys.gravity == null) return null;
+    const lt = trlab();
+    const t = trsol();
+    const out = h('output.solar-weight-out.num', { 'aria-live': 'polite' });
+    const ratio = h('span.solar-weight-ratio.num');
+    const err = h('p.solar-fstatus.err', { hidden: true }, lt.weightBad);
+    const show = () => {
+      const w = this.weightOn(id)!;
+      out.textContent = `${fmtFixed(w, w >= 100 ? 0 : 1)} ${t.units.kg}`;
+      ratio.textContent = `× ${fmtFixed(w / this.weightKg, 3)}`;
+    };
+    const input = h('input.solar-weight-in.num', {
+      type: 'text',
+      inputmode: 'decimal',
+      value: fmtFixed(this.weightKg, this.weightKg % 1 ? 1 : 0),
+      'aria-label': lt.weightPrompt,
+      oninput: (e: Event) => {
+        const v = Number((e.target as HTMLInputElement).value.replace(',', '.').replace(/\s/g, ''));
+        const ok = Number.isFinite(v) && v >= 1 && v <= 500;
+        err.hidden = ok;
+        if (!ok) return;
+        this.weightKg = v;
+        localStorage.setItem(WEIGHT_KEY, String(v));
+        show();
+      },
+    }) as HTMLInputElement;
+    show();
+    return h(
+      'section.solar-weight',
+      {},
+      h('h2', {}, lt.weight),
+      h('label.solar-weight-row', {}, h('span', {}, lt.weightPrompt), input),
+      h('div.solar-weight-res', {}, h('span', {}, lt.weightOn(bodyName(id))), out, ratio),
+      err,
+      h('p.solar-note', {}, lt.weightNote),
+    );
+  }
+
+  private atmoSection(id: BodyId): HTMLElement {
+    const lt = trlab();
+    const lab = LAB[id];
+    const az = getLang() === 'az';
+    const kids: (HTMLElement | null)[] = [h('h2', {}, lt.atmosphere)];
+    if (lab.atmosphere) {
+      const main = lab.atmosphere.filter((g) => gasPct(g) >= 0.5);
+      const rest = Math.max(0, 100 - main.reduce((a, g) => a + gasPct(g), 0));
+      const palette = ['#7cc4ff', '#f3c766', '#e58a5c', '#9de0a8', '#c59cf0', '#f08fb0'];
+      kids.push(
+        h(
+          'div.solar-atmo-bar',
+          { role: 'img', 'aria-label': main.map((g) => `${g.f} ${fmtGas(g)}`).join(', ') },
+          ...main.map((g, i) => h('span', { style: `--w:${gasPct(g)};--c:${palette[i % palette.length]}`, title: `${az ? g.name.az : g.name.en} ${fmtGas(g)}` })),
+          rest > 0.05 ? h('span.rest', { style: `--w:${rest}` }) : null,
+        ),
+      );
+      const dl = h('dl.dl.num.solar-atmo-list');
+      lab.atmosphere.forEach((g, i) => {
+        const sw = gasPct(g) >= 0.5 ? h('i', { style: `--c:${palette[main.indexOf(g) % palette.length]}` }) : h('i.trace');
+        dl.append(h('dt', {}, sw, h('b', {}, g.f), ` ${az ? g.name.az : g.name.en}`), h('dd', {}, gasPct(g) < PCT_TRACE && g.ppm == null ? lt.trace : fmtGas(g)));
+        void i;
+      });
+      kids.push(dl);
+    } else {
+      kids.push(h('p.solar-note', {}, lt.noAtmo));
+    }
+    if (lab.atmoNote) kids.push(h('p.solar-note', {}, az ? lab.atmoNote.az : lab.atmoNote.en));
+    const pdl = h('dl.dl.num');
+    pdl.append(h('dt', {}, lt.pressure), h('dd', {}, lab.pressureBar != null ? fmtBar(lab.pressureBar) : lt.pressureGiant));
+    if (lab.pressureBar != null || BY_ID.get(id)!.kind === 'planet') kids.push(pdl);
+    return h('section.solar-atmo', {}, ...kids);
+  }
+
+  private interiorSection(id: BodyId): HTMLElement | null {
+    const lab = LAB[id];
+    if (!lab.interior) return null;
+    const lt = trlab();
+    const az = getLang() === 'az';
+    const R = BY_ID.get(id)!.phys.radiusKm;
+    const layers = lab.interior.layers;
+    const on = this.scene.cut?.id === id;
+    const list = h('ol.solar-layers-list');
+    layers.forEach((l: InteriorLayer, i) => {
+      const inner = i + 1 < layers.length ? layers[i + 1].outerKm : 0;
+      const li = h(
+        'li',
+        { 'data-layer': l.id, style: `--c:${l.color}`, onpointerenter: () => this.scene.highlightLayer(i), onpointerleave: () => this.scene.highlightLayer(-1) },
+        h('i'),
+        h('div', {}, h('b', {}, az ? l.name.az : l.name.en), h('span.num', {}, `${lt.layerRange(nf0.format(l.outerKm), nf0.format(inner))} · ${lt.depth} ${nf0.format(R - l.outerKm)} km · ${fmtFixed((100 * (l.outerKm - inner)) / R, 1)}% R`), h('span', {}, `${az ? l.state.az : l.state.en} — ${az ? l.composition.az : l.composition.en}`)),
+      );
+      list.append(li);
+    });
+    return h(
+      'section.solar-interior',
+      {},
+      h('h2', {}, lt.interior),
+      h('button.btn.solar-cut-btn', { type: 'button', 'aria-pressed': String(on), onclick: () => this.setCut(on ? null : id) }, on ? lt.cutClose : lt.cutOpen),
+      on ? h('p.solar-note', {}, lt.cutHint) : null,
+      list,
+      h('p.solar-src', {}, h('b', {}, '≈ model: '), lab.interior.source),
+    );
+  }
+
+  private missionsSection(id: BodyId): HTMLElement {
+    const lt = trlab();
+    const ms = LAB[id].missions;
+    if (!ms.length) return h('section.solar-missions', {}, h('h2', {}, lt.missions), h('p.solar-note', {}, lt.noMissions));
+    return h(
+      'section.solar-missions',
+      {},
+      h('h2', {}, lt.missions),
+      h(
+        'ul.solar-mission-list',
+        {},
+        ...ms.map((m) => h('li', { 'data-type': m.type }, h('span.num.yr', {}, String(m.year)), h('b', {}, m.name), h('span.ag', {}, m.agency), h('span.ty', {}, m.type === 'enroute' || m.type === 'planned' ? `${lt.missionTypes[m.type]} · ${lt.planned} ${m.year}` : lt.missionTypes[m.type]))),
+      ),
+      h('p.solar-src', {}, h('b', {}, 'Sources: '), LAB[id].src),
+    );
+  }
+
+  /** Open / close the cutaway of `id` (null closes). The camera keeps its framing. */
+  setCut(id: BodyId | null, pushUrl = true) {
+    if (id && !LAB[id].interior) throw new Error(`solar: no interior model for ${id}`);
+    if ((this.scene.cut?.id ?? null) === id) return;
+    this.scene.setCutaway(id);
+    if (id && this.scene.selected !== id) this.focus(id);
+    if (this.lastDossier && BY_ID.has(this.lastDossier as BodyId)) this.renderDossier();
+    if (pushUrl) this.host.onUrlChange('replace');
+  }
+
+  // --------------------------------------------------------- comparison ----
+  openCompare(a: BodyId, b: BodyId, cut = false) {
+    if (a === b) b = a === 'earth' ? 'moon' : 'earth';
+    this.cmp = { a, b, cut };
+    this.scene.openCompare(a, b, cut);
+    document.body.classList.add('solar-comparing');
+    this.renderCompare();
+    this.host.onUrlChange('replace');
+  }
+
+  closeCompare(pushUrl = true) {
+    if (!this.cmp) return;
+    this.cmp = null;
+    this.scene.closeCompare();
+    this.cmpPanel.hidden = true;
+    document.body.classList.remove('solar-comparing');
+    this.renderDossier();
+    if (pushUrl) this.host.onUrlChange('replace');
+  }
+
+  private renderCompare() {
+    if (!this.cmp) return;
+    const { a, b, cut } = this.cmp;
+    const lt = trlab();
+    const t = trsol();
+    const az = getLang() === 'az';
+    const A = BY_ID.get(a)!;
+    const B = BY_ID.get(b)!;
+    const opts = (sel: BodyId) => BODIES.map((x) => h('option', { value: x.id, selected: x.id === sel }, bodyName(x.id)));
+    const selA = h('select.solar-cmp-sel', { 'aria-label': 'A', onchange: (e: Event) => this.openCompare((e.target as HTMLSelectElement).value as BodyId, b, cut) }, ...opts(a));
+    const selB = h('select.solar-cmp-sel', { 'aria-label': 'B', onchange: (e: Event) => this.openCompare(a, (e.target as HTMLSelectElement).value as BodyId, cut) }, ...opts(b));
+    const presets: [BodyId, BodyId][] = [['earth', 'mars'], ['earth', 'jupiter'], ['moon', 'titan'], ['earth', 'moon'], ['jupiter', 'saturn'], ['europa', 'enceladus']];
+    const hasInt = !!LAB[a].interior || !!LAB[b].interior;
+    const big = A.phys.radiusKm >= B.phys.radiusKm ? A : B;
+    const small = big === A ? B : A;
+    const k = big.phys.radiusKm / small.phys.radiusKm;
+    const ratio = k < 1.05 ? lt.ratioSame(bodyName(A.id), bodyName(B.id)) : lt.ratioBigger(bodyName(big.id), bodyName(small.id), k >= 100 ? nf0.format(k) : fmtFixed(k, k >= 10 ? 1 : 2));
+
+    const dash = t.unknown;
+    const ge = BY_ID.get('earth')!.phys;
+    const row = (label: string, f: (d: BodyDef) => string) => h('tr', {}, h('th', { scope: 'row' }, label), h('td.num', {}, f(A)), h('td.num', {}, f(B)));
+    const temp = (d: BodyDef) => {
+      const tt = LAB[d.id].temp;
+      if (!tt) return dash;
+      if (tt.min != null && tt.max != null) return tt.min === tt.max ? `≈ ${fmtC(tt.min)}` : `${fmtC(tt.min)} … ${fmtC(tt.max)}`;
+      return `≈ ${fmtC((tt.max ?? tt.min)!)}`;
+    };
+    const atmo = (d: BodyDef) => {
+      const at = LAB[d.id].atmosphere;
+      return at ? at.filter((g) => gasPct(g) >= 0.5).slice(0, 3).map((g) => `${g.f} ${fmtGas(g)}`).join(' · ') : lt.noAtmo.split(' (')[0];
+    };
+    const table = h(
+      'table.solar-cmp-table',
+      {},
+      h('thead', {}, h('tr', {}, h('th', {}), h('th', { scope: 'col', style: `--c:${LOOK[a].swatch}` }, bodyName(a)), h('th', { scope: 'col', style: `--c:${LOOK[b].swatch}` }, bodyName(b)))),
+      h(
+        'tbody',
+        {},
+        row(lt.rows.diameter, (d) => `${nf0.format(d.phys.radiusKm * 2)} ${t.units.km}`),
+        row(`${lt.rows.mass} (${lt.rows.massEarth})`, (d) => (d.phys.massKg != null ? fmtFixed(d.phys.massKg / ge.massKg!, d.phys.massKg / ge.massKg! >= 10 ? 1 : d.phys.massKg / ge.massKg! >= 0.01 ? 3 : 5) : dash)),
+        row(lt.rows.density, (d) => (d.phys.density != null ? `${fmtFixed(d.phys.density, 2)} ${t.units.gcm3}` : dash)),
+        row(lt.rows.gravity, (d) => (d.phys.gravity != null ? `${fmtFixed(d.phys.gravity, 2)} ${t.units.ms2} (${fmtFixed(d.phys.gravity / ge.gravity!, 3)})` : dash)),
+        row(`${lt.rows.weightYou} (${fmtFixed(this.weightKg, 0)} ${t.units.kg})`, (d) => {
+          const w = this.weightOn(d.id);
+          return w == null ? dash : `${fmtFixed(w, w >= 100 ? 0 : 1)} ${t.units.kg}`;
+        }),
+        row(lt.rows.escape, (d) => (d.phys.escapeKmS != null ? `${fmtFixed(d.phys.escapeKmS, 2)} ${t.units.kms}` : dash)),
+        row(lt.rows.temp, temp),
+        row(lt.rows.meanTemp, (d) => (d.phys.meanTempC != null ? fmtC(d.phys.meanTempC) : dash)),
+        row(lt.rows.solarDay, (d) => {
+          const sd = solarDayH(d.id);
+          return sd == null ? dash : sd >= 48 ? `${fmtFixed(sd / 24, 2)} ${t.units.d}` : `${fmtFixed(sd, 2)} ${t.units.h}`;
+        }),
+        row(lt.rows.rotation, (d) => (d.phys.rotationH == null ? dash : `${Math.abs(d.phys.rotationH) >= 48 ? `${fmtFixed(Math.abs(d.phys.rotationH) / 24, 2)} ${t.units.d}` : `${fmtFixed(Math.abs(d.phys.rotationH), 2)} ${t.units.h}`}${d.phys.rotationH < 0 ? ` (${t.retro})` : ''}`)),
+        row(lt.rows.year, (d) => (d.phys.orbitalPeriodD == null ? dash : d.phys.orbitalPeriodD >= 730 ? `${fmtFixed(d.phys.orbitalPeriodD / 365.25, 2)} ${t.units.yr}` : `${fmtFixed(d.phys.orbitalPeriodD, d.phys.orbitalPeriodD >= 10 ? 1 : 3)} ${t.units.d}`)),
+        row(lt.rows.tilt, (d) => (d.phys.axialTiltDeg != null ? `${fmtFixed(d.phys.axialTiltDeg, 2)}°` : dash)),
+        row(lt.rows.distSun, (d) => {
+          const km = meanSunKm(d.id);
+          return km == null ? '—' : `${fmtFixed(km / AU_KM, 3)} ${t.units.au}`;
+        }),
+        row(lt.rows.moons, (d) => (d.phys.moons != null ? nf0.format(d.phys.moons) : '—')),
+        row(lt.rows.atmo, atmo),
+        row(lt.rows.pressure, (d) => (LAB[d.id].pressureBar != null ? fmtBar(LAB[d.id].pressureBar!) : d.kind === 'planet' ? '—' : dash)),
+      ),
+    );
+
+    this.cmpPanel.replaceChildren(
+      h(
+        'div.solar-dhead',
+        {},
+        h('span.sw', { style: `--c:${LOOK[a].swatch}` }),
+        h('p.kicker', {}, lt.compareTitle),
+        h('button.iconbtn.solar-close', { type: 'button', 'aria-label': lt.close, title: lt.close, onclick: () => this.closeCompare() }, svgIcon(ICONS.close, 14)),
+      ),
+      h(
+        'div.body',
+        {},
+        h('div.solar-cmp-pick', {}, selA, h('button.iconbtn.solar-cmp-swap', { type: 'button', title: lt.swap, 'aria-label': lt.swap, onclick: () => this.openCompare(b, a, cut) }, '⇄'), selB),
+        h('div.solar-cmp-presets', { role: 'group', 'aria-label': lt.presets }, ...presets.map(([x, y]) => h('button.solar-vpill', { type: 'button', 'aria-pressed': String(x === a && y === b), onclick: () => this.openCompare(x, y, cut) }, `${bodyName(x)} – ${bodyName(y)}`))),
+        h('p.solar-cmp-ratio', {}, ratio),
+        h('button.btn.solar-cut-btn', { type: 'button', 'aria-pressed': String(cut), disabled: !hasInt, title: hasInt ? lt.cutHint : lt.noInterior, onclick: () => this.openCompare(a, b, !cut) }, `${lt.cutBoth}: ${cut ? '✓' : '—'}`),
+        h('p.solar-note', {}, lt.spinNote(nf0.format(SPIN_X))),
+        table,
+        h('p.solar-src', {}, h('b', {}, 'NSSDC: '), az ? 'NASA NSSDC fakt vərəqləri; JPL SSD' : 'NASA NSSDC fact sheets; JPL SSD'),
+      ),
+    );
+    this.cmpPanel.setAttribute('aria-label', lt.compareTitle);
+    this.cmpPanel.hidden = false;
+    this.dossier.hidden = true;
+  }
+
+  // ------------------------------------------------------- time machine ----
+  toggleTm(pushUrl = true) {
+    this.tmOpen = !this.tmOpen;
+    this.tmBtn?.setAttribute('aria-pressed', String(this.tmOpen));
+    document.body.classList.toggle('solar-tm-open', this.tmOpen);
+    if (this.tmOpen) {
+      this.renderTm();
+      const loop = () => {
+        if (!this.tmOpen || this.disposed) return;
+        this.updateTm();
+        this.tmRaf = requestAnimationFrame(loop);
+      };
+      this.tmRaf = requestAnimationFrame(loop);
+    } else {
+      cancelAnimationFrame(this.tmRaf);
+      this.tmPanel.hidden = true;
+    }
+    if (pushUrl) this.host.onUrlChange('replace');
+  }
+
+  /** Planet positions on the orrery: true heliocentric ecliptic longitude, radius ∝ a^0.4 (compressed). */
+  private renderTm() {
+    const lt = trlab();
+    const t = trsol();
+    const SVG = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(SVG, 'svg');
+    svg.setAttribute('viewBox', '-110 -110 220 220');
+    svg.setAttribute('class', 'solar-orrery');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', lt.tmRhythm);
+    const sun = document.createElementNS(SVG, 'circle');
+    sun.setAttribute('r', '4.5');
+    sun.setAttribute('fill', '#f3c766');
+    svg.append(sun);
+    this.tmRows.clear();
+    const tbody = h('tbody');
+    for (const id of PLANETS) {
+      const d = BY_ID.get(id)!;
+      const r = this.orreryR(d.phys.semiMajorKm!);
+      const ring = document.createElementNS(SVG, 'circle');
+      ring.setAttribute('r', r.toFixed(2));
+      ring.setAttribute('class', 'orb');
+      const dot = document.createElementNS(SVG, 'circle');
+      dot.setAttribute('r', id === 'jupiter' || id === 'saturn' ? '3.4' : '2.6');
+      dot.setAttribute('fill', LOOK[id].swatch);
+      dot.setAttribute('data-body', id);
+      svg.append(ring, dot);
+      const a = d.phys.semiMajorKm!;
+      const e = d.phys.eccentricity!;
+      const vp = Math.sqrt((GM_SUN / a) * ((1 + e) / (1 - e)));
+      const va = Math.sqrt((GM_SUN / a) * ((1 - e) / (1 + e)));
+      const speed = h('span.num');
+      const orbits = h('span.num');
+      const bar = h('span.solar-tm-bar');
+      tbody.append(
+        h(
+          'tr',
+          { 'data-body': id },
+          h('th', { scope: 'row' }, h('i', { style: `--c:${LOOK[id].swatch}` }), bodyName(id)),
+          h('td', {}, speed, h('span.solar-tm-track', {}, bar)),
+          h('td.num', {}, `${fmtFixed(vp, 1)} – ${fmtFixed(va, 1)}`),
+          h('td', {}, orbits),
+        ),
+      );
+      this.tmRows.set(id, { speed, orbits, bar, dot });
+    }
+    const input = h('input.solar-tm-date.num', { type: 'text', inputmode: 'numeric', placeholder: '2061-07-28', 'aria-label': lt.tmJump, value: new Date(this.scene.simMs).toISOString().slice(0, 10) }) as HTMLInputElement;
+    const go = () => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(input.value.trim());
+      const ms = m ? Date.UTC(+m[1], +m[2] - 1, +m[3], 12) : NaN;
+      const d = new Date(ms);
+      if (!m || Number.isNaN(ms) || d.getUTCMonth() !== +m[2] - 1 || ms < SIM_MIN_MS || ms >= SIM_MAX_MS) {
+        this.tmMsg.textContent = lt.tmBadDate;
+        this.tmMsg.className = 'solar-tm-msg err';
+        return;
+      }
+      this.tmMsg.textContent = '';
+      this.liveTime = false;
+      this.scene.setTime(ms);
+      this.syncRate();
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') go();
+      e.stopPropagation();
+    });
+    this.tmPanel.replaceChildren(
+      h(
+        'div.solar-dhead',
+        {},
+        h('span.sw', { style: '--c:#e0a64b' }),
+        h('p.kicker', {}, lt.tmTitle),
+        h('button.iconbtn.solar-close', { type: 'button', 'aria-label': t.close, title: t.close, onclick: () => this.toggleTm() }, svgIcon(ICONS.close, 14)),
+      ),
+      h(
+        'div.body',
+        {},
+        h('div.solar-tm-jump', {}, input, h('button.btn', { type: 'button', onclick: go }, lt.tmGo)),
+        h('div.solar-tm-presets', {}, ...lt.tmPresets.map((pr) => h('button.solar-vpill', { type: 'button', onclick: () => { input.value = pr.iso; go(); } }, pr.label))),
+        this.tmMsg,
+        h('p.solar-tm-elapsed', {}, h('span', {}, `${lt.tmElapsed}: `), this.tmElapsed),
+        h('div.solar-tm-grid', {}, svg, h('p.solar-note', {}, lt.tmRhythm)),
+        h('table.solar-tm-table', {}, h('thead', {}, h('tr', {}, h('th', {}, lt.tmPlanet), h('th', {}, `${lt.tmSpeed} (${t.units.kms})`), h('th', {}, lt.tmRange), h('th', {}, lt.tmOrbits))), tbody),
+        h('p.solar-note', {}, lt.tmKepler),
+        h('p.solar-src', {}, lt.tmRange0(fmtDateTime(SIM_MIN_MS, false).split(',')[0], fmtDateTime(SIM_MAX_MS - DAY_MS, false).split(',')[0])),
+      ),
+    );
+    this.tmPanel.setAttribute('aria-label', lt.tmTitle);
+    this.tmPanel.hidden = false;
+    this.updateTm();
+  }
+
+  private orreryR(aKm: number) {
+    const k = (aKm / AU_KM) ** 0.4;
+    return 12 + (k - 0.68) * (92 / (30.07 ** 0.4 - 0.68));
+  }
+
+  /** QA hook: live Kepler readout of the time machine. */
+  tmReadout() {
+    return Object.fromEntries([...this.tmRows.entries()].map(([id, r]) => [id, { speed: r.speed.textContent, orbits: r.orbits.textContent, cx: r.dot.getAttribute('cx'), cy: r.dot.getAttribute('cy') }]));
+  }
+
+  private updateTm() {
+    const lt = trlab();
+    const dtMs = this.scene.simMs - Date.now();
+    const yrs = dtMs / (365.25 * DAY_MS);
+    this.tmElapsed.textContent = Math.abs(yrs) >= 1 ? `${yrs < 0 ? '−' : '+'}${fmtFixed(Math.abs(yrs), 2)} ${lt.years}` : `${dtMs < 0 ? '−' : '+'}${nf1.format(Math.abs(dtMs) / DAY_MS)} ${lt.days}`;
+    for (const [id, r] of this.tmRows) {
+      const d = BY_ID.get(id)!;
+      const pos = this.scene.nodes.get(id)!.relKm;
+      const rKm = pos.length();
+      const a = d.phys.semiMajorKm!;
+      const v = Math.sqrt(GM_SUN * (2 / rKm - 1 / a)); // vis-viva at the true current distance
+      const e = d.phys.eccentricity!;
+      const vp = Math.sqrt((GM_SUN / a) * ((1 + e) / (1 - e)));
+      const va = Math.sqrt((GM_SUN / a) * ((1 - e) / (1 + e)));
+      r.speed.textContent = fmtFixed(v, 2);
+      r.bar.style.setProperty('--f', String(Math.max(0, Math.min(1, (v - va) / Math.max(1e-6, vp - va)))));
+      const orbits = dtMs / DAY_MS / d.phys.orbitalPeriodD!;
+      r.orbits.textContent = `${orbits < 0 ? '−' : ''}${fmtFixed(Math.abs(orbits), Math.abs(orbits) >= 100 ? 0 : 2)}`;
+      // Ecliptic longitude: scene = (x, z, −y) → λ = atan2(−z, x); SVG y grows downward, ecliptic north up.
+      const lam = Math.atan2(-pos.z, pos.x);
+      const rr = this.orreryR(a) * (rKm / a);
+      r.dot.setAttribute('cx', (rr * Math.cos(lam)).toFixed(2));
+      r.dot.setAttribute('cy', (-rr * Math.sin(lam)).toFixed(2));
+    }
+  }
+
   // ------------------------------------------------------------ teardown ----
   dispose() {
     this.disposed = true;
+    cancelAnimationFrame(this.tmRaf);
+    document.body.classList.remove('solar-comparing', 'solar-tm-open');
     this.abort.abort();
     clearInterval(this.timer);
     this.offLang();

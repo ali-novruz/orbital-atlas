@@ -5,6 +5,8 @@
  * 10⁻³ … 10⁷ unit range of one frame free of z-fighting.
  */
 
+import { CUT_GLSL } from './interior';
+
 const LOGDEPTH_VS_PARS = /* glsl */ `
 #include <common>
 #include <logdepthbuf_pars_vertex>
@@ -87,7 +89,10 @@ uniform float cloudMode; // 1: map.r is cloud cover → alpha
 varying vec3 vV;
 varying vec3 vN;
 varying vec2 vUv;
+varying vec3 vLocal;
+${CUT_GLSL}
 void main() {
+  if (inCut(vLocal)) discard;
   #include <logdepthbuf_fragment>
   vec3 N = normalize(vN);
   vec3 L = normalize(sunV - vV);
@@ -149,7 +154,9 @@ varying vec3 vV;
 varying vec3 vN;
 varying vec2 vUv;
 varying vec3 vLocal;
+${CUT_GLSL}
 void main() {
+  if (inCut(vLocal)) discard;
   #include <logdepthbuf_fragment>
   vec3 N = normalize(vN);
   vec3 V = normalize(-vV);

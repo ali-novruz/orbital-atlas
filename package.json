@@ -20,7 +20,9 @@
     "qa:physio": "node scripts/verify_physio.mjs auto shots/physio",
     "qa:p0": "node scripts/verify_p0.mjs shots/p0",
     "qa:p1": "node scripts/verify_p1.mjs shots/p1",
-    "qa:solar": "node scripts/verify_solar.mjs shots/solar"
+    "qa:solar": "node scripts/verify_solar.mjs shots/solar",
+    "qa:lab": "node node_modules/tsx/dist/cli.mjs scripts/verify_lab_data.ts && node scripts/verify_lab.mjs shots/lab",
+    "qa:solar-studio": "node scripts/verify_solar_studio.mjs shots/solar-studio"
   },
   "type": "module",
   "dependencies": {

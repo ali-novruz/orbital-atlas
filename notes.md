@@ -85,3 +85,12 @@ Tarayıcıda çalışan, canlı gerçek veriyle beslenen 3D Dünya / uzay / kür
 - Fırlanma: IAU WGCCRE 2015; Ayın Yerə baxan nöqtəsi astronomy-engine librasiyası ilə 0,03° üst-üstə düşür (QA yoxlayır).
 - Teksturlar: `reports/solar-textures.md` (USGS/NASA + Solar System Scope CC BY 4.0; Eris/Haumea/Makemake rəssam təsəvvürü — dosyedə yazılır).
 - Doğrula: `npm run qa:solar` (35 yoxlama, ekran görüntüləri `shots/solar/`).
+
+## Günəş Sistemi elmi laboratoriyası (2026-11-28)
+- Məlumat: `src/solar/lab-data.ts` — NASA NSSDC fakt vərəqləri (2026-11-28 `curl` ilə çəkilib, xam nüsxə `.work/lab-data/raw/`): atmosfer % / ppm, səth təzyiqi, temperaturlar, gün uzunluğu, orta səth cazibəsi (`catalog.ts` də NSSDC "Surface gravity (mean)" dəyərlərinə keçirildi). Daxili quruluş radiusları dərc olunmuş modellərdir, hər cisimdə məqalə adı ilə (UI-də "≈ model").
+- Günəş günü kataloqdan törədilir: 1/|1/P_rot − 1/P_orb|; NSSDC dəyərləri ilə ≤ 0,2 % (`scripts/verify_lab_data.ts`).
+- Kəsik (`src/solar/interior.ts`): səth şeyderi kameraya baxan 90° dilimi atır, iki yarım-disk üz qatları real radius nisbətində çəkir; üzlər gövdə meşinin övladıdır (fırlanma + yastılıq miras qalır). Azimut uyğunluğu Antigravity (Gemini 4 Neon) ilə yoxlanıb.
+- Müqayisə (`src/solar/compare.ts`): eyni renderer, ayrı Scene; materiallar əsas cismin uniform-larını referansla paylaşır (4K xəritə gələndə burada da kəskinləşir), fırlanma 2000× sürətli, ox meyli real. URL: `?cmp=earth,jupiter&cmpcut=1`.
+- Zaman maşını: sürət işarəli log fəzasında hamar dəyişir (−10 il/s … 10 il/s, sıfırdan keçərək), dəstəklənən aralıq 1800–2299 (kepler cisimləri 2026 elementlərinin ekstrapolyasiyasıdır). Orrery uzunluqları real, məsafələr a^0,4 ilə sıxılıb; sürətlər vis-viva ilə indiki r-dən. URL: `?tm=1`, kəsik `?body=saturn&cut=1`.
+- Doğrula: `npm run qa:lab` (məlumat yoxlaması + real Chrome AZ/EN masaüstü + telefon, ekran görüntüləri `shots/lab/`).
+

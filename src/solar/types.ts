@@ -89,7 +89,7 @@ export interface PhysicalFacts {
   massKg: number | null;
   /** g/cm³ */
   density: number | null;
-  /** Surface (equatorial) gravity, m/s². */
+  /** Mean surface gravity, m/s² (NSSDC "Surface gravity (mean)"; 1-bar level for the giant planets). */
   gravity: number | null;
   /** km/s */
   escapeKmS: number | null;

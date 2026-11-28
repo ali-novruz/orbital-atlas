@@ -46,6 +46,9 @@ import {
   WebGLRenderer,
 } from 'three';
 import { SolarBelts, type BeltKind } from './belts';
+import { CompareView, type CompareSource } from './compare';
+import { aimCutaway, cutUniforms, disposeInteriorShared, facePoint, makeCutawayFaces, type CutawayFaces } from './interior';
+import { LAB, type InteriorLayer } from './lab-data';
 import { BODIES } from './catalog';
 import {
   BASELINE_COMETS,
@@ -194,7 +197,23 @@ export interface SolarSceneHooks {
   labelText(id: Exclude<FocusId, 'system'>): string;
   heliosphereLabels(): { heliopause: string; shock: string };
   onSdoStatus?(status: SdoChannelStatus): void;
+  /** Cutaway layer label text (current language). */
+  layerLabel(layer: InteriorLayer): string;
+  /** Comparison view: body name and its size line under the body. */
+  compareLabel(id: BodyId): { name: string; size: string };
+  /** The time machine hit the supported date range and stopped. */
+  onTimeLimit?(edge: 'past' | 'future'): void;
 }
+
+/**
+ * Supported time-machine range. astronomy-engine planets are good for millennia, but dwarf planets and most moons
+ * are two-body extrapolations of 2026 osculating elements, so the range is kept to a few centuries.
+ */
+export const SIM_MIN_MS = Date.UTC(1800, 0, 1);
+export const SIM_MAX_MS = Date.UTC(2300, 0, 1);
+/** Signed log transform: the rate eases smoothly through zero and across 7 orders of magnitude. */
+const rateToU = (r: number) => Math.sign(r) * Math.log10(1 + Math.abs(r));
+const uToRate = (u: number) => Math.sign(u) * (Math.pow(10, Math.abs(u)) - 1);
 
 export const solarStats = { contexts: 0, live: 0 };
 
@@ -236,7 +255,15 @@ export class SolarScene {
   /** Simulated time (ms) and its rate (sim seconds per real second). */
   simMs: number;
   rate = 1;
+  /** Rate the time machine is easing toward (sim s per real s). */
+  rateTarget = 1;
   focus: FocusId = 'system';
+  /** Body shown with its interior cutaway, if any. */
+  cut: { id: BodyId; faces: CutawayFaces; labels: HTMLDivElement[]; hi: number } | null = null;
+  compare: CompareView | null = null;
+  private cmpAz0 = 0;
+  private cmpEl0 = 0;
+  private cutLabelsEl: HTMLDivElement;
   private az = 0.6;
   private el = 0.55;
   private dist = 1;
@@ -290,7 +317,9 @@ export class SolarScene {
     this.canvas.className = 'solar-canvas';
     this.labelsEl = document.createElement('div');
     this.labelsEl.className = 'solar-labels';
-    host.append(this.canvas, this.labelsEl);
+    this.cutLabelsEl = document.createElement('div');
+    this.cutLabelsEl.className = 'solar-cut-labels';
+    host.append(this.canvas, this.labelsEl, this.cutLabelsEl);
     try {
       this.renderer = new WebGLRenderer({
         canvas: this.canvas,
@@ -303,6 +332,7 @@ export class SolarScene {
     } catch (e) {
       this.canvas.remove();
       this.labelsEl.remove();
+      this.cutLabelsEl.remove();
       throw e;
     }
     solarStats.contexts++;
@@ -741,6 +771,7 @@ export class SolarScene {
         sdoUp: new Uniform(new Vector3(0, 1, 0)),
         sdoFwd: new Uniform(new Vector3(0, 0, 1)),
         coronaTint: new Uniform(new Vector3(1.0, 0.52, 0.14)),
+        ...cutUniforms(),
       },
     });
     const mesh = new Mesh(this.sphere, mat);
@@ -875,6 +906,8 @@ export class SolarScene {
   }
 
   relabel() {
+    this.relabelCutaway();
+    this.compare?.relabel();
     for (const n of this.nodes.values()) n.label.querySelector('span')!.textContent = this.hooks.labelText(n.def.id);
     for (const p of this.probeNodes.values()) p.label.querySelector('span')!.textContent = this.hooks.labelText(p.spec.id);
     for (const c of this.cometNodes.values()) c.label.querySelector('span')!.textContent = this.hooks.labelText(c.rec.id as `comet-${string}`);
@@ -899,7 +932,9 @@ export class SolarScene {
     const now = performance.now();
     for (const n of this.nodes.values()) {
       const id = n.def.id;
-      const need = n.rpx > 2.5 || id === 'sun' || id === this.focus || id === this.selected;
+      const inCmp = !!this.compare?.has(id);
+      const rpx = inCmp ? Math.max(n.rpx, this.compare!.rpx(id)) : n.rpx;
+      const need = rpx > 2.5 || id === 'sun' || id === this.focus || id === this.selected || inCmp;
       if (need && n.baseState === 'none') {
         n.baseState = 'loading';
         this.loader.load(TEX[id].base).then(
@@ -927,7 +962,7 @@ export class SolarScene {
       }
       const hiUrl = TEX[id].hi;
       if (!hiUrl || this.hiMax === 0) continue;
-      if (n.rpx > Math.min(300, minPx * 0.34)) {
+      if (rpx > Math.min(300, minPx * 0.34)) {
         n.hiUsedAt = now;
         if (n.hiState === 'none') {
           n.hiState = 'loading';
@@ -949,7 +984,7 @@ export class SolarScene {
             },
           );
         }
-      } else if (n.hiState === 'ready' && n.rpx < Math.min(160, minPx * 0.18) && now - n.hiUsedAt > 4000) {
+      } else if (n.hiState === 'ready' && rpx < Math.min(160, minPx * 0.18) && now - n.hiUsedAt > 4000) {
         this.dropHi(n);
       }
     }
@@ -1207,7 +1242,14 @@ export class SolarScene {
     const dt = Math.min(0.1, rawDt);
     this.last = now;
     if (!this.reduced) this.elapsedSec += dt;
+    this.easeRate(dt);
     this.simMs += dt * 1000 * this.rate;
+    if (this.simMs < SIM_MIN_MS || this.simMs > SIM_MAX_MS) {
+      const edge = this.simMs < SIM_MIN_MS ? 'past' : 'future';
+      this.simMs = Math.min(SIM_MAX_MS, Math.max(SIM_MIN_MS, this.simMs));
+      this.rate = this.rateTarget = 0;
+      this.hooks.onTimeLimit?.(edge);
+    }
     if (this.sT < 1) {
       this.sT = Math.min(1, this.sT + dt / 2.6);
       this.s = this.sFrom + (this.sTo - this.sFrom) * easeInOut(this.sT);
@@ -1217,12 +1259,179 @@ export class SolarScene {
     this.updateComets();
     this.updateCamera(dt);
     this.updateUniforms(d);
+    if (this.compare) {
+      const cmp = this.compare;
+      cmp.update(dt, this.az - this.cmpAz0, this.el - this.cmpEl0, { w: innerWidth, h: innerHeight, ...this.ins });
+      this.wantTextures();
+      const sky = cmp.scene.getObjectByName('cmp-sky');
+      if (sky) sky.position.copy(cmp.camera.position);
+      cmp.render(this.renderer);
+      return;
+    }
+    this.updateCutaway();
     this.updateLabels();
     this.updateMarkers();
     this.wantTextures();
     this.sky.position.copy(this.camera.position);
     this.renderer.render(this.scene, this.camera);
   };
+
+  // ------------------------------------------------------- time machine ----
+  /** Ease the rate toward rateTarget in signed-log space (~0.45 s time constant): 1 yr/s -> -1 yr/s glides through 0. */
+  private easeRate(dt: number) {
+    if (this.rate === this.rateTarget) return;
+    if (this.reduced) {
+      this.rate = this.rateTarget;
+      return;
+    }
+    const u0 = rateToU(this.rate);
+    const u1 = rateToU(this.rateTarget);
+    const u = u0 + (u1 - u0) * (1 - Math.exp(-dt / 0.45));
+    this.rate = Math.abs(u - u1) < 0.01 ? this.rateTarget : uToRate(u);
+  }
+
+  /** Set the time rate; `smooth` eases there (the time machine), otherwise jumps. */
+  setRate(r: number, smooth = true) {
+    this.rateTarget = r;
+    if (!smooth) this.rate = r;
+  }
+
+  /** Jump to a date (clamped to the supported range); orbit lines are rebuilt for the new epoch. */
+  setTime(ms: number) {
+    if (!Number.isFinite(ms)) throw new Error(`solar: bad time ${ms}`);
+    this.simMs = Math.min(SIM_MAX_MS, Math.max(SIM_MIN_MS, ms));
+    for (const n of this.nodes.values()) n.orbitBuiltMs = Number.NaN;
+  }
+
+  // ------------------------------------------------------------ cutaway ----
+  /** Open (or close, with null) the interior cutaway of a body. Returns false when it has no interior model. */
+  setCutaway(id: BodyId | null): boolean {
+    if (this.cut && this.cut.id === id) return true;
+    if (this.cut) {
+      const old = this.nodes.get(this.cut.id)!;
+      old.mesh.remove(this.cut.faces.mesh);
+      this.cut.faces.mat.dispose();
+      old.mat.uniforms.cutOn.value = 0;
+      for (const l of this.cut.labels) l.remove();
+      this.cut = null;
+    }
+    if (!id) return true;
+    const lab = LAB[id];
+    const n = this.nodes.get(id);
+    if (!lab.interior || !n) return false;
+    const faces = makeCutawayFaces(lab.interior.layers, n.def.phys.radiusKm);
+    n.mesh.add(faces.mesh);
+    n.mat.uniforms.cutOn.value = 1;
+    const labels = lab.interior.layers.map((l, i) => {
+      const el = document.createElement('div');
+      el.className = 'solar-cut-label';
+      el.dataset.layer = l.id;
+      el.style.setProperty('--c', l.color);
+      el.textContent = this.hooks.layerLabel(l);
+      el.addEventListener('pointerenter', () => this.highlightLayer(i));
+      el.addEventListener('pointerleave', () => this.highlightLayer(-1));
+      this.cutLabelsEl.append(el);
+      return el;
+    });
+    this.cut = { id, faces, labels, hi: -1 };
+    return true;
+  }
+
+  highlightLayer(i: number) {
+    if (!this.cut) return;
+    this.cut.hi = i;
+    this.cut.faces.mat.uniforms.hiLayer.value = i;
+    this.cut.labels.forEach((l, k) => l.classList.toggle('hi', k === i));
+  }
+
+  private relabelCutaway() {
+    if (!this.cut) return;
+    const layers = this.cut.faces.layers;
+    this.cut.labels.forEach((el, i) => (el.textContent = this.hooks.layerLabel(layers[i])));
+  }
+
+  /** QA: screen-space info for the cutaway labels. */
+  cutStats() {
+    if (!this.cut) return null;
+    return { id: this.cut.id, layers: this.cut.faces.layers.length, labelsShown: this.cut.labels.filter((l) => !l.hidden).length, cutDir: this.nodes.get(this.cut.id)!.mat.uniforms.cutDir.value.toArray() };
+  }
+
+  private updateCutaway() {
+    this.cutLabelsEl.hidden = !this.cut;
+    if (!this.cut) return;
+    const n = this.nodes.get(this.cut.id)!;
+    const f = this.cut.faces;
+    n.group.updateMatrixWorld(true);
+    const camLocal = n.mesh.worldToLocal(vTmp.copy(this.camera.position));
+    aimCutaway(f.mesh, [n.mat.uniforms, ...(n.clouds ? [(n.clouds.material as ShaderMaterial).uniforms] : [])], camLocal);
+    f.mesh.updateMatrixWorld(true);
+    f.mat.uniforms.sunV.value.copy(vTmp2.set(0, 0, 0).applyMatrix4(this.camera.matrixWorldInverse));
+    f.mat.uniforms.time.value = this.elapsedSec;
+    // One label per layer at its mid radius; hidden when the layer is under 9 px thick or would overlap the previous.
+    const layers = f.layers;
+    const W = innerWidth;
+    const H = innerHeight;
+    const R = n.def.phys.radiusKm;
+    const dist = this.camera.position.distanceTo(n.world);
+    const fy = H / 2 / Math.tan((this.camera.fov * DEG) / 2);
+    const pxPerR = (n.R / dist) * fy;
+    const visible = n.onScreen && pxPerR > 40;
+    let lastY = -1e9;
+    layers.forEach((l, i) => {
+      const el = this.cut!.labels[i];
+      const outer = l.outerKm / R;
+      const inner = i + 1 < layers.length ? layers[i + 1].outerKm / R : 0;
+      const thickPx = (outer - inner) * pxPerR;
+      // On the shared edge of the two faces (the spin axis, upper half): the labels stack along it, one per layer.
+      const p = facePoint((outer + inner) / 2, Math.PI / 2, 1, vTmp3).applyMatrix4(f.mesh.matrixWorld).project(this.camera);
+      const x = (p.x * 0.5 + 0.5) * W;
+      const y = (-p.y * 0.5 + 0.5) * H;
+      const show = visible && p.z < 1 && (thickPx >= 9 || i === this.cut!.hi) && Math.abs(y - lastY) > 15;
+      el.hidden = !show;
+      if (show) {
+        lastY = y;
+        el.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(10px, -50%)`;
+      }
+    });
+  }
+
+  // --------------------------------------------------------- comparison ----
+  private compareSource(id: BodyId): CompareSource {
+    const n = this.nodes.get(id);
+    if (!n) throw new Error(`solar: unknown body ${id}`);
+    return { def: n.def, look: n.look, mat: n.mat, clouds: n.clouds, ring: n.ring, ringMat: n.ringMat };
+  }
+
+  openCompare(a: BodyId, b: BodyId, cut = false) {
+    this.closeCompare();
+    this.cmpAz0 = this.az;
+    this.cmpEl0 = this.el;
+    this.compare = new CompareView(
+      a,
+      b,
+      (id) => this.compareSource(id),
+      this.sphere,
+      this.sky.visible ? this.sky : null,
+      this.labelsEl.parentElement!,
+      (id) => this.hooks.compareLabel(id).name,
+      (id) => this.hooks.compareLabel(id).size,
+    );
+    this.compare.relabel();
+    this.compare.setCut(cut);
+    this.labelsEl.hidden = true;
+    this.cutLabelsEl.hidden = true;
+    this.canvas.classList.add('comparing');
+  }
+
+  closeCompare() {
+    if (!this.compare) return;
+    this.compare.dispose();
+    this.compare = null;
+    this.az = this.cmpAz0;
+    this.el = this.cmpEl0;
+    this.labelsEl.hidden = false;
+    this.canvas.classList.remove('comparing');
+  }
 
   start() {
     this.last = performance.now();
@@ -1743,6 +1952,10 @@ export class SolarScene {
   }
 
   private zoom(f: number) {
+    if (this.compare) {
+      this.compare.zoomK = Math.min(4, Math.max(0.15, this.compare.zoomK * f));
+      return;
+    }
     if (this.flight) {
       this.flight.zoomK = Math.min(20, Math.max(0.3, this.flight.zoomK * f));
       return;
@@ -1794,6 +2007,7 @@ export class SolarScene {
   }
 
   private click(x: number, y: number) {
+    if (this.compare) return;
     const id = this.pickAt(x, y);
     if (!id) return;
     this.flyTo(id);
@@ -1801,7 +2015,7 @@ export class SolarScene {
   }
 
   private hover(x: number, y: number) {
-    this.canvas.classList.toggle('pointing', !!this.pickAt(x, y));
+    this.canvas.classList.toggle('pointing', !this.compare && !!this.pickAt(x, y));
   }
 
   resize() {
@@ -1827,6 +2041,12 @@ export class SolarScene {
     for (const off of this.offs) off();
     this.offs = [];
 
+    this.closeCompare();
+    if (this.cut) {
+      this.cut.faces.mat.dispose();
+      for (const l of this.cut.labels) l.remove();
+      this.cut = null;
+    }
     this.belts.dispose();
     this.heliosphere.dispose();
     for (const c of this.cometNodes.values()) disposeCometVisual(c);
@@ -1867,8 +2087,10 @@ export class SolarScene {
     this.renderer.renderLists.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
+    disposeInteriorShared();
     this.canvas.remove();
     this.labelsEl.remove();
+    this.cutLabelsEl.remove();
     this.nodes.clear();
     solarStats.live--;
     return before;

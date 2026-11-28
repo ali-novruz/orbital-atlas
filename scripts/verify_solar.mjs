@@ -129,6 +129,122 @@ try {
     const ov = await imageStats(path.join(outDir, 'en-desktop-overview.png'));
     check('Overview frame is rendered (not blank)', ov.sd > 8, `mean ${ov.mean.toFixed(1)}, sd ${ov.sd.toFixed(1)}`);
 
+    // 2b. Belts, Comets, 9 Probes, Sun SDO, Heliopause & 60fps performance (EN)
+    await page.waitForFunction(
+      () => {
+        const s = window.__solar?.stats();
+        return s?.belts?.loaded && s?.probes?.voyager1?.inCoverage && Object.keys(s?.comets || {}).length >= 3;
+      },
+      null,
+      { timeout: 60000 },
+    );
+    const fullSt = await page.evaluate(() => window.__solar.stats());
+    const beltTotal = fullSt.belts.counts.mainBelt + fullSt.belts.counts.trojans + fullSt.belts.counts.kuiper;
+    check(
+      'GPU-instanced belts loaded from JPL SBDB (Main Belt + Trojans + Kuiper)',
+      fullSt.belts.loaded && fullSt.belts.counts.mainBelt >= 2000 && fullSt.belts.counts.trojans >= 750 && fullSt.belts.counts.kuiper >= 1000,
+      `MBA ${fullSt.belts.counts.mainBelt} + TJN ${fullSt.belts.counts.trojans} + KBO ${fullSt.belts.counts.kuiper} = ${beltTotal} objects`,
+    );
+    const probeIds = ['voyager1', 'voyager2', 'newhorizons', 'parker', 'juno', 'europaclipper', 'psyche', 'juice', 'jwst'];
+    const probesOk = probeIds.filter((id) => fullSt.probes[id]?.inCoverage && fullSt.probes[id]?.traj > 20);
+    check(
+      'All 9 deep-space probes live from JPL Horizons with trajectories',
+      probesOk.length === 9,
+      `${probesOk.length} / 9 live (Voyager 1: ${fullSt.probes.voyager1?.au} AU, ${fullSt.probes.voyager1?.kms} km/s)`,
+    );
+    const cometCount = Object.keys(fullSt.comets).length;
+    check(
+      'Real comets loaded (1P/Halley, 2P/Encke, 67P + live JPL SBDB active comets)',
+      cometCount >= 4 && !!fullSt.comets['comet-1p'] && !!fullSt.comets['comet-2p'] && !!fullSt.comets['comet-67p'],
+      `${cometCount} comets active`,
+    );
+
+    // Measure sustained 60fps smoothness while belts + comets + probes + corona render
+    const perf = await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const deltas = [];
+          let prev = performance.now();
+          const end = prev + 1800;
+          const step = (now) => {
+            deltas.push(now - prev);
+            prev = now;
+            if (now < end) requestAnimationFrame(step);
+            else {
+              const sorted = [...deltas].sort((a, b) => a - b);
+              const med = sorted[Math.floor(sorted.length / 2)] || 16.67;
+              resolve({ frames: deltas.length, medianMs: med, fps: 1000 / med });
+            }
+          };
+          requestAnimationFrame(step);
+        }),
+    );
+    check('60fps performance with all new layers active', perf.fps >= 55, `${perf.fps.toFixed(1)} fps median (${perf.medianMs.toFixed(2)} ms/frame over ${perf.frames} frames)`);
+
+    // Kuiper Belt wide view (EN)
+    await page.locator('.solar-vpill[data-view="kuiper"]').click();
+    await flightDone(page, 'system');
+    await sleep(900);
+    await page.screenshot({ path: path.join(outDir, 'en-desktop-belts-kuiper.png') });
+
+    // Comet with real anti-solar ion & dust tail (2P/Encke — diving toward perihelion!)
+    await page.locator('.solar-rail [data-body="comet-2p"]').click();
+    await flightDone(page, 'comet-2p');
+    await sleep(900);
+    const cometCheck = await page.evaluate(() => {
+      const cv = window.__solar.scene.cometNodes.get('comet-2p');
+      if (!cv) return null;
+      const e = cv.ionTail.matrix.elements;
+      const tx = e[0], ty = e[1], tz = e[2];
+      const tl = Math.hypot(tx, ty, tz) || 1;
+      const wl = cv.world.length() || 1;
+      const dotAntiSun = (tx * cv.world.x + ty * cv.world.y + tz * cv.world.z) / (tl * wl);
+      return { tailVisible: cv.ionTail.visible && cv.dustTail.visible, dotAntiSun, activity: cv.activity, title: document.querySelector('.solar-dossier .title')?.textContent };
+    });
+    check(
+      'Comet 2P/Encke ion & dust tails point strictly away from the Sun',
+      cometCheck?.tailVisible && cometCheck.dotAntiSun > 0.99,
+      `dot(tail, antiSun) = ${cometCheck?.dotAntiSun?.toFixed(4)}, activity ${cometCheck?.activity?.toFixed(2)}`,
+    );
+    await page.screenshot({ path: path.join(outDir, 'en-desktop-comet-tail.png') });
+
+    // Voyager 1 dossier + NASA GLB model + live AU / light-time / speed (EN)
+    await page.locator('.solar-rail [data-body="voyager1"]').click();
+    await flightDone(page, 'voyager1');
+    await page.waitForFunction(() => window.__solar.stats().probes.voyager1.glb === 'ready', null, { timeout: 15000 }).catch(() => {});
+    await sleep(1000);
+    const v1 = await page.evaluate(() => {
+      const s = window.__solar.stats();
+      const txt = document.querySelector('.solar-dossier')?.textContent || '';
+      return { au: s.probes.voyager1.au, kms: s.probes.voyager1.kms, glb: s.probes.voyager1.glb, helioA: s.heliosphereAlpha, hasAu: /AU/.test(txt), hasMin: /min/.test(txt), hasKms: /km\/s/.test(txt) };
+    });
+    check(
+      'Voyager 1 dossier (EN): real AU, light-time (min), speed, NASA GLB model',
+      v1.au > 150 && v1.kms > 10 && v1.hasAu && v1.hasMin && v1.hasKms && v1.glb === 'ready',
+      `${v1.au} AU, ${v1.kms} km/s, GLB ${v1.glb}, heliosphere alpha ${v1.helioA.toFixed(2)}`,
+    );
+    await page.screenshot({ path: path.join(outDir, 'en-desktop-voyager1.png') });
+
+    // Heliopause / Heliosphere boundary view (EN)
+    await page.locator('.solar-vpill[data-view="heliosphere"]').click();
+    await flightDone(page, 'system');
+    await sleep(1000);
+    const helioAlphaEn = await page.evaluate(() => window.__solar.stats().heliosphereAlpha);
+    check('Heliopause (Heliosphere boundary) visible when zoomed out', helioAlphaEn > 0.5, `alpha ${helioAlphaEn.toFixed(2)}`);
+    await page.screenshot({ path: path.join(outDir, 'en-desktop-heliopause.png') });
+
+    // Sun live plasma/corona + NASA SDO AIA 171 Å live imagery (EN)
+    await page.locator('.solar-rail [data-body="sun"]').click();
+    await flightDone(page, 'sun');
+    await page.locator('.solar-sdo-btn[data-sdo="0171"]').click();
+    await page.waitForFunction(() => window.__solar.scene.nodes.get('sun').mat.uniforms.hasSdo.value === 1, null, { timeout: 15000 }).catch(() => {});
+    await sleep(1000);
+    const sdoOk = await page.evaluate(() => window.__solar.scene.nodes.get('sun').mat.uniforms.hasSdo.value === 1);
+    check('Sun live plasma/corona shader + live NASA SDO AIA 171 Å projection', sdoOk);
+    await page.screenshot({ path: path.join(outDir, 'en-desktop-sun-sdo.png') });
+    await page.locator('.solar-sdo-btn[data-sdo="photo"]').click();
+    await sleep(300);
+
     // 3. Saturn close-up via the body index
     await page.locator('.solar-rail [data-body="saturn"]').click();
     await flightDone(page, 'saturn');
@@ -277,6 +393,35 @@ try {
     await flightDone(page, 'system');
     await sleep(1000);
     await page.screenshot({ path: path.join(outDir, 'az-desktop-overview.png') });
+
+    // AZ proof screenshots: Kuiper/Asteroid belts, Comet tail, Voyager 1 dossier, Heliopause
+    await page.waitForFunction(() => window.__solar?.stats()?.probes?.voyager1?.inCoverage && window.__solar?.stats()?.belts?.loaded, null, { timeout: 60000 });
+    await page.locator('.solar-vpill[data-view="kuiper"]').click();
+    await flightDone(page, 'system');
+    await sleep(900);
+    await page.screenshot({ path: path.join(outDir, 'az-desktop-belts-kuiper.png') });
+
+    await page.locator('.solar-rail [data-body="comet-2p"]').click();
+    await flightDone(page, 'comet-2p');
+    await sleep(900);
+    await page.screenshot({ path: path.join(outDir, 'az-desktop-comet-tail.png') });
+
+    await page.locator('.solar-rail [data-body="voyager1"]').click();
+    await flightDone(page, 'voyager1');
+    await page.waitForFunction(() => window.__solar.stats().probes.voyager1.glb === 'ready', null, { timeout: 15000 }).catch(() => {});
+    await sleep(1000);
+    const v1Az = await page.evaluate(() => {
+      const txt = document.querySelector('.solar-dossier')?.textContent || '';
+      return { ok: /AB/.test(txt) && /dəq/.test(txt) && /km\/san/.test(txt) && /Heliopauza/.test(txt) };
+    });
+    check('AZ: Voyager 1 dossier shows AB, işıq-dəqiqəsi (dəq), km/san and Heliopauza', v1Az.ok);
+    await page.screenshot({ path: path.join(outDir, 'az-desktop-voyager1.png') });
+
+    await page.locator('.solar-vpill[data-view="heliosphere"]').click();
+    await flightDone(page, 'system');
+    await sleep(900);
+    await page.screenshot({ path: path.join(outDir, 'az-desktop-heliopause.png') });
+
     check('No console errors (AZ desktop)', errors.length === 0, errors.slice(0, 5).join(' | '));
     await ctx.close();
   }

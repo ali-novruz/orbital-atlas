@@ -2,16 +2,27 @@
  * Solar System 3D scene: its own canvas and WebGL context (logarithmic depth for the 10⁻³ … 10⁷ unit range),
  * created when the mode opens and destroyed — context included — when it closes, so nothing it allocated
  * survives a round trip. The Earth renderer is parked (not rendered) while this one runs.
+ *
+ * Layers:
+ *  - Sun (animated 3D plasma/convection shader + volumetric corona streamers + live NASA SDO disc projection)
+ *  - 8 planets, 5 dwarf planets, 11 major moons (real ephemerides, IAU spin, rings, shadows)
+ *  - GPU-instanced small-body belts from 7,500 real JPL SBDB objects (Main Belt, Jupiter Trojans, Kuiper Belt)
+ *  - Real comets (1P/Halley, 2P/Encke, 67P + live active JPL SBDB comets) with physical anti-solar ion & dust tails
+ *  - 9 active deep-space probes (Voyager 1/2, New Horizons, Parker, Juno, Europa Clipper, Psyche, Juice, JWST)
+ *    with real JPL Horizons heliocentric state vectors, historical mission trajectories, and NASA GLB / PBR models
+ *  - Asymmetric Heliosphere (Termination Shock & Heliopause oriented along the interstellar wind apex)
  */
 import * as A from 'astronomy-engine-solar';
 import {
   ACESFilmicToneMapping,
   AdditiveBlending,
+  AmbientLight,
   BackSide,
   BufferAttribute,
   BufferGeometry,
   CanvasTexture,
   Color,
+  DirectionalLight,
   DoubleSide,
   Group,
   Line,
@@ -19,6 +30,7 @@ import {
   Matrix4,
   Mesh,
   PerspectiveCamera,
+  PlaneGeometry,
   Points,
   RingGeometry,
   Scene,
@@ -27,23 +39,83 @@ import {
   Sprite,
   SpriteMaterial,
   SRGBColorSpace,
-  type Texture,
+  Texture,
   Uniform,
   Vector3,
   Vector4,
   WebGLRenderer,
 } from 'three';
+import { SolarBelts, type BeltKind } from './belts';
 import { BODIES } from './catalog';
+import {
+  BASELINE_COMETS,
+  cometOrbitPath,
+  createCometVisual,
+  disposeCometSharedAssets,
+  disposeCometVisual,
+  updateCometVisual,
+  type CometRecord,
+  type CometVisual,
+} from './comets';
 import { daysJ2000, orbitPath, orientation, relativePosition } from './ephem';
+import { HeliosphereLayer } from './heliosphere';
 import { LOOK, type BodyLook } from './look';
+import { disposeObject3D, SolarModelManager } from './models';
+import {
+  PROBE_BY_ID,
+  PROBES_CATALOG,
+  sampleHelioTrack,
+  sampleMissionTraj,
+  type LiveProbeData,
+  type ProbeCatalogEntry,
+  type ProbeId,
+  type SolarProbesResponse,
+} from './probes';
 import { easeInOut, helioDistAt, moonDistAt, radiusAt } from './scale';
-import { MARKER_FS, MARKER_VS, PLANET_FS, PLANET_VS, RING_FS, RING_VS, SKY_FS, SKY_VS, SUN_FS } from './shaders';
+import {
+  CORONA_FS,
+  CORONA_VS,
+  MARKER_FS,
+  MARKER_VS,
+  PLANET_FS,
+  PLANET_VS,
+  RING_FS,
+  RING_VS,
+  SKY_FS,
+  SKY_VS,
+  SUN_FS,
+} from './shaders';
 import { EARTH_CLOUDS, SATURN_RING, SKY_MAP, TEX, TexLoader, uranusRingTexture } from './textures';
 import type { BodyDef, BodyId } from './types';
 
 const AU_KM = 149_597_870.7;
 const DEG = Math.PI / 180;
-export type FocusId = BodyId | 'system';
+const DAY_MS = 86_400_000;
+const TDB_MINUS_UTC_MS = 69_184;
+
+export type SdoChannelId = 'photo' | '0171' | '0193' | '0304' | '0131' | 'HMIIC' | 'HMIB';
+export type SolarLayerKey = BeltKind | 'comets' | 'probes' | 'heliosphere' | 'orbits';
+export type FocusId = BodyId | ProbeId | `comet-${string}` | 'system';
+
+export interface SdoChannelStatus {
+  channel: SdoChannelId;
+  loading: boolean;
+  ok: boolean;
+  stale: boolean;
+  fetchedAt: number | null;
+  error: string | null;
+  previewUrl: string | null;
+}
+
+const SDO_CORONA_TINTS: Record<SdoChannelId, [number, number, number]> = {
+  photo: [1.0, 0.52, 0.14],
+  '0171': [1.0, 0.72, 0.2],
+  '0193': [0.95, 0.56, 0.22],
+  '0304': [1.0, 0.26, 0.08],
+  '0131': [0.22, 0.85, 0.92],
+  HMIIC: [1.0, 0.65, 0.25],
+  HMIB: [0.68, 0.78, 0.95],
+};
 
 interface BodyNode {
   def: BodyDef;
@@ -79,16 +151,35 @@ interface BodyNode {
   onScreen: boolean;
 }
 
+export interface ProbeNode {
+  spec: ProbeCatalogEntry;
+  live: LiveProbeData | null;
+  group: Group;
+  modelRoot: Group | null;
+  glbState: 'none' | 'loading' | 'ready' | 'failed';
+  trajLine: Line | null;
+  trajMat: LineBasicMaterial | null;
+  trajBuiltS: number;
+  posKm: Vector3;
+  velKmS: Vector3;
+  world: Vector3;
+  inCoverage: boolean;
+  inLiveTrack: boolean;
+  label: HTMLButtonElement;
+  sx: number;
+  sy: number;
+  depth: number;
+  rpx: number;
+  onScreen: boolean;
+}
+
 interface Flight {
-  /** Start body, or null when the flight was re-aimed mid-air (then it starts from `fromPoint`). */
   from: FocusId | null;
   fromPoint: Vector3 | null;
   to: FocusId;
   t: number;
   dur: number;
-  /** Start distance: relative to the start body's reference length (so a scale change keeps it), or absolute. */
   d0k: number;
-  /** Wheel / pinch during the flight scales the whole approach. */
   zoomK: number;
   az0: number;
   el0: number;
@@ -98,11 +189,11 @@ interface Flight {
 }
 
 export interface SolarSceneHooks {
-  /** A body was picked (click / list) or the camera arrived at one. */
   onFocus(id: FocusId): void;
-  /** `what` = body id, optionally + ' ring' / ' clouds' / ' (4K)'; or 'sky'. */
   onError(what: string, message: string): void;
-  labelText(id: BodyId): string;
+  labelText(id: Exclude<FocusId, 'system'>): string;
+  heliosphereLabels(): { heliopause: string; shock: string };
+  onSdoStatus?(status: SdoChannelStatus): void;
 }
 
 export const solarStats = { contexts: 0, live: 0 };
@@ -110,7 +201,9 @@ export const solarStats = { contexts: 0, live: 0 };
 const vTmp = new Vector3();
 const vTmp2 = new Vector3();
 const vTmp3 = new Vector3();
+const vTmp4 = new Vector3();
 const mTmp = new Matrix4();
+const mInv = new Matrix4();
 
 export class SolarScene {
   readonly canvas: HTMLCanvasElement;
@@ -119,6 +212,20 @@ export class SolarScene {
   scene = new Scene();
   camera: PerspectiveCamera;
   nodes = new Map<BodyId, BodyNode>();
+  probeNodes = new Map<ProbeId, ProbeNode>();
+  cometNodes = new Map<string, CometVisual>();
+  belts: SolarBelts;
+  heliosphere: HeliosphereLayer;
+  models: SolarModelManager;
+  readonly layers: Record<SolarLayerKey, boolean> = {
+    mainBelt: true,
+    trojans: true,
+    kuiper: true,
+    comets: true,
+    probes: true,
+    heliosphere: true,
+    orbits: true,
+  };
   /** 0 = visual scale … 1 = true scale (eased). */
   s = 0;
   private sFrom = 0;
@@ -134,17 +241,24 @@ export class SolarScene {
   private el = 0.55;
   private dist = 1;
   private flight: Flight | null = null;
-  /** Where the camera is looking this frame (a body, or a point between two during a flight). */
   private curTarget = new Vector3();
   private loader: TexLoader;
   private sphere = new SphereGeometry(1, 96, 48);
   private sky!: Mesh;
   private glow!: Sprite;
-  /** Screen-space dots so bodies smaller than a few pixels (most of them, at true scale) stay visible. */
+  private corona!: Mesh;
+  private coronaMat!: ShaderMaterial;
+  private probeLight!: DirectionalLight;
+  private probeAmb!: AmbientLight;
   private markers!: Points;
   private markerOrder: BodyNode[] = [];
+  private probeMarkers!: Points;
+  private probeOrder: ProbeNode[] = [];
+  private helioLabelEl!: HTMLDivElement;
+  private shockLabelEl!: HTMLDivElement;
   private raf = 0;
   private last = performance.now();
+  private elapsedSec = 0;
   private disposed = false;
   private offs: (() => void)[] = [];
   private orbitCursor = 0;
@@ -152,14 +266,18 @@ export class SolarScene {
   private hiMax: number;
   private reduced: boolean;
   private errorsShown = new Set<string>();
-  selected: BodyId | null = null;
-  /** Screen rects of the UI panels (labels never sit under them); set by mode.ts. */
+  private sdoChannel: SdoChannelId = 'photo';
+  private sdoTextures = new Map<SdoChannelId, Texture>();
+  private sdoBlobUrls = new Map<SdoChannelId, string>();
+  private sdoAbort: AbortController | null = null;
+  selected: Exclude<FocusId, 'system'> | null = null;
   blockers: DOMRect[] = [];
-  /** Pixels of each screen edge covered by UI: bodies are centred and fitted in the rest (eased view offset). */
   insets = { top: 0, bottom: 0, left: 0, right: 0 };
   private ins = { top: 0, bottom: 0, left: 0, right: 0 };
   private shiftX = 0;
   private shiftY = 0;
+  /** Smoothed FPS estimate for QA/telemetry. */
+  fps = 60;
 
   constructor(
     host: HTMLElement,
@@ -174,7 +292,14 @@ export class SolarScene {
     this.labelsEl.className = 'solar-labels';
     host.append(this.canvas, this.labelsEl);
     try {
-      this.renderer = new WebGLRenderer({ canvas: this.canvas, antialias: true, logarithmicDepthBuffer: true, powerPreference: 'high-performance', alpha: false, stencil: false });
+      this.renderer = new WebGLRenderer({
+        canvas: this.canvas,
+        antialias: true,
+        logarithmicDepthBuffer: true,
+        powerPreference: 'high-performance',
+        alpha: false,
+        stencil: false,
+      });
     } catch (e) {
       this.canvas.remove();
       this.labelsEl.remove();
@@ -190,6 +315,9 @@ export class SolarScene {
     this.camera = new PerspectiveCamera(40, 1, 0.01, 1e9);
     this.loader = new TexLoader(this.renderer, opts.lite ? 2048 : 4096);
     this.hiMax = opts.lite ? 0 : 2;
+    this.belts = new SolarBelts(opts.lite, undefined, (msg) => this.fail('belts', new Error(msg)));
+    this.heliosphere = new HeliosphereLayer();
+    this.models = new SolarModelManager(this.renderer);
     this.build();
     this.resize();
     this.bindInput();
@@ -201,7 +329,14 @@ export class SolarScene {
   // ------------------------------------------------------------ building ----
   private build() {
     // Starry background: NASA SVS Deep Star Maps (already in the HTTP cache from the Earth view).
-    const skyMat = new ShaderMaterial({ vertexShader: SKY_VS, fragmentShader: SKY_FS, side: BackSide, depthWrite: false, depthTest: false, uniforms: { map: new Uniform(null), gain: new Uniform(0.5) } });
+    const skyMat = new ShaderMaterial({
+      vertexShader: SKY_VS,
+      fragmentShader: SKY_FS,
+      side: BackSide,
+      depthWrite: false,
+      depthTest: false,
+      uniforms: { map: new Uniform(null), gain: new Uniform(0.5) },
+    });
     this.sky = new Mesh(new SphereGeometry(1e7, 64, 32), skyMat);
     this.sky.renderOrder = -10;
     this.sky.frustumCulled = false;
@@ -216,25 +351,69 @@ export class SolarScene {
       (e) => this.fail('sky', e),
     );
 
+    // Subtle PBR lights for 3D spacecraft models and comet nuclei (planets use custom ShaderMaterial)
+    this.probeLight = new DirectionalLight(0xfff5e4, 2.8);
+    this.probeAmb = new AmbientLight(0x3a4d6e, 0.85);
+    this.scene.add(this.probeLight, this.probeAmb);
+
     for (const def of BODIES) this.addBody(def);
 
-    // Sun glow (additive sprite; never smaller than a few % of the view so the Sun stays a star at true scale).
+    // Animated volumetric Solar Corona billboard (streamers + plasma halo)
+    this.coronaMat = new ShaderMaterial({
+      vertexShader: CORONA_VS,
+      fragmentShader: CORONA_FS,
+      transparent: true,
+      depthWrite: false,
+      blending: AdditiveBlending,
+      uniforms: {
+        time: new Uniform(0),
+        tint: new Uniform(new Color(1.0, 0.56, 0.18)),
+        intensity: new Uniform(1.0),
+      },
+    });
+    this.corona = new Mesh(new PlaneGeometry(2, 2), this.coronaMat);
+    this.corona.frustumCulled = false;
+    this.corona.renderOrder = 4;
+    this.scene.add(this.corona);
+
+    // Distant star glow (additive sprite so the Sun stays visible as a star at true scale).
     const c = document.createElement('canvas');
     c.width = c.height = 256;
     const g = c.getContext('2d')!;
     const grd = g.createRadialGradient(128, 128, 0, 128, 128, 128);
-    grd.addColorStop(0, 'rgba(255,240,215,1)');
-    grd.addColorStop(0.12, 'rgba(255,214,150,0.55)');
-    grd.addColorStop(0.35, 'rgba(255,170,90,0.12)');
+    grd.addColorStop(0, 'rgba(255,240,215,0.95)');
+    grd.addColorStop(0.14, 'rgba(255,214,150,0.45)');
+    grd.addColorStop(0.38, 'rgba(255,170,90,0.10)');
     grd.addColorStop(1, 'rgba(255,150,70,0)');
     g.fillStyle = grd;
     g.fillRect(0, 0, 256, 256);
     const gt = new CanvasTexture(c);
     gt.colorSpace = SRGBColorSpace;
-    this.glow = new Sprite(new SpriteMaterial({ map: gt, blending: AdditiveBlending, depthWrite: false, transparent: true, color: new Color(1.6, 1.4, 1.2) }));
+    this.glow = new Sprite(new SpriteMaterial({ map: gt, blending: AdditiveBlending, depthWrite: false, transparent: true, color: new Color(1.3, 1.15, 1.0) }));
     this.glow.renderOrder = 5;
     this.scene.add(this.glow);
 
+    // GPU-instanced small-body belts & Heliosphere
+    this.scene.add(this.belts.group);
+    this.belts.startLoad();
+    this.scene.add(this.heliosphere.group);
+
+    // Heliosphere annotation labels (shown when zoomed out to interstellar distances)
+    this.helioLabelEl = document.createElement('div');
+    this.helioLabelEl.className = 'solar-helio-lbl';
+    this.helioLabelEl.hidden = true;
+    this.shockLabelEl = document.createElement('div');
+    this.shockLabelEl.className = 'solar-helio-lbl shock';
+    this.shockLabelEl.hidden = true;
+    this.labelsEl.append(this.helioLabelEl, this.shockLabelEl);
+
+    // Baseline featured comets (Halley, Encke, 67P); refreshed + expanded when /api/solar-comets arrives
+    this.setCometsData(BASELINE_COMETS);
+
+    // All 9 deep-space probes (trajectories & positions arrive from /api/solar-probes)
+    for (const spec of PROBES_CATALOG) this.addProbe(spec);
+
+    // Body screen-space dots
     this.markerOrder = [...this.nodes.values()].filter((n) => n.def.kind !== 'star');
     const m = this.markerOrder.length;
     const mg = new BufferGeometry();
@@ -242,17 +421,263 @@ export class SolarScene {
     const col = new Float32Array(m * 3);
     const size = new Float32Array(m);
     this.markerOrder.forEach((n, i) => {
-      const c = new Color(n.look.swatch);
-      col.set([c.r, c.g, c.b], i * 3);
+      const col3 = new Color(n.look.swatch);
+      col.set([col3.r, col3.g, col3.b], i * 3);
       size[i] = n.def.kind === 'planet' ? 5.5 : n.def.kind === 'dwarf' ? 4.2 : 3.4;
     });
     mg.setAttribute('color', new BufferAttribute(col, 3));
     mg.setAttribute('size', new BufferAttribute(size, 1));
     mg.setAttribute('alpha', new BufferAttribute(new Float32Array(m), 1));
-    this.markers = new Points(mg, new ShaderMaterial({ vertexShader: MARKER_VS, fragmentShader: MARKER_FS, transparent: true, depthWrite: false, uniforms: { pixelRatio: new Uniform(this.renderer.getPixelRatio()) } }));
+    this.markers = new Points(
+      mg,
+      new ShaderMaterial({
+        vertexShader: MARKER_VS,
+        fragmentShader: MARKER_FS,
+        transparent: true,
+        depthWrite: false,
+        uniforms: { pixelRatio: new Uniform(this.renderer.getPixelRatio()) },
+      }),
+    );
     this.markers.frustumCulled = false;
     this.markers.renderOrder = 4;
     this.scene.add(this.markers);
+
+    // Deep-space probe beacon dots
+    this.probeOrder = [...this.probeNodes.values()];
+    const pm = this.probeOrder.length;
+    const pg = new BufferGeometry();
+    pg.setAttribute('position', new BufferAttribute(new Float32Array(pm * 3), 3));
+    const pcol = new Float32Array(pm * 3);
+    const psize = new Float32Array(pm);
+    this.probeOrder.forEach((p, i) => {
+      const col3 = new Color(p.spec.swatch);
+      pcol.set([col3.r, col3.g, col3.b], i * 3);
+      psize[i] = 6.2;
+    });
+    pg.setAttribute('color', new BufferAttribute(pcol, 3));
+    pg.setAttribute('size', new BufferAttribute(psize, 1));
+    pg.setAttribute('alpha', new BufferAttribute(new Float32Array(pm), 1));
+    this.probeMarkers = new Points(
+      pg,
+      new ShaderMaterial({
+        vertexShader: MARKER_VS,
+        fragmentShader: MARKER_FS,
+        transparent: true,
+        depthWrite: false,
+        uniforms: { pixelRatio: new Uniform(this.renderer.getPixelRatio()) },
+      }),
+    );
+    this.probeMarkers.frustumCulled = false;
+    this.probeMarkers.renderOrder = 6;
+    this.scene.add(this.probeMarkers);
+  }
+
+  private addProbe(spec: ProbeCatalogEntry) {
+    const group = new Group();
+    group.name = `probe-${spec.id}`;
+    group.visible = false;
+    this.scene.add(group);
+    const label = this.makeGenericLabel(spec.id, 'probe', spec.swatch);
+    const node: ProbeNode = {
+      spec,
+      live: null,
+      group,
+      modelRoot: null,
+      glbState: 'none',
+      trajLine: null,
+      trajMat: null,
+      trajBuiltS: -1,
+      posKm: new Vector3(),
+      velKmS: new Vector3(),
+      world: new Vector3(),
+      inCoverage: false,
+      inLiveTrack: false,
+      label,
+      sx: 0,
+      sy: 0,
+      depth: 0,
+      rpx: 0,
+      onScreen: false,
+    };
+    this.probeNodes.set(spec.id, node);
+  }
+
+  /** Populate live JPL Horizons ephemerides & mission trajectories for all 9 probes. */
+  setProbesData(data: SolarProbesResponse) {
+    if (this.disposed) return;
+    for (const live of data.probes) {
+      const node = this.probeNodes.get(live.id);
+      if (!node) continue;
+      node.live = live;
+      // Rebuild mission trajectory line
+      if (node.trajLine) {
+        this.scene.remove(node.trajLine);
+        node.trajLine.geometry.dispose();
+        node.trajMat?.dispose();
+        node.trajLine = null;
+        node.trajMat = null;
+      }
+      if (live.traj && live.traj.t.length >= 2) {
+        const n = live.traj.t.length;
+        const geo = new BufferGeometry();
+        geo.setAttribute('position', new BufferAttribute(new Float32Array(n * 3), 3));
+        const mat = new LineBasicMaterial({
+          color: node.spec.trajColor,
+          transparent: true,
+          opacity: 0.42,
+          depthWrite: false,
+        });
+        const line = new Line(geo, mat);
+        line.frustumCulled = false;
+        this.scene.add(line);
+        node.trajLine = line;
+        node.trajMat = mat;
+        node.trajBuiltS = -1;
+      }
+    }
+    this.updateProbes();
+  }
+
+  /** Populate / refresh comets (1P/Halley, 2P/Encke, 67P + live active JPL SBDB comets). */
+  setCometsData(records: CometRecord[]) {
+    if (this.disposed) return;
+    const incomingIds = new Set(records.map((r) => r.id));
+    // Remove comets no longer in set (unless currently focused)
+    for (const [id, cv] of this.cometNodes) {
+      if (!incomingIds.has(id) && id !== this.selected) {
+        this.scene.remove(cv.group, cv.orbit);
+        disposeCometVisual(cv);
+        this.cometNodes.delete(id);
+      }
+    }
+    for (const rec of records) {
+      const existing = this.cometNodes.get(rec.id);
+      if (existing) {
+        existing.rec = rec;
+        existing.orbitKm = cometOrbitPath(rec, 260);
+        existing.orbitBuiltS = -1;
+        existing.label.querySelector('span')!.textContent = this.hooks.labelText(rec.id as `comet-${string}`);
+        continue;
+      }
+      const label = this.makeGenericLabel(rec.id as `comet-${string}`, 'comet', rec.featured ? '#7ce0ff' : '#8bc4e0');
+      const cv = createCometVisual(rec, label);
+      this.scene.add(cv.group, cv.orbit);
+      this.cometNodes.set(rec.id, cv);
+    }
+    this.updateComets();
+  }
+
+  /** Switch the Sun's live NASA SDO wavelength channel ('photo' = natural photosphere + plasma). */
+  setSunSdoChannel(ch: SdoChannelId) {
+    if (this.disposed) return;
+    this.sdoChannel = ch;
+    const sun = this.nodes.get('sun')!;
+    const tint = SDO_CORONA_TINTS[ch];
+    (sun.mat.uniforms.coronaTint.value as Vector3).set(tint[0], tint[1], tint[2]);
+    (this.coronaMat.uniforms.tint.value as Color).setRGB(tint[0], tint[1], tint[2]);
+
+    this.sdoAbort?.abort();
+    this.sdoAbort = null;
+
+    if (ch === 'photo') {
+      sun.mat.uniforms.hasSdo.value = 0;
+      this.hooks.onSdoStatus?.({ channel: ch, loading: false, ok: true, stale: false, fetchedAt: null, error: null, previewUrl: null });
+      return;
+    }
+
+    const cached = this.sdoTextures.get(ch);
+    if (cached) {
+      sun.mat.uniforms.sdoMap.value = cached;
+      sun.mat.uniforms.hasSdo.value = 1;
+    }
+
+    const ctrl = new AbortController();
+    this.sdoAbort = ctrl;
+    const url = `/api/sun-${ch}`;
+    const existingPreview = this.sdoBlobUrls.get(ch) ?? null;
+    this.hooks.onSdoStatus?.({ channel: ch, loading: true, ok: !!cached, stale: false, fetchedAt: null, error: null, previewUrl: existingPreview });
+
+    void (async () => {
+      try {
+        const r = await fetch(url, { signal: ctrl.signal });
+        if (!r.ok) {
+          const j = await r.json().catch(() => ({}));
+          throw new Error(j.error ?? `HTTP ${r.status}`);
+        }
+        const fetchedAt = Number(r.headers.get('X-Fetched-At')) || null;
+        const stale = r.headers.get('X-Stale') === '1';
+        const upErr = r.headers.get('X-Upstream-Error');
+        const errText = upErr ? decodeURIComponent(upErr) : null;
+        const blob = await r.blob();
+        const bmp = await createImageBitmap(blob, { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+        if (this.disposed || ctrl.signal.aborted) {
+          bmp.close();
+          return;
+        }
+        const tex = new Texture(bmp as unknown as HTMLImageElement);
+        tex.flipY = false;
+        tex.colorSpace = SRGBColorSpace;
+        tex.needsUpdate = true;
+        this.renderer.initTexture(tex);
+        bmp.close();
+        const prev = this.sdoTextures.get(ch);
+        if (prev) prev.dispose();
+        this.sdoTextures.set(ch, tex);
+        const prevUrl = this.sdoBlobUrls.get(ch);
+        if (prevUrl) URL.revokeObjectURL(prevUrl);
+        const objUrl = URL.createObjectURL(blob);
+        this.sdoBlobUrls.set(ch, objUrl);
+        if (this.sdoChannel === ch) {
+          sun.mat.uniforms.sdoMap.value = tex;
+          sun.mat.uniforms.hasSdo.value = 1;
+          this.hooks.onSdoStatus?.({ channel: ch, loading: false, ok: true, stale, fetchedAt, error: errText, previewUrl: objUrl });
+        }
+      } catch (e: any) {
+        if (this.disposed || e?.name === 'AbortError') return;
+        const msg = String(e?.message ?? e);
+        if (this.sdoChannel === ch) {
+          if (!this.sdoTextures.has(ch)) sun.mat.uniforms.hasSdo.value = 0;
+          this.hooks.onSdoStatus?.({ channel: ch, loading: false, ok: false, stale: false, fetchedAt: null, error: msg, previewUrl: this.sdoBlobUrls.get(ch) ?? null });
+        }
+      }
+    })();
+  }
+
+  get sunSdoChannel(): SdoChannelId {
+    return this.sdoChannel;
+  }
+
+  setLayer(key: SolarLayerKey, on: boolean) {
+    this.layers[key] = on;
+    if (key === 'mainBelt' || key === 'trojans' || key === 'kuiper') this.belts.setVisible(key, on);
+    if (key === 'heliosphere') this.heliosphere.enabled = on;
+  }
+
+  private ensureProbeModel(p: ProbeNode) {
+    if (p.modelRoot) return;
+    // Always show crisp engineering procedural model immediately
+    p.modelRoot = this.models.buildProcedural(p.spec.id);
+    p.group.add(p.modelRoot);
+    // Stream official NASA GLB if available
+    if (p.spec.glbUrl && p.glbState === 'none') {
+      p.glbState = 'loading';
+      this.models.loadGlb(p.spec.id).then(
+        (glb) => {
+          if (this.disposed || !glb) return;
+          if (p.modelRoot) {
+            p.group.remove(p.modelRoot);
+            disposeObject3D(p.modelRoot);
+          }
+          p.modelRoot = glb;
+          p.group.add(glb);
+          p.glbState = 'ready';
+        },
+        (e) => {
+          p.glbState = 'failed';
+          console.warn(`[solar] GLB for ${p.spec.id} fell back to procedural:`, e);
+        },
+      );
+    }
   }
 
   /** Dots fade out as a body's own disc grows past a few pixels. */
@@ -264,11 +689,22 @@ export class SolarScene {
       pos.setXYZ(i, n.world.x, n.world.y, n.world.z);
       const fade = 1 - Math.min(1, Math.max(0, (n.rpx - 1.5) / 3));
       let a = fade * (n.def.id === this.selected ? 1 : 0.9);
-      if (n.def.kind === 'moon' && n.label.hidden && n.def.id !== this.selected) a = 0; // folded into its planet
+      if (n.def.kind === 'moon' && n.label.hidden && n.def.id !== this.selected) a = 0;
       al.setX(i, a);
     });
     pos.needsUpdate = true;
     al.needsUpdate = true;
+
+    const pg = this.probeMarkers.geometry;
+    const ppos = pg.getAttribute('position') as BufferAttribute;
+    const pal = pg.getAttribute('alpha') as BufferAttribute;
+    this.probeOrder.forEach((p, i) => {
+      ppos.setXYZ(i, p.world.x, p.world.y, p.world.z);
+      const showDot = this.layers.probes && p.inCoverage && (p.spec.id !== this.selected || !p.modelRoot);
+      pal.setX(i, showDot ? (p.spec.id === this.selected ? 1 : 0.92) : 0);
+    });
+    ppos.needsUpdate = true;
+    pal.needsUpdate = true;
   }
 
   private addBody(def: BodyDef) {
@@ -298,6 +734,13 @@ export class SolarScene {
         occluder: new Uniform(new Vector4()),
         cloudMode: new Uniform(0),
         time: new Uniform(0),
+        // Sun live SDO + corona uniforms
+        sdoMap: new Uniform(null),
+        hasSdo: new Uniform(0),
+        sdoRight: new Uniform(new Vector3(1, 0, 0)),
+        sdoUp: new Uniform(new Vector3(0, 1, 0)),
+        sdoFwd: new Uniform(new Vector3(0, 0, 1)),
+        coronaTint: new Uniform(new Vector3(1.0, 0.52, 0.14)),
       },
     });
     const mesh = new Mesh(this.sphere, mat);
@@ -325,7 +768,7 @@ export class SolarScene {
       baseState: 'none',
       hiState: 'none',
       hiUsedAt: 0,
-      label: this.makeLabel(def),
+      label: this.makeGenericLabel(def.id, def.kind, look.swatch),
       sx: 0,
       sy: 0,
       depth: 0,
@@ -381,7 +824,13 @@ export class SolarScene {
     }
 
     if (look.clouds) {
-      const cmat = new ShaderMaterial({ vertexShader: PLANET_VS, fragmentShader: PLANET_FS, transparent: true, depthWrite: false, uniforms: { ...mat.uniforms, map: new Uniform(null), hasMap: new Uniform(1), cloudMode: new Uniform(1), atmo: new Uniform(0), hasRing: new Uniform(0) } });
+      const cmat = new ShaderMaterial({
+        vertexShader: PLANET_VS,
+        fragmentShader: PLANET_FS,
+        transparent: true,
+        depthWrite: false,
+        uniforms: { ...mat.uniforms, map: new Uniform(null), hasMap: new Uniform(1), cloudMode: new Uniform(1), atmo: new Uniform(0), hasRing: new Uniform(0) },
+      });
       const clouds = new Mesh(this.sphere, cmat);
       clouds.scale.setScalar(1.008);
       clouds.visible = false;
@@ -390,7 +839,12 @@ export class SolarScene {
     }
 
     if (!isSun) {
-      const orbitMat = new LineBasicMaterial({ color: def.kind === 'moon' ? 0x8fa2bd : def.kind === 'dwarf' ? 0x9c8f7a : 0xa9b6c8, transparent: true, opacity: 0.3, depthWrite: false });
+      const orbitMat = new LineBasicMaterial({
+        color: def.kind === 'moon' ? 0x8fa2bd : def.kind === 'dwarf' ? 0x9c8f7a : 0xa9b6c8,
+        transparent: true,
+        opacity: 0.3,
+        depthWrite: false,
+      });
       const n = def.kind === 'moon' ? 180 : 360;
       const geo = new BufferGeometry();
       geo.setAttribute('position', new BufferAttribute(new Float32Array((n + 1) * 3), 3));
@@ -403,18 +857,18 @@ export class SolarScene {
     this.nodes.set(def.id, node);
   }
 
-  private makeLabel(def: BodyDef): HTMLButtonElement {
+  private makeGenericLabel(id: Exclude<FocusId, 'system'>, kind: string, swatch: string): HTMLButtonElement {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = `solar-lbl k-${def.kind}`;
-    b.dataset.body = def.id;
-    b.style.setProperty('--c', LOOK[def.id].swatch);
+    b.className = `solar-lbl k-${kind}`;
+    b.dataset.body = id;
+    b.style.setProperty('--c', swatch);
     b.innerHTML = '<i></i><span></span>';
-    b.querySelector('span')!.textContent = this.hooks.labelText(def.id);
+    b.querySelector('span')!.textContent = this.hooks.labelText(id);
     b.addEventListener('click', (e) => {
       e.stopPropagation();
-      this.flyTo(def.id);
-      this.hooks.onFocus(def.id);
+      this.flyTo(id);
+      this.hooks.onFocus(id);
     });
     this.labelsEl.append(b);
     return b;
@@ -422,6 +876,11 @@ export class SolarScene {
 
   relabel() {
     for (const n of this.nodes.values()) n.label.querySelector('span')!.textContent = this.hooks.labelText(n.def.id);
+    for (const p of this.probeNodes.values()) p.label.querySelector('span')!.textContent = this.hooks.labelText(p.spec.id);
+    for (const c of this.cometNodes.values()) c.label.querySelector('span')!.textContent = this.hooks.labelText(c.rec.id as `comet-${string}`);
+    const hl = this.hooks.heliosphereLabels();
+    this.helioLabelEl.textContent = hl.heliopause;
+    this.shockLabelEl.textContent = hl.shock;
   }
 
   private fail(what: string, e: unknown) {
@@ -468,7 +927,6 @@ export class SolarScene {
       }
       const hiUrl = TEX[id].hi;
       if (!hiUrl || this.hiMax === 0) continue;
-      // A 2K map covers the visible hemisphere at ≥ 1 texel / pixel until the disc is ~2 × 300 px wide.
       if (n.rpx > Math.min(300, minPx * 0.34)) {
         n.hiUsedAt = now;
         if (n.hiState === 'none') {
@@ -478,7 +936,7 @@ export class SolarScene {
             (t) => {
               if (this.disposed) return;
               if (n.hiState !== 'loading') {
-                this.loader.release(t); // evicted while it was on its way
+                this.loader.release(t);
                 return;
               }
               n.hi = t;
@@ -498,12 +956,11 @@ export class SolarScene {
   }
 
   private evictHi(keep: BodyNode) {
-    // loading ones count too, so two quick close-ups can't overshoot the budget
     const resident = [...this.nodes.values()].filter((m) => m !== keep && (m.hiState === 'ready' || m.hiState === 'loading')).sort((a, b) => a.hiUsedAt - b.hiUsedAt);
     while (resident.length >= this.hiMax) {
       const m = resident.shift()!;
       if (m.hiState === 'ready') this.dropHi(m);
-      else m.hiState = 'none'; // its load still lands: see the hiState check in wantTextures
+      else m.hiState = 'none';
     }
   }
 
@@ -534,13 +991,21 @@ export class SolarScene {
     }
   }
 
-  /** Length the camera distance is measured in, so a scale change keeps the same framing. */
-  private camRef(id: FocusId, s: number): number {
-    if (id === 'system') return helioDistAt(31 * AU_KM, s);
-    return radiusAt(this.nodes.get(id)!.def.phys.radiusKm, s);
+  private isProbeId(id: FocusId): id is ProbeId {
+    return PROBE_BY_ID.has(id as ProbeId);
+  }
+  private isCometId(id: FocusId): id is `comet-${string}` {
+    return typeof id === 'string' && id.startsWith('comet-');
   }
 
-  /** Camera distance that fits the body (rings included) — or Neptune's orbit — in the part of the screen the UI leaves free. */
+  private camRef(id: FocusId, s: number): number {
+    if (id === 'system') return helioDistAt(31 * AU_KM, s);
+    if (this.isProbeId(id)) return 1.0;
+    if (this.isCometId(id)) return 12.0 * (1 + s * 4);
+    const n = this.nodes.get(id as BodyId);
+    return n ? radiusAt(n.def.phys.radiusKm, s) : helioDistAt(31 * AU_KM, s);
+  }
+
   frameDist(id: FocusId): number {
     const w = innerWidth;
     const h = innerHeight;
@@ -549,16 +1014,25 @@ export class SolarScene {
     const visW = Math.max(140, w - this.insets.left - this.insets.right);
     const tan = Math.min((t * visH) / h, (t * visW) / h);
     if (id === 'system') return (helioDistAt(31 * AU_KM, this.s) * 0.75) / tan;
-    const R = radiusAt(this.nodes.get(id)!.def.phys.radiusKm, this.s);
-    const k = id === 'saturn' ? 2.1 : id === 'uranus' ? 1.65 : id === 'sun' ? 1.35 : 1.25;
+    if (this.isProbeId(id)) return 2.8 / tan;
+    if (this.isCometId(id)) {
+      const cv = this.cometNodes.get(id);
+      const rAu = cv ? cv.posKm.length() / AU_KM : 1.5;
+      const tailSpan = Math.max(18, helioDistAt((rAu + 0.36) * AU_KM, this.s) - helioDistAt(rAu * AU_KM, this.s));
+      return (tailSpan * 0.65) / tan;
+    }
+    const R = radiusAt(this.nodes.get(id as BodyId)!.def.phys.radiusKm, this.s);
+    const k = id === 'saturn' ? 2.1 : id === 'uranus' ? 1.65 : id === 'sun' ? 1.55 : 1.25;
     return (R * k) / tan;
   }
 
   // ------------------------------------------------------------- camera ----
-  /** Cinematic flight to a body (or the whole-system view). */
   flyTo(id: FocusId) {
     this.selected = id === 'system' ? null : id;
-    // Re-aimed mid-flight: start from exactly where the camera is looking now, so nothing jumps.
+    if (this.isProbeId(id)) {
+      const p = this.probeNodes.get(id);
+      if (p) this.ensureProbeModel(p);
+    }
     const midAir = !!this.flight;
     const from: FocusId | null = midAir ? null : this.focus;
     const p0 = midAir ? vTmp2.copy(this.curTarget) : this.focusPoint(this.focus, vTmp2.set(0, 0, 0));
@@ -566,11 +1040,11 @@ export class SolarScene {
     const d0 = this.dist;
     const d1 = this.frameDist(id);
     const sep = p0.distanceTo(p1);
-    const hump = from === id ? 0 : Math.max(0, Math.log(sep / Math.max(d0, d1))) * 0.55;
+    const hump = from === id ? 0 : Math.max(0, Math.log(Math.max(1e-3, sep / Math.max(d0, d1)))) * 0.45;
     const [az1, el1] = this.arrivalAngles(id);
     let dAz = az1 - this.az;
     dAz = Math.atan2(Math.sin(dAz), Math.cos(dAz));
-    const dur = this.reduced ? 0.001 : 2.2 + 0.45 * Math.min(4, Math.abs(Math.log(d1 / d0)) / 3 + hump);
+    const dur = this.reduced ? 0.001 : 2.1 + 0.4 * Math.min(4, Math.abs(Math.log(Math.max(1e-4, d1 / d0))) / 3 + hump);
     this.flight = {
       from,
       fromPoint: midAir ? p0.clone() : null,
@@ -587,11 +1061,53 @@ export class SolarScene {
     };
   }
 
-  /** Arrive ~40° off the Sun line, a little above the equator (rings: above the sunlit face of the ring plane). */
+  /** Jump camera to a wide interstellar view framing the Heliopause & Voyager 1/2. */
+  viewHeliosphere() {
+    this.layers.heliosphere = true;
+    this.heliosphere.enabled = true;
+    this.flyTo('system');
+    if (this.flight) {
+      this.flight.zoomK = 4.6;
+      this.flight.el1 = 0.58;
+    }
+  }
+
+  /** Jump camera to frame the Kuiper Belt (30–55 AU) cleanly. */
+  viewKuiperBelt() {
+    this.layers.kuiper = true;
+    this.belts.setVisible('kuiper', true);
+    this.flyTo('system');
+    if (this.flight) {
+      this.flight.zoomK = 1.78;
+      this.flight.el1 = 0.88;
+    }
+  }
+
   private arrivalAngles(id: FocusId): [number, number] {
     if (id === 'system') return [this.az, 0.95];
-    if (id === 'sun') return [this.az, 0.2];
-    const n = this.nodes.get(id)!;
+    if (id === 'sun') return [this.az, 0.22];
+    if (this.isProbeId(id)) {
+      const p = this.probeNodes.get(id)!;
+      if (p.world.lengthSq() > 1e-4) {
+        const toSun = vTmp.copy(p.world).negate().normalize();
+        const c = Math.cos(38 * DEG), s = Math.sin(38 * DEG);
+        const dir = vTmp2.set(toSun.x * c + toSun.z * s, 0.26, -toSun.x * s + toSun.z * c).normalize();
+        return [Math.atan2(dir.x, dir.z), Math.asin(Math.max(-1, Math.min(1, dir.y)))];
+      }
+      return [0.7, 0.3];
+    }
+    if (this.isCometId(id)) {
+      const cv = this.cometNodes.get(id);
+      if (cv && cv.world.lengthSq() > 1e-4) {
+        // Arrive ~72° off the Sun–comet line so the anti-solar ion & dust tails sweep broadside across the screen!
+        const anti = vTmp.copy(cv.world).normalize();
+        const c = Math.cos(72 * DEG), s = Math.sin(72 * DEG);
+        const dir = vTmp2.set(anti.x * c + anti.z * s, 0.36, -anti.x * s + anti.z * c).normalize();
+        return [Math.atan2(dir.x, dir.z), Math.asin(Math.max(-1, Math.min(1, dir.y)))];
+      }
+      return [0.8, 0.45];
+    }
+    const n = this.nodes.get(id as BodyId)!;
     const toSun = vTmp.copy(n.world).negate().normalize();
     const c = Math.cos(40 * DEG), s = Math.sin(40 * DEG);
     const dir = vTmp2.set(toSun.x * c + toSun.z * s, 0, -toSun.x * s + toSun.z * c).normalize();
@@ -606,18 +1122,29 @@ export class SolarScene {
   }
 
   private focusPoint(id: FocusId, out: Vector3): Vector3 {
-    return id === 'system' ? out.set(0, 0, 0) : out.copy(this.nodes.get(id)!.world);
+    if (id === 'system') return out.set(0, 0, 0);
+    if (this.isProbeId(id)) {
+      const p = this.probeNodes.get(id);
+      return p && p.inCoverage ? out.copy(p.world) : out.set(0, 0, 0);
+    }
+    if (this.isCometId(id)) {
+      const c = this.cometNodes.get(id);
+      return c ? out.copy(c.world) : out.set(0, 0, 0);
+    }
+    return out.copy(this.nodes.get(id as BodyId)!.world);
   }
 
   private minDist(): number {
     if (this.focus === 'system') return radiusAt(696_000, this.s) * 1.6;
-    const n = this.nodes.get(this.focus)!;
+    if (this.isProbeId(this.focus)) return 0.9;
+    if (this.isCometId(this.focus)) return 1.2;
+    const n = this.nodes.get(this.focus as BodyId)!;
     const k = n.def.phys.axesKm ? n.def.phys.axesKm[0] / n.def.phys.radiusKm : 1;
     return n.R * 1.12 * k;
   }
 
   private maxDist(): number {
-    return helioDistAt(110 * AU_KM, this.s) * 3;
+    return helioDistAt(460 * AU_KM, this.s) * 3.2;
   }
 
   private updateCamera(dt: number) {
@@ -633,7 +1160,7 @@ export class SolarScene {
       target.copy(a).lerp(b, e);
       const d0 = f.from ? f.d0k * this.camRef(f.from, this.s) : f.d0k;
       const d1 = this.frameDist(f.to) * f.zoomK;
-      d = Math.exp(Math.log(d0) + (Math.log(d1) - Math.log(d0)) * e + f.hump * Math.sin(Math.PI * e));
+      d = Math.exp(Math.log(Math.max(1e-4, d0)) + (Math.log(Math.max(1e-4, d1)) - Math.log(Math.max(1e-4, d0))) * e + f.hump * Math.sin(Math.PI * e));
       this.az = f.az0 + (f.az1 - f.az0) * e;
       this.el = f.el0 + (f.el1 - f.el0) * e;
       this.dist = d;
@@ -641,7 +1168,6 @@ export class SolarScene {
         this.focus = f.to;
         this.dist = d1;
         this.flight = null;
-        // a scale blend still running keeps this framing, measured against the body we arrived at
         if (this.sT < 1) this.sCamK = this.dist / this.camRef(this.focus, this.s);
       }
     } else {
@@ -655,7 +1181,6 @@ export class SolarScene {
     cam.position.set(target.x + d * ce * Math.sin(this.az), target.y + d * Math.sin(this.el), target.z + d * ce * Math.cos(this.az));
     cam.up.set(0, 1, 0);
     cam.lookAt(target);
-    // Near plane: a fraction of the distance to the closest surface (log depth handles the rest).
     let near = d;
     for (const n of this.nodes.values()) {
       const gap = cam.position.distanceTo(n.world) - n.R * 1.2;
@@ -663,7 +1188,6 @@ export class SolarScene {
     }
     cam.near = Math.min(10, Math.max(1e-5, near * 0.25));
     cam.far = 1e9;
-    // centre the view in the free part of the screen (eased so a panel opening glides the scene over)
     const ke = 1 - Math.exp(-dt * 5);
     for (const k of ['top', 'bottom', 'left', 'right'] as const) this.ins[k] += (this.insets[k] - this.ins[k]) * (dt > 0 ? ke : 1);
     this.shiftX = (this.ins.left - this.ins.right) / 2;
@@ -678,16 +1202,21 @@ export class SolarScene {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.frame);
     const now = performance.now();
-    const dt = Math.min(0.1, (now - this.last) / 1000);
+    const rawDt = Math.max(0.001, (now - this.last) / 1000);
+    this.fps = this.fps * 0.9 + Math.min(240, 1 / rawDt) * 0.1;
+    const dt = Math.min(0.1, rawDt);
     this.last = now;
+    if (!this.reduced) this.elapsedSec += dt;
     this.simMs += dt * 1000 * this.rate;
     if (this.sT < 1) {
       this.sT = Math.min(1, this.sT + dt / 2.6);
       this.s = this.sFrom + (this.sTo - this.sFrom) * easeInOut(this.sT);
     }
-    this.updateBodies();
+    const d = this.updateBodies();
+    this.updateProbes();
+    this.updateComets();
     this.updateCamera(dt);
-    this.updateUniforms();
+    this.updateUniforms(d);
     this.updateLabels();
     this.updateMarkers();
     this.wantTextures();
@@ -697,17 +1226,20 @@ export class SolarScene {
 
   start() {
     this.last = performance.now();
-    this.updateBodies();
+    this.relabel();
+    const d = this.updateBodies();
+    this.updateProbes();
+    this.updateComets();
     this.updateCamera(0);
+    this.updateUniforms(d);
     this.frame();
   }
 
-  private updateBodies() {
+  private updateBodies(): number {
     const date = new Date(this.simMs);
     const d = daysJ2000(date);
     const jm = A.JupiterMoons(date);
     const s = this.s;
-    // Sun-centred bodies first, then moons (they hang off their parent's position).
     for (const pass of [0, 1]) {
       for (const n of this.nodes.values()) {
         const def = n.def;
@@ -741,21 +1273,102 @@ export class SolarScene {
       }
     }
     this.updateOrbits(date, d);
+    return d;
   }
 
-  /** Orbit paths: re-sampled now and then (round-robin, one per frame), re-mapped whenever the scale moves. */
+  private updateProbes() {
+    const s = this.s;
+    const earth = this.nodes.get('earth');
+    const showLayer = this.layers.probes;
+    for (const p of this.probeNodes.values()) {
+      let ok = false;
+      let inLive = false;
+      if (p.live) {
+        if (sampleHelioTrack(p.live.track, this.simMs, p.posKm, p.velKmS)) {
+          ok = true;
+          inLive = true;
+        } else if (sampleMissionTraj(p.live.traj, this.simMs, p.posKm, p.velKmS)) {
+          ok = true;
+          inLive = false;
+        }
+      }
+      p.inCoverage = ok;
+      p.inLiveTrack = inLive;
+      if (ok) {
+        const km = p.posKm.length();
+        const r = helioDistAt(km, s);
+        p.world.copy(p.posKm).multiplyScalar(km > 0 ? r / km : 0);
+        p.group.position.copy(p.world);
+      }
+
+      const isFocused = this.selected === p.spec.id || this.focus === p.spec.id;
+      const showModel = showLayer && ok && isFocused && !!p.modelRoot;
+      p.group.visible = showModel;
+      if (showModel) {
+        // Keep 3D spacecraft clearly visible (~1.8 scene units in close-up) and oriented realistically
+        const dCam = this.camera.position.distanceTo(p.world);
+        p.group.scale.setScalar(Math.min(1.6, Math.max(0.45, dCam * 0.22)));
+        if (p.spec.id === 'parker' || p.spec.id === 'jwst') {
+          // Heat shield / sunshield points toward Sun
+          p.group.lookAt(0, 0, 0);
+        } else if (earth) {
+          // High-gain antenna dish points toward Earth
+          p.group.lookAt(earth.world);
+        }
+      }
+
+      // Mission trajectory line
+      if (p.trajLine && p.trajMat && p.live?.traj) {
+        if (p.trajBuiltS !== s) {
+          const pts = p.live.traj.p;
+          const n = p.live.traj.t.length;
+          const attr = p.trajLine.geometry.getAttribute('position') as BufferAttribute;
+          const arr = attr.array as Float32Array;
+          for (let i = 0; i < n && i < attr.count; i++) {
+            const x = pts[i * 3], y = pts[i * 3 + 1], z = pts[i * 3 + 2];
+            // ECLIPJ2000 -> scene (x, z, -y)
+            const sx = x, sy = z, sz = -y;
+            const km = Math.hypot(sx, sy, sz);
+            const r = helioDistAt(km, s);
+            const k = km > 0 ? r / km : 0;
+            arr[i * 3] = sx * k;
+            arr[i * 3 + 1] = sy * k;
+            arr[i * 3 + 2] = sz * k;
+          }
+          attr.needsUpdate = true;
+          p.trajBuiltS = s;
+        }
+        const sel = this.selected === p.spec.id;
+        p.trajLine.visible = showLayer && (sel || this.layers.orbits);
+        p.trajMat.opacity = sel ? 0.9 : 0.36;
+      }
+    }
+  }
+
+  private updateComets() {
+    const jd = (this.simMs + TDB_MINUS_UTC_MS) / DAY_MS + 2440587.5;
+    const show = this.layers.comets;
+    for (const cv of this.cometNodes.values()) {
+      const sel = this.selected === cv.rec.id;
+      cv.group.visible = show || sel;
+      cv.orbit.visible = (show && this.layers.orbits) || sel;
+      if (!cv.group.visible && !cv.orbit.visible) continue;
+      const dCam = this.camera.position.distanceTo(cv.world);
+      updateCometVisual(cv, jd, this.s, this.elapsedSec, sel, dCam);
+    }
+  }
+
   private updateOrbits(date: Date, d: number) {
     const list = [...this.nodes.values()].filter((n) => n.orbit);
     const sMoved = this.s !== this.lastOrbitS;
     this.lastOrbitS = this.s;
-    // initial build: everything; later: one stale path per frame
     for (let k = 0; k < list.length; k++) {
       const n = list[(this.orbitCursor + k) % list.length];
       const P = (n.def.phys.orbitalPeriodD ?? 1) * 86400e3;
       const stale = Number.isNaN(n.orbitBuiltMs) || Math.abs(this.simMs - n.orbitBuiltMs) > Math.max(P * (n.def.kind === 'moon' ? 0.5 : 0.25), 2 * 86400e3);
       if (!stale) continue;
       const fresh = Number.isNaN(n.orbitBuiltMs);
-      n.orbitKm = orbitPath(n.def, date, d, (n.orbit!.geometry.getAttribute('position').count - 1));
+      n.orbitKm = orbitPath(n.def, date, d, n.orbit!.geometry.getAttribute('position').count - 1);
       n.orbitBuiltMs = this.simMs;
       n.orbitBuiltS = -1;
       if (!fresh) {
@@ -784,13 +1397,32 @@ export class SolarScene {
     for (const n of list) if (n.def.kind === 'moon') n.orbit!.position.copy(this.nodes.get(n.def.parent!)!.world);
   }
 
-  private updateUniforms() {
+  private updateUniforms(daysSinceJ2000: number) {
     const view = this.camera.matrixWorldInverse;
     const sunV = vTmp.set(0, 0, 0).applyMatrix4(view);
     const camPos = this.camera.position;
+
     for (const n of this.nodes.values()) {
       const u = n.mat.uniforms;
       u.sunV.value.copy(sunV);
+      if (n.def.id === 'sun') {
+        u.time.value = this.elapsedSec;
+        // Compute SDO projection basis (Sun -> Earth direction in Sun's local mesh frame)
+        const earth = this.nodes.get('earth');
+        if (earth) {
+          mTmp.copy(n.tiltM);
+          mInv.makeRotationY(n.spin);
+          mTmp.multiply(mInv);
+          mInv.copy(mTmp).invert();
+          const fwd = vTmp2.copy(earth.relKm).normalize().applyMatrix4(mInv).normalize();
+          const up = vTmp3.set(0, 1, 0);
+          const right = vTmp4.crossVectors(up, fwd).normalize();
+          up.crossVectors(fwd, right).normalize();
+          (u.sdoFwd.value as Vector3).copy(fwd);
+          (u.sdoRight.value as Vector3).copy(right);
+          (u.sdoUp.value as Vector3).copy(up);
+        }
+      }
       const centerV = vTmp2.copy(n.world).applyMatrix4(view);
       const poleV = vTmp3.set(0, 1, 0).applyMatrix4(mTmp.extractRotation(n.tiltM)).transformDirection(view);
       if (n.ring && u.hasRing.value) {
@@ -813,7 +1445,6 @@ export class SolarScene {
         u.occluder.value.set(pv.x, pv.y, pv.z, p.R);
       }
       if (n.clouds) (n.clouds.material as ShaderMaterial).uniforms.sunV.value.copy(sunV);
-      // Orbit lines: highlight the selected body, fade a body's own orbit in close-up (it would cut through it).
       if (n.orbitMat) {
         const dCam = camPos.distanceTo(n.world);
         const near = Math.min(1, Math.max(0, (dCam / n.R - 14) / 40));
@@ -822,13 +1453,41 @@ export class SolarScene {
         const base = n.def.kind === 'moon' ? (parentFocus ? 0.42 : 0.16) : n.def.kind === 'dwarf' ? 0.22 : 0.32;
         n.orbitMat.opacity = (sel ? 0.85 : base) * near;
         n.orbitMat.color.setHex(sel ? 0xe0a64b : n.def.kind === 'moon' ? 0x8fa2bd : n.def.kind === 'dwarf' ? 0x9c8f7a : 0xa9b6c8);
-        n.orbit!.visible = n.orbitMat.opacity > 0.004;
+        n.orbit!.visible = (this.layers.orbits || sel) && n.orbitMat.opacity > 0.004;
       }
     }
+
     const sun = this.nodes.get('sun')!;
     const dSun = camPos.distanceTo(sun.world);
+    // Volumetric corona billboard around the Sun
+    this.corona.position.copy(sun.world);
+    this.corona.scale.setScalar(Math.max(sun.R * 3.6, dSun * 0.032));
+    this.coronaMat.uniforms.time.value = this.elapsedSec;
+    this.coronaMat.uniforms.intensity.value = this.selected === 'sun' ? 1.15 : 0.92;
+
     this.glow.position.copy(sun.world);
-    this.glow.scale.setScalar(Math.max(sun.R * 7, dSun * 0.05));
+    this.glow.scale.setScalar(Math.max(sun.R * 6.5, dSun * 0.048));
+
+    // Align PBR directional light from Sun toward current focused probe/comet
+    if (this.selected && (this.isProbeId(this.selected) || this.isCometId(this.selected))) {
+      const targetPos = this.focusPoint(this.selected, vTmp2);
+      if (targetPos.lengthSq() > 1e-4) {
+        this.probeLight.position.copy(targetPos).negate().normalize().multiplyScalar(100);
+        this.probeLight.target.position.set(0, 0, 0);
+      }
+    }
+
+    // GPU-instanced small-body belts
+    const focusedBody = this.selected && this.nodes.has(this.selected as BodyId) ? this.nodes.get(this.selected as BodyId)! : null;
+    const beltFade = focusedBody && focusedBody.def.id !== 'sun'
+      ? Math.min(1, Math.max(0.18, (camPos.distanceTo(focusedBody.world) / focusedBody.R - 6) / 25))
+      : 1;
+    this.belts.update(daysSinceJ2000, this.s, this.elapsedSec, dSun, sunV, beltFade);
+
+    // Heliosphere (Termination Shock + Heliopause)
+    const helioRef = helioDistAt(121 * AU_KM, this.s);
+    const forceHelio = this.selected === 'voyager1' || this.selected === 'voyager2' || this.selected === 'newhorizons';
+    this.heliosphere.update(this.s, this.elapsedSec, dSun, helioRef, forceHelio);
   }
 
   // ------------------------------------------------------------- labels ----
@@ -837,66 +1496,127 @@ export class SolarScene {
     const h = innerHeight;
     const cam = this.camera;
     const fy = h / 2 / Math.tan((cam.fov * DEG) / 2);
-    const list = [...this.nodes.values()];
-    for (const n of list) {
-      const v = vTmp.copy(n.world).applyMatrix4(cam.matrixWorldInverse);
-      n.depth = -v.z;
-      n.onScreen = n.depth > 0;
-      if (!n.onScreen) {
-        // behind the camera: no size (a stale one would keep requesting, and evicting, its close-up map)
-        n.rpx = 0;
+
+    type LabelItem = {
+      id: Exclude<FocusId, 'system'>;
+      kind: string;
+      world: Vector3;
+      R: number;
+      parentId?: BodyId | null;
+      label: HTMLButtonElement;
+      sx: number;
+      sy: number;
+      depth: number;
+      rpx: number;
+      onScreen: boolean;
+      visibleLayer: boolean;
+      applyBack: (sx: number, sy: number, depth: number, rpx: number, on: boolean) => void;
+    };
+
+    const items: LabelItem[] = [];
+    for (const n of this.nodes.values()) {
+      items.push({
+        id: n.def.id,
+        kind: n.def.kind,
+        world: n.world,
+        R: n.R,
+        parentId: n.def.parent,
+        label: n.label,
+        sx: 0, sy: 0, depth: 0, rpx: 0, onScreen: false,
+        visibleLayer: true,
+        applyBack: (sx, sy, depth, rpx, on) => { n.sx = sx; n.sy = sy; n.depth = depth; n.rpx = rpx; n.onScreen = on; },
+      });
+    }
+    for (const p of this.probeNodes.values()) {
+      items.push({
+        id: p.spec.id,
+        kind: 'probe',
+        world: p.world,
+        R: 0.4,
+        label: p.label,
+        sx: 0, sy: 0, depth: 0, rpx: 0, onScreen: false,
+        visibleLayer: this.layers.probes && p.inCoverage,
+        applyBack: (sx, sy, depth, rpx, on) => { p.sx = sx; p.sy = sy; p.depth = depth; p.rpx = rpx; p.onScreen = on; },
+      });
+    }
+    for (const c of this.cometNodes.values()) {
+      items.push({
+        id: c.rec.id as `comet-${string}`,
+        kind: c.rec.featured ? 'comet-feat' : 'comet',
+        world: c.world,
+        R: 0.4,
+        label: c.label,
+        sx: 0, sy: 0, depth: 0, rpx: 0, onScreen: false,
+        visibleLayer: this.layers.comets || this.selected === c.rec.id,
+        applyBack: (sx, sy, depth, rpx, on) => { c.sx = sx; c.sy = sy; c.depth = depth; c.rpx = rpx; c.onScreen = on; },
+      });
+    }
+
+    for (const it of items) {
+      const v = vTmp.copy(it.world).applyMatrix4(cam.matrixWorldInverse);
+      it.depth = -v.z;
+      it.onScreen = it.depth > 0 && it.visibleLayer;
+      if (!it.onScreen) {
+        it.rpx = 0;
+        it.applyBack(0, 0, it.depth, 0, false);
         continue;
       }
-      n.sx = w / 2 + (v.x / n.depth) * fy + this.shiftX;
-      n.sy = h / 2 - (v.y / n.depth) * fy + this.shiftY;
-      n.rpx = (n.R / n.depth) * fy;
-      // a disc entirely outside the viewport doesn't need its maps either
-      if (n.sx + n.rpx < 0 || n.sx - n.rpx > w || n.sy + n.rpx < 0 || n.sy - n.rpx > h) {
-        n.onScreen = false;
-        n.rpx = 0;
+      it.sx = w / 2 + (v.x / it.depth) * fy + this.shiftX;
+      it.sy = h / 2 - (v.y / it.depth) * fy + this.shiftY;
+      it.rpx = (it.R / it.depth) * fy;
+      if (it.sx + it.rpx < 0 || it.sx - it.rpx > w || it.sy + it.rpx < 0 || it.sy - it.rpx > h) {
+        it.onScreen = false;
+        it.rpx = 0;
       }
+      it.applyBack(it.sx, it.sy, it.depth, it.rpx, it.onScreen);
     }
+
     const placed: [number, number, number, number][] = [];
-    const prio = (n: BodyNode) => (n.def.id === this.selected ? 0 : n.def.kind === 'star' ? 1 : n.def.kind === 'planet' ? 2 : n.def.kind === 'dwarf' ? 3 : 4);
-    list.sort((a, b) => prio(a) - prio(b) || b.rpx - a.rpx);
-    for (const n of list) {
-      let show = n.onScreen && n.sx > -40 && n.sx < w + 40 && n.sy > -20 && n.sy < h + 40;
-      if (show && n.def.kind === 'moon' && n.def.id !== this.selected) {
-        const p = this.nodes.get(n.def.parent!)!;
-        show = p.onScreen && Math.hypot(n.sx - p.sx, n.sy - p.sy) > Math.max(26, p.rpx + 14);
+    const prio = (it: LabelItem) =>
+      it.id === this.selected ? 0 :
+      it.kind === 'star' ? 1 :
+      it.kind === 'planet' ? 2 :
+      it.kind === 'probe' ? 3 :
+      it.kind === 'comet-feat' ? 4 :
+      it.kind === 'dwarf' ? 5 :
+      it.kind === 'comet' ? 6 : 7;
+
+    items.sort((a, b) => prio(a) - prio(b) || b.rpx - a.rpx);
+
+    for (const it of items) {
+      let show = it.onScreen && it.sx > -40 && it.sx < w + 40 && it.sy > -20 && it.sy < h + 40;
+      if (show && it.kind === 'moon' && it.id !== this.selected && it.parentId) {
+        const p = this.nodes.get(it.parentId)!;
+        show = p.onScreen && Math.hypot(it.sx - p.sx, it.sy - p.sy) > Math.max(26, p.rpx + 14);
       }
-      // hidden behind a nearer body's disc
+      // Hide behind a nearer planet/star disc
       if (show) {
-        for (const o of list) {
-          if (o === n || !o.onScreen || o.rpx < 4 || o.depth >= n.depth) continue;
-          if (Math.hypot(n.sx - o.sx, n.sy - o.sy) < o.rpx * 0.98) {
+        for (const o of this.nodes.values()) {
+          if (o.def.id === it.id || !o.onScreen || o.rpx < 4 || o.depth >= it.depth) continue;
+          if (Math.hypot(it.sx - o.sx, it.sy - o.sy) < o.rpx * 0.98) {
             show = false;
             break;
           }
         }
       }
-      // Above the body if there is room, else below it; hidden if both collide (or sit under a UI panel).
-      // Width is estimated from the text: reading offsetWidth here would force a layout per label per frame.
-      const lw = (n.label.textContent?.length ?? 6) * (n.def.kind === 'moon' ? 6.4 : 7.6) + 10;
-      const r0 = Math.max(0, n.rpx);
-      // candidate slots: [anchor x, anchor y, css translate, class, box]
+      const lw = (it.label.textContent?.length ?? 6) * (it.kind === 'moon' || it.kind === 'probe' || it.kind.startsWith('comet') ? 6.6 : 7.6) + 12;
+      const r0 = Math.max(0, it.rpx);
       const g = r0 + 4;
       const slots: [number, number, string, string, [number, number, number, number]][] = [
-        [n.sx, n.sy - r0 - 2, '-50%, -100%', '', [n.sx - lw / 2, n.sy - r0 - 22, n.sx + lw / 2, n.sy - r0 - 2]],
-        [n.sx, n.sy + r0 + 2, '-50%, 0', 'below', [n.sx - lw / 2, n.sy + r0 + 2, n.sx + lw / 2, n.sy + r0 + 22]],
-        [n.sx + g, n.sy, '0, -50%', 'right', [n.sx + g, n.sy - 9, n.sx + g + lw, n.sy + 9]],
-        [n.sx - g, n.sy, '-100%, -50%', 'left', [n.sx - g - lw, n.sy - 9, n.sx - g, n.sy + 9]],
-        // crowded: the same above / below with a longer leader tick
-        [n.sx, n.sy - r0 - 2, '-50%, -100%', 'far', [n.sx - lw / 2, n.sy - r0 - 42, n.sx + lw / 2, n.sy - r0 - 24]],
-        [n.sx, n.sy + r0 + 2, '-50%, 0', 'below far', [n.sx - lw / 2, n.sy + r0 + 24, n.sx + lw / 2, n.sy + r0 + 42]],
+        [it.sx, it.sy - r0 - 2, '-50%, -100%', '', [it.sx - lw / 2, it.sy - r0 - 22, it.sx + lw / 2, it.sy - r0 - 2]],
+        [it.sx, it.sy + r0 + 2, '-50%, 0', 'below', [it.sx - lw / 2, it.sy + r0 + 2, it.sx + lw / 2, it.sy + r0 + 22]],
+        [it.sx + g, it.sy, '0, -50%', 'right', [it.sx + g, it.sy - 9, it.sx + g + lw, it.sy + 9]],
+        [it.sx - g, it.sy, '-100%, -50%', 'left', [it.sx - g - lw, it.sy - 9, it.sx - g, it.sy + 9]],
+        [it.sx, it.sy - r0 - 2, '-50%, -100%', 'far', [it.sx - lw / 2, it.sy - r0 - 42, it.sx + lw / 2, it.sy - r0 - 24]],
+        [it.sx, it.sy + r0 + 2, '-50%, 0', 'below far', [it.sx - lw / 2, it.sy + r0 + 24, it.sx + lw / 2, it.sy + r0 + 42]],
       ];
       let slot: (typeof slots)[number] | null = null;
       if (show) {
         for (const sl of slots) {
           const box = sl[4];
-          if (box[0] < 2 || box[2] > w - 2 || box[1] < 2 || box[3] > h - 2) continue; // never cut by the screen edge
+          if (box[0] < 2 || box[2] > w - 2 || box[1] < 2 || box[3] > h - 2) continue;
           if (this.blockers.some((r) => box[2] > r.left - 4 && box[0] < r.right + 4 && box[3] > r.top - 4 && box[1] < r.bottom + 4)) continue;
-          if (n.def.id !== this.selected && placed.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
+          if (it.id !== this.selected && placed.some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) continue;
           slot = sl;
           placed.push(box);
           break;
@@ -904,17 +1624,46 @@ export class SolarScene {
         if (!slot) show = false;
       }
       if (show && slot) {
-        n.label.style.transform = `translate3d(${slot[0].toFixed(1)}px, ${slot[1].toFixed(1)}px, 0) translate(${slot[2]})`;
-        if (n.label.dataset.slot !== slot[3]) {
-          n.label.dataset.slot = slot[3];
-          n.label.classList.toggle('below', slot[3].startsWith('below'));
-          n.label.classList.toggle('far', slot[3].endsWith('far'));
-          n.label.classList.toggle('side', slot[3] === 'left' || slot[3] === 'right');
+        it.label.style.transform = `translate3d(${slot[0].toFixed(1)}px, ${slot[1].toFixed(1)}px, 0) translate(${slot[2]})`;
+        if (it.label.dataset.slot !== slot[3]) {
+          it.label.dataset.slot = slot[3];
+          it.label.classList.toggle('below', slot[3].startsWith('below'));
+          it.label.classList.toggle('far', slot[3].endsWith('far'));
+          it.label.classList.toggle('side', slot[3] === 'left' || slot[3] === 'right');
         }
-        if (n.label.hidden) n.label.hidden = false;
-      } else if (!n.label.hidden) n.label.hidden = true;
-      n.label.classList.toggle('sel', n.def.id === this.selected);
+        if (it.label.hidden) it.label.hidden = false;
+      } else if (!it.label.hidden) it.label.hidden = true;
+      it.label.classList.toggle('sel', it.id === this.selected);
     }
+
+    // Heliosphere / Termination Shock labels
+    const placeHelioLabel = (el: HTMLDivElement, worldPos: Vector3, minAlpha: number) => {
+      if (this.heliosphere.alpha < minAlpha) {
+        el.hidden = true;
+        return;
+      }
+      const v = vTmp.copy(worldPos).applyMatrix4(cam.matrixWorldInverse);
+      const depth = -v.z;
+      if (depth <= 0) {
+        el.hidden = true;
+        return;
+      }
+      const sx = w / 2 + (v.x / depth) * fy + this.shiftX;
+      const sy = h / 2 - (v.y / depth) * fy + this.shiftY;
+      if (sx < 40 || sx > w - 40 || sy < 40 || sy > h - 40) {
+        el.hidden = true;
+        return;
+      }
+      if (this.blockers.some((r) => sx + 70 > r.left && sx - 70 < r.right && sy + 12 > r.top && sy - 12 < r.bottom)) {
+        el.hidden = true;
+        return;
+      }
+      el.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
+      el.style.opacity = String(Math.min(1, (this.heliosphere.alpha - minAlpha) / 0.35));
+      el.hidden = false;
+    };
+    placeHelioLabel(this.helioLabelEl, this.heliosphere.noseWorld, 0.22);
+    placeHelioLabel(this.shockLabelEl, this.heliosphere.shockWorld, 0.32);
   }
 
   // -------------------------------------------------------------- input ----
@@ -956,7 +1705,6 @@ export class SolarScene {
       if (ptrs.size === 1) {
         const f = this.flight;
         if (f) {
-          // steer the approach instead of cancelling it (no jump in where the camera looks)
           f.az0 -= dx * 0.005;
           f.az1 -= dx * 0.005;
           f.el0 = Math.max(-1.45, Math.min(1.45, f.el0 + dy * 0.005));
@@ -1003,31 +1751,53 @@ export class SolarScene {
     if (this.sT < 1) this.sCamK = this.dist / this.camRef(this.focus, this.s);
   }
 
-  /** Body under a screen point: inside its disc, or within 16 px of a body too small to hit. */
-  pickAt(x: number, y: number): BodyNode | null {
-    let best: BodyNode | null = null;
+  pickAt(x: number, y: number): Exclude<FocusId, 'system'> | null {
+    let best: Exclude<FocusId, 'system'> | null = null;
     let bestScore = Infinity;
     for (const n of this.nodes.values()) {
       if (!n.onScreen) continue;
-      // a moon folded into its planet's dot (no label, no marker) is not something the user can see or aim at
       if (n.def.kind === 'moon' && n.label.hidden && n.def.id !== this.selected && n.rpx < 4) continue;
       const d = Math.hypot(x - n.sx, y - n.sy);
       const r = Math.max(n.rpx, 16);
       if (d > r) continue;
-      const score = n.rpx >= 16 ? n.depth * 1e-9 : 1 + d; // a disc under the cursor wins; else the closest marker
+      const score = n.rpx >= 16 ? n.depth * 1e-9 : 1 + d;
       if (score < bestScore) {
         bestScore = score;
-        best = n;
+        best = n.def.id;
+      }
+    }
+    if (this.layers.probes) {
+      for (const p of this.probeNodes.values()) {
+        if (!p.onScreen || !p.inCoverage) continue;
+        const d = Math.hypot(x - p.sx, y - p.sy);
+        if (d > 18) continue;
+        const score = 1.5 + d;
+        if (score < bestScore) {
+          bestScore = score;
+          best = p.spec.id;
+        }
+      }
+    }
+    if (this.layers.comets) {
+      for (const c of this.cometNodes.values()) {
+        if (!c.onScreen) continue;
+        const d = Math.hypot(x - c.sx, y - c.sy);
+        if (d > 18) continue;
+        const score = 1.8 + d;
+        if (score < bestScore) {
+          bestScore = score;
+          best = c.rec.id as `comet-${string}`;
+        }
       }
     }
     return best;
   }
 
   private click(x: number, y: number) {
-    const n = this.pickAt(x, y);
-    if (!n) return;
-    this.flyTo(n.def.id);
-    this.hooks.onFocus(n.def.id);
+    const id = this.pickAt(x, y);
+    if (!id) return;
+    this.flyTo(id);
+    this.hooks.onFocus(id);
   }
 
   private hover(x: number, y: number) {
@@ -1043,14 +1813,40 @@ export class SolarScene {
   }
 
   // ------------------------------------------------------------ teardown ----
-  /** Everything this scene created on the GPU and in the DOM goes; the WebGL context itself is released. */
   dispose(): { geometries: number; textures: number; programs: number } {
     if (this.disposed) return { geometries: 0, textures: 0, programs: 0 };
-    const before = { geometries: this.renderer.info.memory.geometries, textures: this.renderer.info.memory.textures, programs: this.renderer.info.programs?.length ?? 0 };
+    const before = {
+      geometries: this.renderer.info.memory.geometries,
+      textures: this.renderer.info.memory.textures,
+      programs: this.renderer.info.programs?.length ?? 0,
+    };
     this.disposed = true;
     cancelAnimationFrame(this.raf);
+    this.sdoAbort?.abort();
+    this.sdoAbort = null;
     for (const off of this.offs) off();
     this.offs = [];
+
+    this.belts.dispose();
+    this.heliosphere.dispose();
+    for (const c of this.cometNodes.values()) disposeCometVisual(c);
+    this.cometNodes.clear();
+    disposeCometSharedAssets();
+
+    for (const p of this.probeNodes.values()) {
+      if (p.modelRoot) disposeObject3D(p.modelRoot);
+      p.trajLine?.geometry.dispose();
+      p.trajMat?.dispose();
+      p.label.remove();
+    }
+    this.probeNodes.clear();
+    this.models.dispose();
+
+    for (const t of this.sdoTextures.values()) t.dispose();
+    this.sdoTextures.clear();
+    for (const u of this.sdoBlobUrls.values()) URL.revokeObjectURL(u);
+    this.sdoBlobUrls.clear();
+
     this.scene.traverse((o) => {
       const m = o as Mesh;
       if (m.geometry) m.geometry.dispose();
@@ -1058,7 +1854,7 @@ export class SolarScene {
       for (const mat of mats) {
         for (const v of Object.values((mat as ShaderMaterial).uniforms ?? {})) {
           const t = (v as Uniform).value as Texture | null;
-          if (t && (t as Texture).isTexture) t.dispose(); // idempotent; the loader's own textures included
+          if (t && (t as Texture).isTexture) t.dispose();
         }
         const map = (mat as SpriteMaterial).map;
         if (map) map.dispose();
@@ -1082,7 +1878,6 @@ export class SolarScene {
     return this.disposed;
   }
 
-  /** Live distance helpers for the dossier (true values, km). */
   helioKm(id: BodyId): number {
     const n = this.nodes.get(id)!;
     if (n.def.kind !== 'moon') return n.relKm.length();
@@ -1094,5 +1889,14 @@ export class SolarScene {
     out.copy(n.relKm);
     if (n.def.kind === 'moon') out.add(this.nodes.get(n.def.parent!)!.relKm);
     return out;
+  }
+
+  /** True instantaneous heliocentric velocity of Earth (km/s, scene axes) via symmetric ±1 h central difference. */
+  earthVelKmS(out: Vector3): Vector3 {
+    const earth = this.nodes.get('earth')!.def;
+    const dtMs = 3_600_000;
+    const p1 = relativePosition(earth, new Date(this.simMs - dtMs), 0, null, vTmp3);
+    const p2 = relativePosition(earth, new Date(this.simMs + dtMs), 0, null, vTmp4);
+    return out.copy(p2).sub(p1).divideScalar((2 * dtMs) / 1000);
   }
 }

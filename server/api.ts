@@ -21,6 +21,7 @@ import { handleHuman } from './human';
 import { handleImage } from './media';
 import { fetchVisibleDayClouds } from './clouds';
 import { fetchDeepCraft, fetchFlybys } from './deepspace';
+import { fetchSolarComets, fetchSolarProbes } from './solar';
 import { checkRateLimit } from './ratelimit';
 import { applySecurityHeaders } from './security';
 
@@ -314,6 +315,9 @@ const FEEDS: Record<string, Feed> = {
 // This week's asteroid flybys (JPL CAD) with real Horizons trajectories, and the L1/L2 spacecraft orbits.
 FEEDS.flybys = { ttl: 6 * HOUR, kind: 'json', fetch: fetchFlybys, version: 1 };
 FEEDS.deep = { ttl: 12 * HOUR, kind: 'json', fetch: fetchDeepCraft, version: 1 };
+// Solar System deep-space spacecraft ephemerides (Horizons) and active comets (Horizons + SBDB).
+FEEDS['solar-probes'] = { ttl: 12 * HOUR, kind: 'json', fetch: fetchSolarProbes, version: 1 };
+FEEDS['solar-comets'] = { ttl: 12 * HOUR, kind: 'json', fetch: fetchSolarComets, version: 1 };
 
 // Live solar imagery (NASA SDO), one feed per channel.
 const SDO_CHANNELS: Record<string, string> = {

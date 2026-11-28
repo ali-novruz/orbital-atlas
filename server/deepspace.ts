@@ -66,7 +66,7 @@ const ceilH = (ms: number) => Math.ceil(ms / HOUR) * HOUR;
  * queue (one at a time), and a 503 is retried after a pause.
  */
 let horizonsQueue: Promise<unknown> = Promise.resolve();
-function horizonsText(url: string): Promise<string> {
+export function horizonsText(url: string): Promise<string> {
   const run = async () => {
     for (let attempt = 0; ; attempt++) {
       try {

@@ -1,5 +1,6 @@
 /** Solar System workspace strings (EN / AZ). Part of the lazy solar chunk; the mode-switch label lives in i18n-studio. */
 import { getLang } from '../ui/i18n';
+import type { SdoChannelId, SolarLayerKey } from './scene';
 import type { BodyKind } from './types';
 
 export interface SolarStrings {
@@ -7,8 +8,12 @@ export interface SolarStrings {
   subtitle: string;
   overview: string;
   overviewHint: string;
-  groups: Record<BodyKind | 'system', string>;
-  kind: Record<BodyKind, string>;
+  viewKuiper: string;
+  viewHelio: string;
+  groups: Record<BodyKind | 'system' | 'layers' | 'probe' | 'comet', string>;
+  kind: Record<BodyKind | 'probe' | 'comet', string>;
+  layers: Record<SolarLayerKey, string>;
+  layerMeta: { mainBelt: string; trojans: string; kuiper: string };
   moonOf: (parent: string) => string;
   scaleLabel: string;
   scaleVisual: string;
@@ -28,8 +33,12 @@ export interface SolarStrings {
   distEarth: string;
   distParent: (p: string) => string;
   lightTime: string;
+  lightTimeSun: string;
+  helioSpeed: string;
+  earthSpeed: string;
   physical: string;
   orbit: string;
+  mission: string;
   radius: string;
   mass: string;
   density: string;
@@ -40,6 +49,14 @@ export interface SolarStrings {
   tilt: string;
   period: string;
   semiMajor: string;
+  perihelion: string;
+  aphelion: string;
+  periDate: string;
+  cometMag: string;
+  cometTail: string;
+  cometTailActive: string;
+  cometTailFaint: string;
+  cometHyperbolic: string;
   ecc: string;
   incl: string;
   inclMoon: string;
@@ -49,6 +66,13 @@ export interface SolarStrings {
   discovered: string;
   ancient: string;
   unknown: string;
+  agency: string;
+  launched: string;
+  target: string;
+  phase: string;
+  power: string;
+  heliopauseCross: string;
+  modelSource: string;
   ephemSource: string;
   ephemAE: string;
   ephemKepler: (src: string) => string;
@@ -66,6 +90,7 @@ export interface SolarStrings {
   skyMap: string;
   ring: string;
   clouds: string;
+  beltsAsset: string;
   texError: (id: string, e: string) => string;
   webglError: (e: string) => string;
   scaleNoteReal: string;
@@ -75,16 +100,63 @@ export interface SolarStrings {
   days: string;
   hours: string;
   years: string;
-  units: { km: string; au: string; min: string; h: string; d: string; yr: string; s: string; kg: string; gcm3: string; ms2: string; kms: string };
+  // Honest feed states
+  feedLoading: string;
+  feedLive: (at: string) => string;
+  feedStale: (at: string, err: string) => string;
+  feedUnavailable: (err: string) => string;
+  probeOutOfCoverage: (start: string, end: string) => string;
+  probeCruiseTrack: string;
+  // Sun live SDO
+  sdoHeading: string;
+  sdoNote: string;
+  sdoLoading: string;
+  sdoStale: (at: string, err: string) => string;
+  sdoUnavailable: (err: string) => string;
+  sdoChannels: Record<SdoChannelId, string>;
+  probeEphemSrc: (id: string) => string;
+  // Heliosphere labels
+  heliopauseLabel: string;
+  shockLabel: string;
+  cometClasses: Record<string, string>;
+  units: { km: string; au: string; min: string; h: string; d: string; yr: string; s: string; kg: string; gcm3: string; ms2: string; kms: string; kmh: string };
 }
 
 const en: SolarStrings = {
   title: 'Solar System',
-  subtitle: 'Real positions today · JPL / IAU',
+  subtitle: 'Real positions today · NASA / JPL / IAU',
   overview: 'Whole system',
   overviewHint: 'Frame all eight planets',
-  groups: { system: 'View', star: 'Star', planet: 'Planets', dwarf: 'Dwarf planets', moon: 'Moons' },
-  kind: { star: 'G2V star', planet: 'Planet', dwarf: 'Dwarf planet', moon: 'Moon' },
+  viewKuiper: 'Kuiper Belt',
+  viewHelio: 'Heliopause',
+  groups: {
+    system: 'Views',
+    layers: 'Structures & layers',
+    star: 'Star',
+    planet: 'Planets',
+    dwarf: 'Dwarf planets',
+    moon: 'Moons',
+    probe: 'Deep space probes',
+    comet: 'Comets',
+  },
+  kind: {
+    star: 'G2V star',
+    planet: 'Planet',
+    dwarf: 'Dwarf planet',
+    moon: 'Moon',
+    probe: 'Deep space probe',
+    comet: 'Comet',
+  },
+  layers: {
+    mainBelt: 'Main Asteroid Belt',
+    trojans: 'Jupiter Trojans',
+    kuiper: 'Kuiper Belt',
+    comets: 'Comets',
+    probes: 'Deep space probes',
+    heliosphere: 'Heliopause',
+    orbits: 'Orbit lines',
+  },
+  layerMeta: { mainBelt: '2.1–3.3 AU', trojans: 'L4 · L5', kuiper: '30–64 AU' },
   moonOf: (p) => `Moon of ${p}`,
   scaleLabel: 'Scale',
   scaleVisual: 'Visual',
@@ -108,9 +180,13 @@ const en: SolarStrings = {
   distSun: 'From the Sun',
   distEarth: 'From Earth',
   distParent: (p) => `From ${p}`,
-  lightTime: 'Light time from Earth',
+  lightTime: 'One-way light time (Earth)',
+  lightTimeSun: 'Light time from Sun',
+  helioSpeed: 'Heliocentric speed',
+  earthSpeed: 'Speed relative to Earth',
   physical: 'Physical',
   orbit: 'Orbit & spin',
+  mission: 'Mission',
   radius: 'Mean radius',
   mass: 'Mass',
   density: 'Density',
@@ -121,6 +197,14 @@ const en: SolarStrings = {
   tilt: 'Axial tilt',
   period: 'Orbital period',
   semiMajor: 'Semi-major axis',
+  perihelion: 'Perihelion (q)',
+  aphelion: 'Aphelion (Q)',
+  periDate: 'Perihelion passage',
+  cometMag: 'Total magnitude (M1)',
+  cometTail: 'Tail activity',
+  cometTailActive: 'Active ion & dust tails (always anti-solar)',
+  cometTailFaint: 'Distant outer-system phase (faint coma)',
+  cometHyperbolic: '∞ (hyperbolic)',
   ecc: 'Eccentricity',
   incl: 'Inclination (to ecliptic)',
   inclMoon: 'Inclination (to planet equator)',
@@ -130,6 +214,13 @@ const en: SolarStrings = {
   discovered: 'Discovered',
   ancient: 'Known since antiquity',
   unknown: '—',
+  agency: 'Agency',
+  launched: 'Launch date',
+  target: 'Target',
+  phase: 'Current phase',
+  power: 'Power',
+  heliopauseCross: 'Heliosphere milestone',
+  modelSource: '3D model',
   ephemSource: 'Position',
   ephemAE: 'astronomy-engine (VSOP87 / JPL-fitted models), computed in your browser',
   ephemKepler: (s) => `Two-body orbit from ${s}`,
@@ -147,25 +238,88 @@ const en: SolarStrings = {
   skyMap: 'star map',
   ring: 'rings',
   clouds: 'clouds',
+  beltsAsset: 'small-body belts',
   texError: (id, e) => `Map for ${id} failed to load: ${e}`,
   webglError: (e) => `Solar System view could not start: ${e}`,
   scaleNoteReal: 'True scale: planets are specks; labels mark where they are.',
   scaleNoteVisual: 'Visual scale: radii ∝ √R and distances compressed so everything fits. Directions and orbital planes are real.',
-  dragHint: 'Drag to orbit · scroll / pinch to zoom · click a body to fly there',
+  dragHint: 'Drag to orbit · scroll / pinch to zoom · click a body, comet or probe to fly there',
   axes: 'Semi-axes',
   days: 'days',
   hours: 'h',
   years: 'yr',
-  units: { km: 'km', au: 'AU', min: 'min', h: 'h', d: 'd', yr: 'yr', s: 's', kg: 'kg', gcm3: 'g/cm³', ms2: 'm/s²', kms: 'km/s' },
+  feedLoading: 'Loading real JPL ephemeris…',
+  feedLive: (at) => `Live JPL data · fetched ${at}`,
+  feedStale: (at, err) => `Cached JPL copy (${at}) · upstream unavailable: ${err}`,
+  feedUnavailable: (err) => `JPL source temporarily unavailable: ${err}`,
+  probeOutOfCoverage: (s, e) => `Simulated date is outside JPL Horizons published ephemeris (${s} – ${e}).`,
+  probeCruiseTrack: 'Interpolated along JPL Horizons historical cruise trajectory',
+  sdoHeading: 'Live NASA SDO solar imagery',
+  sdoNote: 'Projects NASA Solar Dynamics Observatory live disc onto the Earth-facing solar hemisphere.',
+  sdoLoading: 'Loading live NASA SDO imagery…',
+  sdoStale: (at, err) => `Cached NASA SDO image (${at}) · upstream unavailable: ${err}`,
+  sdoUnavailable: (err) => `NASA SDO imagery temporarily unavailable: ${err}`,
+  sdoChannels: {
+    photo: 'Photosphere + plasma',
+    '0171': 'AIA 171 Å · Corona loops',
+    '0193': 'AIA 193 Å · Hot corona',
+    '0304': 'AIA 304 Å · Chromosphere',
+    '0131': 'AIA 131 Å · Solar flares',
+    HMIIC: 'HMI · Visible sunspots',
+    HMIB: 'HMI · Magnetic field',
+  },
+  probeEphemSrc: (id) => `NASA/JPL Horizons (heliocentric ECLIPJ2000, ID ${id})`,
+  heliopauseLabel: 'Heliopause · ~121 AU',
+  shockLabel: 'Termination Shock · ~90 AU',
+  cometClasses: {
+    HTC: 'Halley-type comet',
+    Encke: 'Encke-type comet',
+    JFc: 'Jupiter-family comet',
+    JFC: 'Jupiter-family comet',
+    ETc: 'Encke-type comet',
+    HYP: 'Hyperbolic comet',
+    PAR: 'Parabolic comet',
+    CTc: 'Chiron-type comet',
+    COM: 'Long-period comet',
+  },
+  units: { km: 'km', au: 'AU', min: 'min', h: 'h', d: 'd', yr: 'yr', s: 's', kg: 'kg', gcm3: 'g/cm³', ms2: 'm/s²', kms: 'km/s', kmh: 'km/h' },
 };
 
 const az: SolarStrings = {
   title: 'Günəş Sistemi',
-  subtitle: 'Bugünkü real mövqelər · JPL / IAU',
+  subtitle: 'Bugünkü real mövqelər · NASA / JPL / IAU',
   overview: 'Bütün sistem',
   overviewHint: 'Səkkiz planetin hamısını kadra al',
-  groups: { system: 'Görünüş', star: 'Ulduz', planet: 'Planetlər', dwarf: 'Cırtdan planetlər', moon: 'Peyklər' },
-  kind: { star: 'G2V ulduzu', planet: 'Planet', dwarf: 'Cırtdan planet', moon: 'Peyk' },
+  viewKuiper: 'Koyper Qurşağı',
+  viewHelio: 'Heliopauza',
+  groups: {
+    system: 'Görünüşlər',
+    layers: 'Strukturlar və qatlar',
+    star: 'Ulduz',
+    planet: 'Planetlər',
+    dwarf: 'Cırtdan planetlər',
+    moon: 'Peyklər',
+    probe: 'Dərin kosmos aparatları',
+    comet: 'Kometlər',
+  },
+  kind: {
+    star: 'G2V ulduzu',
+    planet: 'Planet',
+    dwarf: 'Cırtdan planet',
+    moon: 'Peyk',
+    probe: 'Dərin kosmos aparatı',
+    comet: 'Komet',
+  },
+  layers: {
+    mainBelt: 'Əsas Asteroid Qurşağı',
+    trojans: 'Yupiter Troyalıları',
+    kuiper: 'Koyper Qurşağı',
+    comets: 'Kometlər',
+    probes: 'Kosmos aparatları',
+    heliosphere: 'Heliopauza (Heliosfer)',
+    orbits: 'Orbit xətləri',
+  },
+  layerMeta: { mainBelt: '2,1–3,3 AB', trojans: 'L4 · L5', kuiper: '30–64 AB' },
   moonOf: (p) => `${p} peyki`,
   scaleLabel: 'Miqyas',
   scaleVisual: 'Vizual',
@@ -186,12 +340,16 @@ const az: SolarStrings = {
   live: 'Canlı',
   simulated: 'Simulyasiya',
   liveNow: 'Hazırda',
-  distSun: 'Günəşdən',
-  distEarth: 'Yerdən',
-  distParent: (p) => p, // already in the ablative (fromName): "Yerdən", "Plutondan"
-  lightTime: 'Yerdən işıq yolu',
+  distSun: 'Günəşdən məsafə',
+  distEarth: 'Yerdən məsafə',
+  distParent: (p) => p,
+  lightTime: 'Yerdən işıq yolu (birtərəfli)',
+  lightTimeSun: 'Günəşdən işıq yolu',
+  helioSpeed: 'Heliosentrik sürət',
+  earthSpeed: 'Yerə nəzərən sürət',
   physical: 'Fiziki göstəricilər',
   orbit: 'Orbit və fırlanma',
+  mission: 'Missiya',
   radius: 'Orta radius',
   mass: 'Kütlə',
   density: 'Sıxlıq',
@@ -202,6 +360,14 @@ const az: SolarStrings = {
   tilt: 'Ox meyli',
   period: 'Orbital dövr',
   semiMajor: 'Böyük yarımox',
+  perihelion: 'Periheli (q)',
+  aphelion: 'Afeli (Q)',
+  periDate: 'Periheli keçidi',
+  cometMag: 'Ümumi parlaqlıq (M1)',
+  cometTail: 'Quyruq aktivliyi',
+  cometTailActive: 'Aktiv ion və toz quyruğu (həmişə Günəşdən əksə)',
+  cometTailFaint: 'Uzaq xarici sistem mərhələsi (zəif koma)',
+  cometHyperbolic: '∞ (hiperbolik)',
   ecc: 'Ekssentrisitet',
   incl: 'Orbit meyli (ekliptikaya)',
   inclMoon: 'Orbit meyli (planet ekvatoruna)',
@@ -211,7 +377,14 @@ const az: SolarStrings = {
   discovered: 'Kəşf ili',
   ancient: 'Qədimdən məlumdur',
   unknown: '—',
-  ephemSource: 'Mövqe',
+  agency: 'Agentlik',
+  launched: 'Buraxılış tarixi',
+  target: 'Hədəf',
+  phase: 'Cari mərhələ',
+  power: 'Enerji mənbəyi',
+  heliopauseCross: 'Heliosfer sərhədi',
+  modelSource: '3D model',
+  ephemSource: 'Mövqe mənbəyi',
   ephemAE: 'astronomy-engine (VSOP87 / JPL-ə uyğunlaşdırılmış modellər), brauzerinizdə hesablanır',
   ephemKepler: (s) => `İki cisim orbiti: ${s}`,
   rotationSource: 'Fırlanma və qütb',
@@ -228,16 +401,51 @@ const az: SolarStrings = {
   skyMap: 'ulduz xəritəsi',
   ring: 'halqaları',
   clouds: 'buludları',
+  beltsAsset: 'asteroid/koyper qurşaqları',
   texError: (id, e) => `${id} xəritəsi yüklənmədi: ${e}`,
   webglError: (e) => `Günəş Sistemi görünüşü başlamadı: ${e}`,
   scaleNoteReal: 'Real miqyas: planetlər nöqtə boydadır; yazılar onların yerini göstərir.',
   scaleNoteVisual: 'Vizual miqyas: hamısı sığsın deyə radiuslar ∝ √R, məsafələr sıxılıb. İstiqamətlər və orbit müstəviləri realdır.',
-  dragHint: 'Fırlatmaq üçün sürüşdürün · yaxınlaşdırmaq üçün diyircək / iki barmaq · uçmaq üçün cismə klikləyin',
+  dragHint: 'Fırlatmaq üçün sürüşdürün · yaxınlaşdırmaq üçün diyircək / iki barmaq · uçmaq üçün cisim, komet və ya aparata klikləyin',
   axes: 'Yarımoxlar',
   days: 'gün',
   hours: 'saat',
   years: 'il',
-  units: { km: 'km', au: 'AB', min: 'dəq', h: 'saat', d: 'gün', yr: 'il', s: 'san', kg: 'kq', gcm3: 'q/sm³', ms2: 'm/san²', kms: 'km/san' },
+  feedLoading: 'Real JPL efemerisi yüklənir…',
+  feedLive: (at) => `Canlı JPL məlumatı · yeniləndi ${at}`,
+  feedStale: (at, err) => `Keşlənmiş JPL nüsxəsi (${at}) · mənbə əlçatmazdır: ${err}`,
+  feedUnavailable: (err) => `JPL mənbəsi müvəqqəti əlçatan deyil: ${err}`,
+  probeOutOfCoverage: (s, e) => `Simulyasiya tarixi JPL Horizons efemeris örtüyündən kənardadır (${s} – ${e}).`,
+  probeCruiseTrack: 'JPL Horizons tarixi uçuş trayektoriyası üzrə hesablanır',
+  sdoHeading: 'Canlı NASA SDO günəş görüntüləri',
+  sdoNote: 'NASA SDO-nun canlı Günəş diskini Yerə baxan günəş yarımkürəsinə proyeksiyalayır.',
+  sdoLoading: 'Canlı NASA SDO görüntüsü yüklənir…',
+  sdoStale: (at, err) => `Keşlənmiş NASA SDO görüntüsü (${at}) · mənbə əlçatmazdır: ${err}`,
+  sdoUnavailable: (err) => `NASA SDO görüntüsü müvəqqəti əlçatan deyil: ${err}`,
+  sdoChannels: {
+    photo: 'Fotosfer + plazma',
+    '0171': 'AIA 171 Å · Korona halqaları',
+    '0193': 'AIA 193 Å · İsti korona',
+    '0304': 'AIA 304 Å · Xromosfer',
+    '0131': 'AIA 131 Å · Alovlanma bölgələri',
+    HMIIC: 'HMI · Görünən günəş ləkələri',
+    HMIB: 'HMI · Maqnit sahəsi',
+  },
+  probeEphemSrc: (id) => `NASA/JPL Horizons (heliosentrik ECLIPJ2000, ID ${id})`,
+  heliopauseLabel: 'Heliopauza · ~121 AB',
+  shockLabel: 'Sonlanma zərbəsi · ~90 AB',
+  cometClasses: {
+    HTC: 'Halley tipli komet',
+    Encke: 'Enke tipli komet',
+    JFc: 'Yupiter ailəsi kometi',
+    JFC: 'Yupiter ailəsi kometi',
+    ETc: 'Enke tipli komet',
+    HYP: 'Hiperbolik komet',
+    PAR: 'Parabolik komet',
+    CTc: 'Xiron tipli komet',
+    COM: 'Uzun dövrlü komet',
+  },
+  units: { km: 'km', au: 'AB', min: 'dəq', h: 'saat', d: 'gün', yr: 'il', s: 'san', kg: 'kq', gcm3: 'q/sm³', ms2: 'm/san²', kms: 'km/san', kmh: 'km/saat' },
 };
 
 export const trsol = (): SolarStrings => (getLang() === 'az' ? az : en);

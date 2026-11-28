@@ -7,10 +7,25 @@
  */
 import type { KoppenGroup } from '../layers/climate/catalog';
 import type { QuizCategoryId } from '../ui/i18n-studio';
+import { SOLAR_LESSONS, type SolarLessonStopConfig } from './solar-lessons';
+
+export type { SolarLessonStopConfig };
+export type LessonDomain = 'earth' | 'solar';
 
 export interface BiText {
   en: string;
   az: string;
+}
+
+export interface McqQuestion {
+  id: string;
+  lessonId?: string;
+  prompt: BiText;
+  choices: [BiText, BiText, BiText, BiText];
+  correctIndex: 0 | 1 | 2 | 3;
+  hint: BiText;
+  note: BiText;
+  solarPreview?: Partial<SolarLessonStopConfig>;
 }
 
 export interface LessonLayerPreset {
@@ -68,29 +83,39 @@ export interface LessonStop {
   focus?: LessonFocus;
   /** Optional secondary beacon even when focus highlights a layer item. */
   beacon?: { lat: number; lon: number; label: BiText; color?: string };
+  /** Present on Solar System lesson stops: drives the hosted 3D SolarScene. */
+  solar?: SolarLessonStopConfig;
 }
 
 export interface LessonPack {
   id: string;
+  domain?: LessonDomain;
   accent: string;
   featured?: boolean;
   minutes: number;
+  grade?: BiText;
+  curriculum?: BiText;
   quizCategory: QuizCategoryId;
   title: BiText;
   subtitle: BiText;
   summary: BiText;
   tags: BiText[];
   stops: LessonStop[];
+  /** Optional end-of-lesson multiple-choice concept check questions. */
+  checkQuestions?: McqQuestion[];
 }
 
-export const LESSONS: LessonPack[] = [
+const EARTH_LESSONS: LessonPack[] = [
   // ============================================================================
   // 1. Axial Tilt, Seasons & Time Zones
   // ============================================================================
   {
     id: 'seasons-time',
+    domain: 'earth',
     accent: '#f2b45a',
     minutes: 6,
+    grade: { en: 'Grades 6–8', az: '6–8-ci sinif' },
+    curriculum: { en: 'Physical Geography', az: 'Fiziki coğrafiya' },
     quizCategory: 'capitals',
     title: {
       en: 'Axial Tilt, Seasons & Time Zones',
@@ -267,8 +292,11 @@ export const LESSONS: LessonPack[] = [
   // ============================================================================
   {
     id: 'tectonics-fire',
+    domain: 'earth',
     accent: '#ff6a3d',
     minutes: 6,
+    grade: { en: 'Grades 7–9', az: '7–9-cu sinif' },
+    curriculum: { en: 'Geology & Tectonics', az: 'Geologiya və tektonika' },
     quizCategory: 'mountains-rivers',
     title: {
       en: 'Plate Tectonics, Earthquakes & Ring of Fire',
@@ -433,8 +461,11 @@ export const LESSONS: LessonPack[] = [
   // ============================================================================
   {
     id: 'climate-oceans',
+    domain: 'earth',
     accent: '#4fa8ff',
     minutes: 7,
+    grade: { en: 'Grades 8–10', az: '8–10-cu sinif' },
+    curriculum: { en: 'Climatology & Oceans', az: 'İqlimşünaslıq və okeanlar' },
     quizCategory: 'climate-biomes',
     title: {
       en: 'Climate Zones, Winds & Ocean Currents',
@@ -597,8 +628,11 @@ export const LESSONS: LessonPack[] = [
   // ============================================================================
   {
     id: 'rivers-landforms',
+    domain: 'earth',
     accent: '#5ec8ff',
     minutes: 6,
+    grade: { en: 'Grades 6–8', az: '6–8-ci sinif' },
+    curriculum: { en: 'Hydrology & Relief', az: 'Hidrologiya və relyef' },
     quizCategory: 'mountains-rivers',
     title: {
       en: 'World Rivers, Great Lakes & Landforms',
@@ -764,8 +798,11 @@ export const LESSONS: LessonPack[] = [
   // ============================================================================
   {
     id: 'trade-chokepoints',
+    domain: 'earth',
     accent: '#ff7066',
     minutes: 6,
+    grade: { en: 'Grades 9–11', az: '9–11-ci sinif' },
+    curriculum: { en: 'Economic Geography', az: 'İqtisadi coğrafiya' },
     quizCategory: 'straits-seas',
     title: {
       en: 'Strategic Straits, Canals & Global Trade',
@@ -930,9 +967,12 @@ export const LESSONS: LessonPack[] = [
   // ============================================================================
   {
     id: 'azerbaijan-caucasus',
+    domain: 'earth',
     accent: '#6ff0a8',
     featured: true,
     minutes: 8,
+    grade: { en: 'Grades 8–9', az: '8–9-cu sinif' },
+    curriculum: { en: 'Geography of Azerbaijan', az: 'Azərbaycan coğrafiyası' },
     quizCategory: 'countries',
     title: {
       en: 'Geography of Azerbaijan & the Caucasus',
@@ -1122,3 +1162,6 @@ export const LESSONS: LessonPack[] = [
     ],
   },
 ];
+
+export const LESSONS: LessonPack[] = [...EARTH_LESSONS, ...SOLAR_LESSONS];
+export { SOLAR_LESSONS };

@@ -8,7 +8,17 @@
 import { getLang, type Lang } from './i18n';
 
 export type AppMode = 'space' | 'geo' | 'studio' | 'solar';
-export type QuizCategoryId = 'all' | 'countries' | 'capitals' | 'mountains-rivers' | 'straits-seas' | 'climate-biomes';
+export type QuizCategoryId =
+  | 'all'
+  | 'countries'
+  | 'capitals'
+  | 'mountains-rivers'
+  | 'straits-seas'
+  | 'climate-biomes'
+  | 'solar-all'
+  | 'solar-planets'
+  | 'solar-moons'
+  | 'solar-concepts';
 export type ReadingPace = 'slow' | 'normal' | 'fast';
 
 export interface StudioStrings {
@@ -27,6 +37,9 @@ export interface StudioStrings {
   layersPeekBtn: string;
   layersPeekTitle: string;
   lessonsIntro: string;
+  domainAll: string;
+  domainEarth: string;
+  domainSolar: string;
   lessonStepsCount: (n: number) => string;
   lessonMinutes: (m: number) => string;
   lessonStart: string;
@@ -34,6 +47,14 @@ export interface StudioStrings {
   lessonFromStart: string;
   lessonCompletedBadge: string;
   lessonFeaturedBadge: string;
+  lessonCheckStart: string;
+  lessonCheckTitle: string;
+  lessonCheckOf: (cur: number, total: number) => string;
+  lessonCheckCompleteTitle: string;
+  lessonCheckCompleteScore: (hits: number, total: number, pts: string) => string;
+  lessonCheckSkip: string;
+  lessonCheckCountTag: (n: number) => string;
+  quizSolarLoadError: string;
 
   // Lesson stage player
   lessonStepOf: (cur: number, total: number) => string;
@@ -56,15 +77,41 @@ export interface StudioStrings {
   lessonRestart: string;
   lessonBackToStudio: string;
   lessonTryQuiz: string;
+  lessonTrySolarQuiz: string;
   lessonKeyHint: string;
 
   // Quiz setup
   quizIntro: string;
   quizCategoryLabel: string;
+  quizGroupEarth: string;
+  quizGroupSolar: string;
   quizCategories: Record<QuizCategoryId, { label: string; desc: string }>;
   quizRoundsLabel: string;
   quizQuestionsUnit: (n: number) => string;
   quizStartBtn: string;
+  quizTeacherLinkBtn: string;
+  quizTeacherLinkCopied: string;
+  quizSeedLabel: string;
+  quizNewSeedBtn: string;
+  quizImportBtn: string;
+  quizImportTitle: string;
+  quizImportPlaceholder: string;
+  quizImportVerifyBtn: string;
+  quizImportDownloadCsv: string;
+  quizImportValidCount: (valid: number, invalid: number) => string;
+  quizClickSolarPrompt: string;
+  quizMcqPrompt: string;
+  quizClickedBody: (name: string) => string;
+  quizClickedEmpty: string;
+  quizCorrectChoice: string;
+  quizResultCodeTitle: string;
+  quizStudentNameLabel: string;
+  quizStudentNamePlaceholder: string;
+  quizCopyCodeBtn: string;
+  quizCopyCsvBtn: string;
+  quizDownloadCsvBtn: string;
+  quizCopiedToast: string;
+  quizSolarGrades: { s: string; a: string; b: string; c: string };
   quizBestScore: string;
   quizBestStreak: string;
   quizNoRecord: string;
@@ -106,6 +153,7 @@ export interface StudioStrings {
   quizDistanceOff: (km: string) => string;
   quizPointsEarned: (pts: string) => string;
   quizDidYouKnow: string;
+  quizSolarDidYouKnow: string;
   quizYourGuess: string;
   quizCorrectSpot: string;
   quizFlyingToAnswer: string;
@@ -140,15 +188,18 @@ const EN: StudioStrings = {
     solar: 'Leave Earth: the Sun, planets, dwarf planets and major moons in real time, at visual or true scale',
   },
 
-  studioTitle: 'Geography Studio',
-  studioSubtitle: 'Interactive 3D lessons and live globe map challenges for teachers & students',
+  studioTitle: 'Learning Studio',
+  studioSubtitle: 'Interactive 3D Earth & Solar System lessons, 3D quizzes, and shareable classroom links',
   tabLessons: 'Interactive Lessons',
-  tabQuiz: '3D Map Quiz',
+  tabQuiz: '3D Quiz',
   projectorBtn: 'A+ Large',
   projectorTitle: 'Projector / classroom large-text view',
   layersPeekBtn: 'Layers',
   layersPeekTitle: 'Toggle layer rail while in Studio',
-  lessonsIntro: 'Pick a topic: the globe automatically activates the right scientific layers, sets the astronomical season, and guides you stop by stop.',
+  lessonsIntro: 'Pick a Geography or Solar System tour: the camera flies automatically, activates the right 3D layers and time speed, and finishes with concept checks.',
+  domainAll: 'All',
+  domainEarth: 'Earth & Geography',
+  domainSolar: 'Solar System',
   lessonStepsCount: (n) => `${n} stops`,
   lessonMinutes: (m) => `~${m} min`,
   lessonStart: 'Start lesson',
@@ -156,6 +207,14 @@ const EN: StudioStrings = {
   lessonFromStart: 'Restart',
   lessonCompletedBadge: 'Completed',
   lessonFeaturedBadge: 'Featured',
+  lessonCheckStart: 'Start concept check',
+  lessonCheckTitle: 'Concept Check',
+  lessonCheckOf: (cur, total) => `Check ${cur} / ${total}`,
+  lessonCheckCompleteTitle: 'Concept check complete',
+  lessonCheckCompleteScore: (hits, total, pts) => `${hits} / ${total} correct · ${pts} pts`,
+  lessonCheckSkip: 'Skip check',
+  lessonCheckCountTag: (n) => `+${n} MCQ`,
+  quizSolarLoadError: 'Solar System 3D view could not initialize',
 
   lessonStepOf: (cur, total) => `Stop ${cur} of ${total}`,
   lessonPrev: 'Previous',
@@ -177,10 +236,13 @@ const EN: StudioStrings = {
   lessonRestart: 'Replay lesson',
   lessonBackToStudio: 'Back to lessons',
   lessonTryQuiz: 'Take 3D Map Quiz',
+  lessonTrySolarQuiz: 'Take 3D Solar Quiz',
   lessonKeyHint: 'Keys: ← / → stops · Space play · Esc exit',
 
-  quizIntro: 'Find real places directly on the 3D Earth. Drag to rotate, scroll to zoom, and click to pin your answer.',
+  quizIntro: 'Identify real Earth places or Solar System planets, moons, belts, and concepts in 3D — share one classroom seed link so every student gets the exact same questions.',
   quizCategoryLabel: 'Choose category',
+  quizGroupEarth: 'Earth & Geography',
+  quizGroupSolar: 'Solar System (3D & Concepts)',
   quizCategories: {
     all: { label: 'Mixed Atlas', desc: 'A balanced mix across countries, capitals, landforms, straits & climates' },
     countries: { label: 'Countries', desc: 'Locate nations directly on the 3D globe' },
@@ -188,10 +250,42 @@ const EN: StudioStrings = {
     'mountains-rivers': { label: 'Mountains & Rivers', desc: 'Peaks, mountain ranges, major rivers & great lakes' },
     'straits-seas': { label: 'Straits, Canals & Seas', desc: 'Strategic maritime chokepoints, canals & seas' },
     'climate-biomes': { label: 'Climate & Biomes', desc: 'Find signature Köppen zones, deserts, monsoons & biomes' },
+    'solar-all': { label: 'Solar System Mix', desc: '3D planets, moons, belts, probes & concept questions together' },
+    'solar-planets': { label: 'Planets & Dwarfs (3D)', desc: 'Find the Sun, 8 planets & dwarf planets in the 3D Solar System' },
+    'solar-moons': { label: 'Moons, Belts & Probes (3D)', desc: 'Spot Galilean moons, Titan, belts & Voyager 1 in 3D space' },
+    'solar-concepts': { label: 'Astronomy Concepts (MCQ)', desc: 'Multiple-choice checks on habitability, Kepler laws, tilts & Voyagers' },
   },
   quizRoundsLabel: 'Round length',
   quizQuestionsUnit: (n) => `${n} questions`,
   quizStartBtn: 'Start 3D Quiz',
+  quizTeacherLinkBtn: 'Copy teacher link',
+  quizTeacherLinkCopied: 'Teacher link copied',
+  quizSeedLabel: 'Class seed',
+  quizNewSeedBtn: 'New seed',
+  quizImportBtn: 'Collect student codes',
+  quizImportTitle: 'Teacher result code verifier & class CSV',
+  quizImportPlaceholder: 'Paste student result codes here (one per line, OA1|...)…',
+  quizImportVerifyBtn: 'Verify codes',
+  quizImportDownloadCsv: 'Download class CSV',
+  quizImportValidCount: (v, inv) => `${v} verified${inv ? ` · ${inv} invalid` : ''}`,
+  quizClickSolarPrompt: 'Orbit the 3D Solar System and click the target body, moon, belt, or probe',
+  quizMcqPrompt: 'Choose the best scientific answer below',
+  quizClickedBody: (name) => `You clicked ${name}`,
+  quizClickedEmpty: 'Clicked empty space',
+  quizCorrectChoice: 'Correct answer',
+  quizResultCodeTitle: 'Student result code & CSV',
+  quizStudentNameLabel: 'Student name (optional)',
+  quizStudentNamePlaceholder: 'e.g. Aysel M.',
+  quizCopyCodeBtn: 'Copy result code',
+  quizCopyCsvBtn: 'Copy CSV',
+  quizDownloadCsvBtn: 'Download CSV',
+  quizCopiedToast: 'Copied',
+  quizSolarGrades: {
+    s: 'Master Astronomer',
+    a: 'Skilled Planetary Navigator',
+    b: 'Rising Space Explorer',
+    c: 'Keep Exploring the Solar System',
+  },
   quizBestScore: 'Best score',
   quizBestStreak: 'Best streak',
   quizNoRecord: '—',
@@ -225,6 +319,7 @@ const EN: StudioStrings = {
   quizDistanceOff: (km) => `${km} km away`,
   quizPointsEarned: (pts) => `+${pts} pts`,
   quizDidYouKnow: 'Geography note',
+  quizSolarDidYouKnow: 'Astronomy note',
   quizYourGuess: 'Your guess',
   quizCorrectSpot: 'Correct location',
   quizFlyingToAnswer: 'Camera guided to correct spot',
@@ -263,6 +358,19 @@ const EN: StudioStrings = {
     cities: 'Cities',
     trade: 'Trade & Straits',
     cables: 'Submarine Cables',
+    'solar:mainBelt': 'Main Asteroid Belt',
+    'solar:trojans': 'Jupiter Trojans',
+    'solar:kuiper': 'Kuiper Belt',
+    'solar:comets': 'Comets',
+    'solar:probes': 'Deep Space Probes',
+    'solar:heliosphere': 'Heliopause',
+    'solar:habitableZone': 'Habitable Zone',
+    'solar:orbits': 'Orbits',
+    'solar:cutaway': '3D Interior Cutaway',
+    'solar:compare': 'True-Scale Compare',
+    'solar:axialAxis': '3D Spin Axis',
+    'solar:timeMachine': 'Kepler Orrery',
+    'solar:trueScale': '1:1 True Scale',
   },
 };
 
@@ -271,25 +379,28 @@ const AZ: StudioStrings = {
   modes: {
     space: 'Kosmos',
     geo: 'Coğrafiya',
-    studio: 'Dərs / Quiz',
+    studio: 'Dərs & Quiz',
     solar: 'Günəş Sistemi',
   },
   modeHints: {
     space: 'Peyklər, canlı Yer axınları, Günəş, buraxılışlar və yaxın kosmos',
     geo: 'Kartoqrafiya, fiziki relyef, iqlim, biomlar, ölkələr və ticarət yolları',
-    studio: 'Müəllim və şagirdlər üçün interaktiv 3D dərs turları və xəritə quizi',
+    studio: 'Müəllim və şagirdlər üçün Yer və Günəş Sistemi 3D dərs turları və quiz',
     solar: 'Yerdən çıxın: Günəş, planetlər, cırtdan planetlər və böyük peyklər real zamanda, vizual və ya real miqyasda',
   },
 
-  studioTitle: 'Coğrafiya Studiyası',
-  studioSubtitle: 'Müəllim və şagirdlər üçün interaktiv 3D dərs turları və canlı qlobus sınağı',
+  studioTitle: 'Tədris Studiyası',
+  studioSubtitle: 'Müəllim və şagirdlər üçün Yer və Günəş Sistemi 3D dərsləri, quiz və paylaşıla bilən sinif linkləri',
   tabLessons: 'İnteraktiv Dərslər',
-  tabQuiz: '3D Xəritə Quizi',
+  tabQuiz: '3D Quiz',
   projectorBtn: 'A+ Böyük',
   projectorTitle: 'Proyektor / sinif otağı üçün iri şrift rejimi',
   layersPeekBtn: 'Qatlar',
   layersPeekTitle: 'Studiya rejimində qatlar panelini göstər/gizlət',
-  lessonsIntro: 'Mövzunu seçin: proqram avtomatik doğru elmi qatları açır, uyğun fəsil/tarixə keçir və kameranı nümunələr üzrə addım-addım aparır.',
+  lessonsIntro: 'Coğrafiya və ya Günəş Sistemi dərsini seçin: kamera avtomatik uçur, doğru 3D qatları və zaman sürətini açır, sonda anlayış yoxlaması təqdim edir.',
+  domainAll: 'Hamısı',
+  domainEarth: 'Yer və Coğrafiya',
+  domainSolar: 'Günəş Sistemi',
   lessonStepsCount: (n) => `${n} dayanacaq`,
   lessonMinutes: (m) => `~${m} dəq`,
   lessonStart: 'Dərsə başla',
@@ -297,6 +408,14 @@ const AZ: StudioStrings = {
   lessonFromStart: 'Başdan',
   lessonCompletedBadge: 'Tamamlandı',
   lessonFeaturedBadge: 'Seçilmiş',
+  lessonCheckStart: 'Anlayış yoxlamasına başla',
+  lessonCheckTitle: 'Dərs sonu anlayış yoxlaması',
+  lessonCheckOf: (cur, total) => `Yoxlama ${cur} / ${total}`,
+  lessonCheckCompleteTitle: 'Anlayış yoxlaması tamamlandı',
+  lessonCheckCompleteScore: (hits, total, pts) => `${hits} / ${total} doğru · ${pts} bal`,
+  lessonCheckSkip: 'Yoxlamanı keç',
+  lessonCheckCountTag: (n) => `+${n} test`,
+  quizSolarLoadError: '3D Günəş Sistemi səhnəsi açıla bilmədi',
 
   lessonStepOf: (cur, total) => `Dayanacaq ${cur} / ${total}`,
   lessonPrev: 'Əvvəlki',
@@ -318,10 +437,13 @@ const AZ: StudioStrings = {
   lessonRestart: 'Yenidən izlə',
   lessonBackToStudio: 'Dərslərə qayıt',
   lessonTryQuiz: '3D Xəritə Quizinə keç',
+  lessonTrySolarQuiz: '3D Günəş Sistemi Quizinə keç',
   lessonKeyHint: 'Klaviatura: ← / → addımlar · Boşluq avto · Esc çıxış',
 
-  quizIntro: 'Obyektləri birbaşa 3D Yer kürəsində tapın. Qlobusu fırladın, yaxınlaşdırın və cavab üçün klikləyin.',
+  quizIntro: 'Obyektləri 3D Yer kürəsində və ya 3D Günəş Sistemində tapın, anlayış suallarını cavablandırın və müəllim linki ilə bütün sinfə eyni sualları paylaşın.',
   quizCategoryLabel: 'Kateqoriya seçin',
+  quizGroupEarth: 'Yer və Coğrafiya',
+  quizGroupSolar: 'Günəş Sistemi (3D və Anlayış)',
   quizCategories: {
     all: { label: 'Qarışıq Atlas', desc: 'Ölkələr, paytaxtlar, relyef, boğazlar və iqlimdən qarışıq suallar' },
     countries: { label: 'Ölkələr', desc: 'Dünya ölkələrini birbaşa 3D qlobusda tapın' },
@@ -329,10 +451,42 @@ const AZ: StudioStrings = {
     'mountains-rivers': { label: 'Dağlar və Çaylar', desc: 'Zirvələr, dağ sistemləri, böyük çaylar və göllər' },
     'straits-seas': { label: 'Boğazlar, Kanallar və Dənizlər', desc: 'Strateji dəniz boğazları, kanallar və dənizlər' },
     'climate-biomes': { label: 'İqlim və Biomlar', desc: 'Köppen zonaları, səhralar, musonlar və təbii zonalar' },
+    'solar-all': { label: 'Günəş Sistemi Qarışıq', desc: '3D planetlər, peyklər, qurşaqlar, aparatlar və anlayış sualları' },
+    'solar-planets': { label: 'Planetlər və Cırtdanlar (3D)', desc: 'Günəşi, 8 planeti və cırtdan planetləri 3D fəzada tanıyın' },
+    'solar-moons': { label: 'Peyklər, Qurşaqlar və Aparatlar (3D)', desc: 'Qaliley peykləri, Titan, qurşaqlar və Voyager 1-i 3D-də tapın' },
+    'solar-concepts': { label: 'Astronomiya Anlayışları (Test)', desc: 'Yaşanabilən zona, Kepler qanunları, ox əyriliyi və Voyager üzrə test' },
   },
   quizRoundsLabel: 'Sual sayı',
   quizQuestionsUnit: (n) => `${n} sual`,
   quizStartBtn: '3D Quizə başla',
+  quizTeacherLinkBtn: 'Müəllim linkini kopyala',
+  quizTeacherLinkCopied: 'Müəllim linki kopyalandı',
+  quizSeedLabel: 'Sinif kodu',
+  quizNewSeedBtn: 'Yeni kod',
+  quizImportBtn: 'Şagird kodlarını topla',
+  quizImportTitle: 'Müəllim nəticə yoxlayıcısı və sinif CSV-si',
+  quizImportPlaceholder: 'Şagird nəticə kodlarını bura yapışdırın (hər sətirdə bir kod, OA1|...)…',
+  quizImportVerifyBtn: 'Kodları yoxla',
+  quizImportDownloadCsv: 'Sinif CSV-sini yüklə',
+  quizImportValidCount: (v, inv) => `${v} təsdiqləndi${inv ? ` · ${inv} etibarsız` : ''}`,
+  quizClickSolarPrompt: '3D Günəş Sistemini fırladın və hədəf planet, peyk, qurşaq və ya aparatı klikləyin',
+  quizMcqPrompt: 'Aşağıdakı variantlardan ən doğru elmi cavabı seçin',
+  quizClickedBody: (name) => `Seçdiyiniz: ${name}`,
+  quizClickedEmpty: 'Boş fəzaya kliklədiniz',
+  quizCorrectChoice: 'Doğru cavab',
+  quizResultCodeTitle: 'Şagird nəticə kodu və CSV',
+  quizStudentNameLabel: 'Şagirdin adı (istəyə bağlı)',
+  quizStudentNamePlaceholder: 'məs. Aysel M.',
+  quizCopyCodeBtn: 'Nəticə kodunu kopyala',
+  quizCopyCsvBtn: 'CSV kopyala',
+  quizDownloadCsvBtn: 'CSV yüklə',
+  quizCopiedToast: 'Kopyalandı',
+  quizSolarGrades: {
+    s: 'Usta Astronom',
+    a: 'Bacarıqlı Kosmik Naviqator',
+    b: 'İrəliləyən Tədqiqatçı',
+    c: 'Günəş Sistemini kəşf etməyə davam et',
+  },
   quizBestScore: 'Ən yüksək bal',
   quizBestStreak: 'Ən uzun seriya',
   quizNoRecord: '—',
@@ -366,6 +520,7 @@ const AZ: StudioStrings = {
   quizDistanceOff: (km) => `${km} km məsafə`,
   quizPointsEarned: (pts) => `+${pts} bal`,
   quizDidYouKnow: 'Öyrədici qeyd',
+  quizSolarDidYouKnow: 'Astronomiya qeydi',
   quizYourGuess: 'Sizin seçiminiz',
   quizCorrectSpot: 'Doğru məkan',
   quizFlyingToAnswer: 'Kamera doğru məkana yönəldildi',
@@ -404,6 +559,19 @@ const AZ: StudioStrings = {
     cities: 'Şəhərlər',
     trade: 'Ticarət və boğazlar',
     cables: 'Sualtı kabellər',
+    'solar:mainBelt': 'Əsas Asteroid Qurşağı',
+    'solar:trojans': 'Yupiter Troyalıları',
+    'solar:kuiper': 'Koyper Qurşağı',
+    'solar:comets': 'Kometlər',
+    'solar:probes': 'Kosmos aparatları',
+    'solar:heliosphere': 'Heliopauza',
+    'solar:habitableZone': 'Yaşanabilən zona',
+    'solar:orbits': 'Orbitlər',
+    'solar:cutaway': '3D Daxili kəsik',
+    'solar:compare': 'Real ölçü müqayisəsi',
+    'solar:axialAxis': '3D Fırlanma oxu',
+    'solar:timeMachine': 'Kepler Orrerisi',
+    'solar:trueScale': '1:1 Real miqyas',
   },
 };
 

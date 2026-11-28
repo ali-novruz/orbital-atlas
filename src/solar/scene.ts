@@ -64,6 +64,7 @@ import { daysJ2000, orbitPath, orientation, relativePosition } from './ephem';
 import { HeliosphereLayer } from './heliosphere';
 import { LOOK, type BodyLook } from './look';
 import { disposeObject3D, SolarModelManager } from './models';
+import { AxialAxisOverlay, BELT_AU_RANGES, BeltHighlightOverlay, HabitableZoneOverlay } from './overlays';
 import {
   PROBE_BY_ID,
   PROBES_CATALOG,
@@ -97,8 +98,10 @@ const DAY_MS = 86_400_000;
 const TDB_MINUS_UTC_MS = 69_184;
 
 export type SdoChannelId = 'photo' | '0171' | '0193' | '0304' | '0131' | 'HMIIC' | 'HMIB';
-export type SolarLayerKey = BeltKind | 'comets' | 'probes' | 'heliosphere' | 'orbits';
+export type SolarLayerKey = BeltKind | 'comets' | 'probes' | 'heliosphere' | 'orbits' | 'habitableZone';
 export type FocusId = BodyId | ProbeId | `comet-${string}` | 'system';
+export type SolarPickId = Exclude<FocusId, 'system'> | BeltKind;
+export type SolarCameraPreset = 'system' | 'system-inner' | 'system-hz' | 'system-outer' | 'kuiper-view' | 'heliosphere-view';
 
 export interface SdoChannelStatus {
   channel: SdoChannelId;
@@ -195,7 +198,7 @@ export interface SolarSceneHooks {
   onFocus(id: FocusId): void;
   onError(what: string, message: string): void;
   labelText(id: Exclude<FocusId, 'system'>): string;
-  heliosphereLabels(): { heliopause: string; shock: string };
+  heliosphereLabels(): { heliopause: string; shock: string; habitableZone: string };
   onSdoStatus?(status: SdoChannelStatus): void;
   /** Cutaway layer label text (current language). */
   layerLabel(layer: InteriorLayer): string;
@@ -235,6 +238,10 @@ export class SolarScene {
   cometNodes = new Map<string, CometVisual>();
   belts: SolarBelts;
   heliosphere: HeliosphereLayer;
+  habitableZone: HabitableZoneOverlay;
+  axialAxis: AxialAxisOverlay;
+  beltHighlight: BeltHighlightOverlay;
+  axialBodyId: BodyId | null = null;
   models: SolarModelManager;
   readonly layers: Record<SolarLayerKey, boolean> = {
     mainBelt: true,
@@ -244,6 +251,7 @@ export class SolarScene {
     probes: true,
     heliosphere: true,
     orbits: true,
+    habitableZone: false,
   };
   /** 0 = visual scale … 1 = true scale (eased). */
   s = 0;
@@ -283,6 +291,14 @@ export class SolarScene {
   private probeOrder: ProbeNode[] = [];
   private helioLabelEl!: HTMLDivElement;
   private shockLabelEl!: HTMLDivElement;
+  private hzLabelEl!: HTMLDivElement;
+  private quizOverlayEl: HTMLDivElement;
+  private quizTargetEl: HTMLDivElement;
+  private quizGuessEl: HTMLDivElement;
+  private quizFeedback: { target: SolarPickId | null; guess?: SolarPickId | null; color?: string; targetLabel?: string; guessLabel?: string } | null = null;
+  quizBlind = false;
+  pickIncludeBelts = false;
+  pickInterceptor: ((id: SolarPickId | null, x: number, y: number) => boolean) | null = null;
   private raf = 0;
   private last = performance.now();
   private elapsedSec = 0;
@@ -319,7 +335,16 @@ export class SolarScene {
     this.labelsEl.className = 'solar-labels';
     this.cutLabelsEl = document.createElement('div');
     this.cutLabelsEl.className = 'solar-cut-labels';
-    host.append(this.canvas, this.labelsEl, this.cutLabelsEl);
+    this.quizOverlayEl = document.createElement('div');
+    this.quizOverlayEl.className = 'solar-quiz-overlay';
+    this.quizTargetEl = document.createElement('div');
+    this.quizTargetEl.className = 'solar-quiz-reticle target';
+    this.quizTargetEl.hidden = true;
+    this.quizGuessEl = document.createElement('div');
+    this.quizGuessEl.className = 'solar-quiz-reticle guess';
+    this.quizGuessEl.hidden = true;
+    this.quizOverlayEl.append(this.quizGuessEl, this.quizTargetEl);
+    host.append(this.canvas, this.labelsEl, this.cutLabelsEl, this.quizOverlayEl);
     try {
       this.renderer = new WebGLRenderer({
         canvas: this.canvas,
@@ -333,6 +358,7 @@ export class SolarScene {
       this.canvas.remove();
       this.labelsEl.remove();
       this.cutLabelsEl.remove();
+      this.quizOverlayEl.remove();
       throw e;
     }
     solarStats.contexts++;
@@ -347,6 +373,9 @@ export class SolarScene {
     this.hiMax = opts.lite ? 0 : 2;
     this.belts = new SolarBelts(opts.lite, undefined, (msg) => this.fail('belts', new Error(msg)));
     this.heliosphere = new HeliosphereLayer();
+    this.habitableZone = new HabitableZoneOverlay();
+    this.axialAxis = new AxialAxisOverlay();
+    this.beltHighlight = new BeltHighlightOverlay();
     this.models = new SolarModelManager(this.renderer);
     this.build();
     this.resize();
@@ -423,19 +452,23 @@ export class SolarScene {
     this.glow.renderOrder = 5;
     this.scene.add(this.glow);
 
-    // GPU-instanced small-body belts & Heliosphere
+    // GPU-instanced small-body belts, Heliosphere & educational overlays
     this.scene.add(this.belts.group);
     this.belts.startLoad();
     this.scene.add(this.heliosphere.group);
+    this.scene.add(this.habitableZone.mesh, this.beltHighlight.mesh, this.axialAxis.group);
 
-    // Heliosphere annotation labels (shown when zoomed out to interstellar distances)
+    // Heliosphere & Habitable Zone annotation labels
     this.helioLabelEl = document.createElement('div');
     this.helioLabelEl.className = 'solar-helio-lbl';
     this.helioLabelEl.hidden = true;
     this.shockLabelEl = document.createElement('div');
     this.shockLabelEl.className = 'solar-helio-lbl shock';
     this.shockLabelEl.hidden = true;
-    this.labelsEl.append(this.helioLabelEl, this.shockLabelEl);
+    this.hzLabelEl = document.createElement('div');
+    this.hzLabelEl.className = 'solar-helio-lbl hz';
+    this.hzLabelEl.hidden = true;
+    this.labelsEl.append(this.helioLabelEl, this.shockLabelEl, this.hzLabelEl);
 
     // Baseline featured comets (Halley, Encke, 67P); refreshed + expanded when /api/solar-comets arrives
     this.setCometsData(BASELINE_COMETS);
@@ -681,6 +714,35 @@ export class SolarScene {
     this.layers[key] = on;
     if (key === 'mainBelt' || key === 'trojans' || key === 'kuiper') this.belts.setVisible(key, on);
     if (key === 'heliosphere') this.heliosphere.enabled = on;
+    if (key === 'habitableZone') this.habitableZone.setVisible(on);
+  }
+
+  setAxialAxis(id: BodyId | null) {
+    this.axialBodyId = id;
+    if (!id) this.axialAxis.hide();
+  }
+
+  setQuizBlind(blind: boolean) {
+    this.quizBlind = blind;
+    this.labelsEl.classList.toggle('quiz-blind', blind);
+  }
+
+  setQuizFeedback(fb: { target: SolarPickId | null; guess?: SolarPickId | null; color?: string; targetLabel?: string; guessLabel?: string } | null) {
+    this.quizFeedback = fb;
+    const isBelt = (id: SolarPickId | null | undefined): id is BeltKind => id === 'mainBelt' || id === 'trojans' || id === 'kuiper';
+    if (fb && isBelt(fb.target)) {
+      this.beltHighlight.set(fb.target, fb.color ?? '#6ff0a8');
+    } else {
+      this.beltHighlight.set(null);
+    }
+    if (!fb || !fb.target) {
+      this.quizTargetEl.hidden = true;
+      this.quizGuessEl.hidden = true;
+    } else {
+      this.quizTargetEl.style.setProperty('--qc', fb.color ?? '#6ff0a8');
+      this.quizTargetEl.dataset.label = fb.targetLabel ?? '';
+      this.quizGuessEl.dataset.label = fb.guessLabel ?? '';
+    }
   }
 
   private ensureProbeModel(p: ProbeNode) {
@@ -898,6 +960,7 @@ export class SolarScene {
     b.querySelector('span')!.textContent = this.hooks.labelText(id);
     b.addEventListener('click', (e) => {
       e.stopPropagation();
+      if (this.pickInterceptor && this.pickInterceptor(id, e.clientX, e.clientY)) return;
       this.flyTo(id);
       this.hooks.onFocus(id);
     });
@@ -914,6 +977,7 @@ export class SolarScene {
     const hl = this.hooks.heliosphereLabels();
     this.helioLabelEl.textContent = hl.heliopause;
     this.shockLabelEl.textContent = hl.shock;
+    this.hzLabelEl.textContent = hl.habitableZone;
   }
 
   private fail(what: string, e: unknown) {
@@ -1118,6 +1182,36 @@ export class SolarScene {
     }
   }
 
+  /** Fly to a body/probe/comet with an explicit framing multiplier and elevation (ideal for moon systems & lessons). */
+  flyToWithZoom(id: FocusId, zoomK = 1, el?: number) {
+    this.flyTo(id);
+    if (this.flight) {
+      this.flight.zoomK = zoomK;
+      if (el != null) this.flight.el1 = el;
+    }
+  }
+
+  /** Named camera presets for curriculum lessons and Solar System 3D quizzes. */
+  focusPreset(preset: SolarCameraPreset) {
+    if (preset === 'kuiper-view') return this.viewKuiperBelt();
+    if (preset === 'heliosphere-view') return this.viewHeliosphere();
+    this.flyTo('system');
+    if (!this.flight) return;
+    if (preset === 'system-hz') {
+      this.flight.zoomK = 0.24;
+      this.flight.el1 = 0.96;
+    } else if (preset === 'system-inner') {
+      this.flight.zoomK = 0.36;
+      this.flight.el1 = 0.88;
+    } else if (preset === 'system-outer') {
+      this.flight.zoomK = 1.05;
+      this.flight.el1 = 0.86;
+    } else {
+      this.flight.zoomK = 1.0;
+      this.flight.el1 = 0.92;
+    }
+  }
+
   private arrivalAngles(id: FocusId): [number, number] {
     if (id === 'system') return [this.az, 0.95];
     if (id === 'sun') return [this.az, 0.22];
@@ -1269,7 +1363,9 @@ export class SolarScene {
       return;
     }
     this.updateCutaway();
+    this.updateEducationalOverlays();
     this.updateLabels();
+    this.updateQuizReticles();
     this.updateMarkers();
     this.wantTextures();
     this.sky.position.copy(this.camera.position);
@@ -1808,7 +1904,7 @@ export class SolarScene {
           }
         }
       }
-      const lw = (it.label.textContent?.length ?? 6) * (it.kind === 'moon' || it.kind === 'probe' || it.kind.startsWith('comet') ? 6.6 : 7.6) + 12;
+      const lw = (it.label.textContent?.length ?? 6) * (it.kind === 'moon' || it.kind === 'probe' || it.kind.startsWith('comet') ? 7.4 : 8.4) + 18;
       const r0 = Math.max(0, it.rpx);
       const g = r0 + 4;
       const slots: [number, number, string, string, [number, number, number, number]][] = [
@@ -1873,6 +1969,110 @@ export class SolarScene {
     };
     placeHelioLabel(this.helioLabelEl, this.heliosphere.noseWorld, 0.22);
     placeHelioLabel(this.shockLabelEl, this.heliosphere.shockWorld, 0.32);
+
+    // Habitable Zone floating label (when layer active and not quiz-blind)
+    if (this.layers.habitableZone && !this.quizBlind) {
+      const v = vTmp.copy(this.habitableZone.labelWorld).applyMatrix4(cam.matrixWorldInverse);
+      const depth = -v.z;
+      const rawSx = depth > 0 ? w / 2 + (v.x / depth) * fy + this.shiftX : -999;
+      const sy = depth > 0 ? h / 2 - (v.y / depth) * fy + this.shiftY : -999;
+      const halfW = Math.max(96, (this.hzLabelEl.offsetWidth || 210) * 0.5 + 10);
+      const sx = Math.max(halfW, Math.min(w - halfW, rawSx));
+      const blocked = this.blockers.some((r) => sx + halfW > r.left && sx - halfW < r.right && sy + 16 > r.top && sy - 16 < r.bottom);
+      if (depth > 0 && sy > 54 && sy < h - 54 && !blocked) {
+        this.hzLabelEl.style.transform = `translate3d(${sx.toFixed(1)}px, ${sy.toFixed(1)}px, 0) translate(-50%, -50%)`;
+        this.hzLabelEl.hidden = false;
+      } else {
+        this.hzLabelEl.hidden = true;
+      }
+    } else {
+      this.hzLabelEl.hidden = true;
+    }
+  }
+
+  private updateEducationalOverlays() {
+    this.habitableZone.update(this.s, this.elapsedSec);
+    const jup = this.nodes.get('jupiter');
+    const jupLon = jup ? Math.atan2(-jup.world.z, jup.world.x) : 0;
+    this.beltHighlight.update(this.s, this.elapsedSec, jupLon);
+    if (this.axialBodyId) {
+      const n = this.nodes.get(this.axialBodyId);
+      if (n) this.axialAxis.update(n.world, n.R, n.tiltM);
+      else this.axialAxis.hide();
+    } else {
+      this.axialAxis.hide();
+    }
+  }
+
+  private updateQuizReticles() {
+    const fb = this.quizFeedback;
+    if (!fb || !fb.target) {
+      this.quizTargetEl.hidden = true;
+      this.quizGuessEl.hidden = true;
+      return;
+    }
+    const isBelt = (id: SolarPickId | null | undefined) => id === 'mainBelt' || id === 'trojans' || id === 'kuiper';
+    const maxR = Math.min(innerWidth, innerHeight) * 0.36;
+    const place = (el: HTMLDivElement, id: SolarPickId | null | undefined, minR: number) => {
+      if (!id || isBelt(id)) {
+        el.hidden = true;
+        return;
+      }
+      const pt = this.getScreenPoint(id);
+      if (!pt || !pt.visible) {
+        el.hidden = true;
+        return;
+      }
+      const r = Math.max(minR, Math.min(maxR, (pt.rpx ?? 18) + 10));
+      el.style.transform = `translate3d(${pt.x.toFixed(1)}px, ${pt.y.toFixed(1)}px, 0)`;
+      el.style.setProperty('--qr', `${r.toFixed(1)}px`);
+      el.hidden = false;
+      // Suppress duplicate body label while quiz reticle displays its pill cleanly
+      const bodyNode = this.nodes.get(id as BodyId);
+      if (bodyNode) bodyNode.label.hidden = true;
+    };
+    place(this.quizTargetEl, fb.target, 22);
+    place(this.quizGuessEl, fb.guess && fb.guess !== fb.target ? fb.guess : null, 18);
+  }
+
+  /** Project a body, probe, comet, or belt representative point to viewport CSS pixels. */
+  getScreenPoint(id: SolarPickId): { x: number; y: number; visible: boolean; rpx?: number } | null {
+    const w = innerWidth;
+    const h = innerHeight;
+    const fy = h / 2 / Math.tan((this.camera.fov * DEG) / 2);
+    const projectWorld = (world: Vector3, rpx = 18) => {
+      const v = vTmp.copy(world).applyMatrix4(this.camera.matrixWorldInverse);
+      const depth = -v.z;
+      if (depth <= 0) return { x: 0, y: 0, visible: false, rpx: 0 };
+      const x = w / 2 + (v.x / depth) * fy + this.shiftX;
+      const y = h / 2 - (v.y / depth) * fy + this.shiftY;
+      const visible = x >= 8 && x <= w - 8 && y >= 8 && y <= h - 8;
+      return { x, y, visible, rpx };
+    };
+    if (id === 'mainBelt' || id === 'trojans' || id === 'kuiper') {
+      const [aIn, aOut] = BELT_AU_RANGES[id];
+      const r = helioDistAt(((aIn + aOut) * 0.5) * AU_KM, this.s);
+      let angle = 0.7;
+      if (id === 'trojans') {
+        const jup = this.nodes.get('jupiter');
+        angle = (jup ? Math.atan2(-jup.world.z, jup.world.x) : 0) + Math.PI / 3;
+      }
+      // Try candidate angles to find one clearly on-screen and not blocked by UI
+      const candidates = id === 'trojans' ? [angle, angle - (2 * Math.PI) / 3] : [0.7, 2.3, -0.8, -2.3, 0, Math.PI];
+      for (const a of candidates) {
+        const pt = projectWorld(vTmp2.set(Math.cos(a) * r, 0, -Math.sin(a) * r), 24);
+        const blocked = this.blockers.some((b) => pt.x > b.left && pt.x < b.right && pt.y > b.top && pt.y < b.bottom);
+        if (pt.visible && !blocked) return pt;
+      }
+      return projectWorld(vTmp2.set(Math.cos(angle) * r, 0, -Math.sin(angle) * r), 24);
+    }
+    const body = this.nodes.get(id as BodyId);
+    if (body) return { x: body.sx, y: body.sy, visible: body.onScreen, rpx: body.rpx };
+    const probe = this.probeNodes.get(id as ProbeId);
+    if (probe) return { x: probe.sx, y: probe.sy, visible: probe.onScreen && probe.inCoverage, rpx: Math.max(14, probe.rpx) };
+    const comet = this.cometNodes.get(id);
+    if (comet) return { x: comet.sx, y: comet.sy, visible: comet.onScreen, rpx: Math.max(14, comet.rpx) };
+    return null;
   }
 
   // -------------------------------------------------------------- input ----
@@ -1964,16 +2164,29 @@ export class SolarScene {
     if (this.sT < 1) this.sCamK = this.dist / this.camRef(this.focus, this.s);
   }
 
-  pickAt(x: number, y: number): Exclude<FocusId, 'system'> | null {
-    let best: Exclude<FocusId, 'system'> | null = null;
+  pickAt(x: number, y: number, includeBelts = this.pickIncludeBelts): SolarPickId | null {
+    let best: SolarPickId | null = null;
     let bestScore = Infinity;
     for (const n of this.nodes.values()) {
       if (!n.onScreen) continue;
-      if (n.def.kind === 'moon' && n.label.hidden && n.def.id !== this.selected && n.rpx < 4) continue;
+      if (n.def.kind === 'moon' && !this.quizBlind && n.label.hidden && n.def.id !== this.selected && n.rpx < 4) continue;
+      if (n.def.kind === 'moon' && this.quizBlind && n.def.parent) {
+        const p = this.nodes.get(n.def.parent);
+        if (p && p.onScreen && Math.hypot(n.sx - p.sx, n.sy - p.sy) < Math.max(8, p.rpx * 0.7) && n.rpx < 2) continue;
+      }
       const d = Math.hypot(x - n.sx, y - n.sy);
-      const r = Math.max(n.rpx, 16);
+      const r = Math.max(n.rpx, this.quizBlind ? 22 : 16);
       if (d > r) continue;
-      const score = n.rpx >= 16 ? n.depth * 1e-9 : 1 + d;
+      // In blind quiz mode, prioritize a directly-clicked moon over its large parent planet disc behind it
+      const score = this.quizBlind
+        ? n.def.kind === 'moon'
+          ? d * 0.5
+          : n.rpx >= 16
+            ? 12 + n.depth * 1e-9
+            : 14 + d
+        : n.rpx >= 16
+          ? n.depth * 1e-9
+          : 1 + d;
       if (score < bestScore) {
         bestScore = score;
         best = n.def.id;
@@ -1983,7 +2196,7 @@ export class SolarScene {
       for (const p of this.probeNodes.values()) {
         if (!p.onScreen || !p.inCoverage) continue;
         const d = Math.hypot(x - p.sx, y - p.sy);
-        if (d > 18) continue;
+        if (d > (this.quizBlind ? 24 : 18)) continue;
         const score = 1.5 + d;
         if (score < bestScore) {
           bestScore = score;
@@ -2003,19 +2216,54 @@ export class SolarScene {
         }
       }
     }
+    if (!best && includeBelts) {
+      const beltHit = this.pickBeltAt(x, y);
+      if (beltHit) return beltHit;
+    }
     return best;
+  }
+
+  private pickBeltAt(x: number, y: number): BeltKind | null {
+    const w = innerWidth;
+    const h = innerHeight;
+    if (w <= 0 || h <= 0) return null;
+    const ndcX = (x / w) * 2 - 1;
+    const ndcY = -(y / h) * 2 + 1;
+    const origin = vTmp.copy(this.camera.position);
+    const farPt = vTmp2.set(ndcX, ndcY, 0.5).unproject(this.camera);
+    const dir = farPt.sub(origin).normalize();
+    if (Math.abs(dir.y) < 1e-5) return null;
+    const t = -origin.y / dir.y;
+    if (t <= 0) return null;
+    const hx = origin.x + dir.x * t;
+    const hz = origin.z + dir.z * t;
+    const r = Math.hypot(hx, hz);
+    const inBand = (minAu: number, maxAu: number) => r >= helioDistAt(minAu * AU_KM, this.s) && r <= helioDistAt(maxAu * AU_KM, this.s);
+    if (this.layers.mainBelt && inBand(1.95, 3.55)) return 'mainBelt';
+    if (this.layers.trojans && inBand(4.5, 6.0)) {
+      const jup = this.nodes.get('jupiter');
+      if (jup) {
+        const hitLon = Math.atan2(-hz, hx);
+        const jupLon = Math.atan2(-jup.world.z, jup.world.x);
+        const diff = Math.abs(Math.atan2(Math.sin(hitLon - jupLon), Math.cos(hitLon - jupLon))) / DEG;
+        if (diff >= 20 && diff <= 110) return 'trojans';
+      }
+    }
+    if (this.layers.kuiper && inBand(25.5, 68.0)) return 'kuiper';
+    return null;
   }
 
   private click(x: number, y: number) {
     if (this.compare) return;
     const id = this.pickAt(x, y);
-    if (!id) return;
+    if (this.pickInterceptor && this.pickInterceptor(id, x, y)) return;
+    if (!id || id === 'mainBelt' || id === 'trojans' || id === 'kuiper') return;
     this.flyTo(id);
     this.hooks.onFocus(id);
   }
 
   private hover(x: number, y: number) {
-    this.canvas.classList.toggle('pointing', !this.compare && !!this.pickAt(x, y));
+    this.canvas.classList.toggle('pointing', !this.compare && (!!this.pickInterceptor || !!this.pickAt(x, y)));
   }
 
   resize() {
@@ -2049,6 +2297,9 @@ export class SolarScene {
     }
     this.belts.dispose();
     this.heliosphere.dispose();
+    this.habitableZone.dispose();
+    this.beltHighlight.dispose();
+    this.axialAxis.dispose();
     for (const c of this.cometNodes.values()) disposeCometVisual(c);
     this.cometNodes.clear();
     disposeCometSharedAssets();
@@ -2091,6 +2342,7 @@ export class SolarScene {
     this.canvas.remove();
     this.labelsEl.remove();
     this.cutLabelsEl.remove();
+    this.quizOverlayEl.remove();
     this.nodes.clear();
     solarStats.live--;
     return before;

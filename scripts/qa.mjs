@@ -18,6 +18,7 @@ const SUITES = {
   solar: ['scripts/verify_solar.mjs', 'shots/solar'],
   labdata: ['node_modules/tsx/dist/cli.mjs', 'scripts/verify_lab_data.ts'],
   lab: ['scripts/verify_lab.mjs', 'shots/lab'],
+  'solar-studio': ['scripts/verify_solar_studio.mjs', 'shots/solar-studio'],
 };
 const pick = process.argv.slice(2);
 for (const p of pick) if (!(p in SUITES)) throw new Error(`unknown suite "${p}" (have: ${Object.keys(SUITES).join(', ')})`);

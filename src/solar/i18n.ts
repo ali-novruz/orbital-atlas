@@ -13,7 +13,7 @@ export interface SolarStrings {
   groups: Record<BodyKind | 'system' | 'layers' | 'probe' | 'comet', string>;
   kind: Record<BodyKind | 'probe' | 'comet', string>;
   layers: Record<SolarLayerKey, string>;
-  layerMeta: { mainBelt: string; trojans: string; kuiper: string };
+  layerMeta: { mainBelt: string; trojans: string; kuiper: string; habitableZone: string };
   moonOf: (parent: string) => string;
   scaleLabel: string;
   scaleVisual: string;
@@ -118,6 +118,7 @@ export interface SolarStrings {
   // Heliosphere labels
   heliopauseLabel: string;
   shockLabel: string;
+  habitableZoneLabel: string;
   cometClasses: Record<string, string>;
   units: { km: string; au: string; min: string; h: string; d: string; yr: string; s: string; kg: string; gcm3: string; ms2: string; kms: string; kmh: string };
 }
@@ -155,8 +156,9 @@ const en: SolarStrings = {
     probes: 'Deep space probes',
     heliosphere: 'Heliopause',
     orbits: 'Orbit lines',
+    habitableZone: 'Habitable zone',
   },
-  layerMeta: { mainBelt: '2.1–3.3 AU', trojans: 'L4 · L5', kuiper: '30–64 AU' },
+  layerMeta: { mainBelt: '2.1–3.3 AU', trojans: 'L4 · L5', kuiper: '30–64 AU', habitableZone: '0.95–1.67 AU' },
   moonOf: (p) => `Moon of ${p}`,
   scaleLabel: 'Scale',
   scaleVisual: 'Visual',
@@ -271,6 +273,7 @@ const en: SolarStrings = {
   probeEphemSrc: (id) => `NASA/JPL Horizons (heliocentric ECLIPJ2000, ID ${id})`,
   heliopauseLabel: 'Heliopause · ~121 AU',
   shockLabel: 'Termination Shock · ~90 AU',
+  habitableZoneLabel: 'Habitable Zone · 0.95–1.67 AU',
   cometClasses: {
     HTC: 'Halley-type comet',
     Encke: 'Encke-type comet',
@@ -318,8 +321,9 @@ const az: SolarStrings = {
     probes: 'Kosmos aparatları',
     heliosphere: 'Heliopauza (Heliosfer)',
     orbits: 'Orbit xətləri',
+    habitableZone: 'Yaşanabilən zona',
   },
-  layerMeta: { mainBelt: '2,1–3,3 AB', trojans: 'L4 · L5', kuiper: '30–64 AB' },
+  layerMeta: { mainBelt: '2,1–3,3 AB', trojans: 'L4 · L5', kuiper: '30–64 AB', habitableZone: '0,95–1,67 AB' },
   moonOf: (p) => `${p} peyki`,
   scaleLabel: 'Miqyas',
   scaleVisual: 'Vizual',
@@ -434,6 +438,7 @@ const az: SolarStrings = {
   probeEphemSrc: (id) => `NASA/JPL Horizons (heliosentrik ECLIPJ2000, ID ${id})`,
   heliopauseLabel: 'Heliopauza · ~121 AB',
   shockLabel: 'Sonlanma zərbəsi · ~90 AB',
+  habitableZoneLabel: 'Yaşanabilən zona · 0,95–1,67 AB',
   cometClasses: {
     HTC: 'Halley tipli komet',
     Encke: 'Enke tipli komet',

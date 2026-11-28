@@ -25,7 +25,9 @@ import {
   type FocusId,
   type SdoChannelId,
   type SdoChannelStatus,
+  type SolarCameraPreset,
   type SolarLayerKey,
+  type SolarPickId,
 } from './scene';
 import { texStats, TEX } from './textures';
 import type { BodyDef, BodyId } from './types';
@@ -35,6 +37,8 @@ export interface SolarHost {
   startMs: number;
   lite: boolean;
   reducedMotion: boolean;
+  /** True when mounted as the 3D stage behind Studio lessons or Solar 3D quizzes. */
+  hosted?: boolean;
   onUrlChange(mode: 'push' | 'replace'): void;
   toast(title: string, body: string): void;
 }
@@ -133,7 +137,7 @@ function fmtBar(bar: number): string {
 }
 
 const SDO_CHANNEL_LIST: SdoChannelId[] = ['photo', '0171', '0193', '0304', '0131', 'HMIIC', 'HMIB'];
-const LAYER_LIST: SolarLayerKey[] = ['mainBelt', 'trojans', 'kuiper', 'comets', 'probes', 'heliosphere', 'orbits'];
+const LAYER_LIST: SolarLayerKey[] = ['mainBelt', 'trojans', 'kuiper', 'comets', 'probes', 'heliosphere', 'habitableZone', 'orbits'];
 
 export class SolarMode {
   readonly stage = h('div.solar-stage');
@@ -197,7 +201,7 @@ export class SolarMode {
           labelText: (id) => this.targetLabel(id),
           heliosphereLabels: () => {
             const t = trsol();
-            return { heliopause: t.heliopauseLabel, shock: t.shockLabel };
+            return { heliopause: t.heliopauseLabel, shock: t.shockLabel, habitableZone: t.habitableZoneLabel };
           },
           onSdoStatus: (st) => {
             this.sdoStatus = st;
@@ -217,6 +221,7 @@ export class SolarMode {
       throw new Error(trsol().webglError((e as Error).message));
     }
     this.liveTime = Math.abs(host.startMs - Date.now()) < 5000;
+    if (host.hosted) this.el.classList.add('hosted');
     this.el.append(this.rail, this.chips, this.dossier, this.cmpPanel, this.tmPanel, this.bar);
     host.ui.append(this.el);
     this.scene.start();
@@ -386,7 +391,6 @@ export class SolarMode {
       if (x && y && BY_ID.has(x as BodyId) && BY_ID.has(y as BodyId)) {
         this.openCompare(x as BodyId, y as BodyId, p.get('cmpcut') === '1');
       } else {
-        // A hand-edited link: say so on screen (applyParams must not throw — the app resumes URL sync after it).
         this.host.toast(trlab().badCmp(cmpTok), '');
         if (this.cmp) this.closeCompare(false);
       }
@@ -529,7 +533,7 @@ export class SolarMode {
     });
 
     const layerRows = LAYER_LIST.map((k) => {
-      const m = k === 'mainBelt' ? t.layerMeta.mainBelt : k === 'trojans' ? t.layerMeta.trojans : k === 'kuiper' ? t.layerMeta.kuiper : '';
+      const m = k === 'mainBelt' ? t.layerMeta.mainBelt : k === 'trojans' ? t.layerMeta.trojans : k === 'kuiper' ? t.layerMeta.kuiper : k === 'habitableZone' ? t.layerMeta.habitableZone : '';
       return layerBtn(k, m);
     });
 
@@ -934,6 +938,66 @@ export class SolarMode {
     );
   }
 
+  /** Studio-hosted control helpers (safe to call from StudioController). */
+  setLayer(key: SolarLayerKey, on: boolean) {
+    this.scene.setLayer(key, on);
+    this.layerBtns.get(key)?.setAttribute('aria-pressed', String(on));
+  }
+
+  setRateImmediate(r: number, smooth = true) {
+    this.liveTime = false;
+    this.scene.setRate(r, smooth);
+    this.syncRate();
+  }
+
+  setTimeMs(ms: number) {
+    this.liveTime = false;
+    this.scene.setTime(ms);
+    this.syncRate();
+  }
+
+  setAxialAxis(id: BodyId | null) {
+    this.scene.setAxialAxis(id);
+  }
+
+  setSunSdo(ch: SdoChannelId) {
+    this.scene.setSunSdoChannel(ch);
+  }
+
+  setTmOpen(open: boolean) {
+    if (this.tmOpen !== open) this.toggleTm(false);
+  }
+
+  focusPreset(preset: SolarCameraPreset) {
+    this.pendingDeepFocus = null;
+    this.scene.focusPreset(preset);
+    this.syncSelection();
+  }
+
+  flyToWithZoom(id: FocusId, zoomK = 1, el?: number) {
+    this.pendingDeepFocus = null;
+    this.scene.flyToWithZoom(id, zoomK, el);
+    this.syncSelection();
+  }
+
+  setPickInterceptor(fn: ((id: SolarPickId | null, x: number, y: number) => boolean) | null, includeBelts = false) {
+    this.scene.pickInterceptor = fn;
+    this.scene.pickIncludeBelts = includeBelts;
+    this.scene.canvas.classList.toggle('quiz-aim', !!fn);
+  }
+
+  setQuizBlind(blind: boolean) {
+    this.scene.setQuizBlind(blind);
+  }
+
+  setQuizFeedback(fb: { target: SolarPickId | null; guess?: SolarPickId | null; color?: string; targetLabel?: string; guessLabel?: string } | null) {
+    this.scene.setQuizFeedback(fb);
+  }
+
+  getScreenPoint(id: SolarPickId) {
+    return this.scene.getScreenPoint(id);
+  }
+
   private layoutInsets() {
     if (getComputedStyle(this.host.ui).opacity === '0') {
       this.scene.blockers = [];
@@ -941,24 +1005,51 @@ export class SolarMode {
       return;
     }
     const top = document.querySelector('.topbar');
+    const studioCards = this.host.hosted
+      ? [...document.querySelectorAll('.studio-stage, .quiz-prompt, .quiz-feedback, .quiz-summary')]
+      : [];
     const shown = (e: Element) => !(e as HTMLElement).hidden && (e as HTMLElement).offsetParent !== null;
-    const rects = [this.rail, this.chips, this.dossier, this.cmpPanel, this.tmPanel, this.bar, ...(top ? [...top.children] : [])].filter(shown).map((e) => e.getBoundingClientRect());
+    const rects = [this.rail, this.chips, this.dossier, this.cmpPanel, this.tmPanel, this.bar, ...studioCards, ...(top ? [...top.children] : [])]
+      .filter(shown)
+      .map((e) => e.getBoundingClientRect());
     this.scene.blockers = rects;
     const W = innerWidth;
     const H = innerHeight;
-    const r = (e: HTMLElement) => (shown(e) ? e.getBoundingClientRect() : null);
+    const r = (e: Element | null) => (e && shown(e) ? e.getBoundingClientRect() : null);
     const topB = top ? Math.max(0, ...[...top.children].filter(shown).map((c) => c.getBoundingClientRect().bottom)) : 0;
     const bar = r(this.bar);
     const chips = r(this.chips);
     const dos = r(this.dossier) ?? r(this.cmpPanel);
     const rail = r(this.rail);
     const phone = W <= 820;
-    const bottomEdge = Math.min(bar?.top ?? H, chips?.top ?? H, phone && dos ? dos.top : H);
+
+    let left = !phone && rail ? rail.right : 0;
+    let right = !phone && dos ? W - dos.left : 0;
+    let topIn = topB;
+    let bottomEdge = Math.min(bar?.top ?? H, chips?.top ?? H, phone && dos ? dos.top : H);
+
+    if (this.host.hosted) {
+      const stStage = r(document.querySelector('.studio-stage'));
+      const qPrompt = r(document.querySelector('.quiz-prompt'));
+      const qFb = r(document.querySelector('.quiz-feedback'));
+      const tm = r(this.tmPanel);
+      if (phone) {
+        if (stStage) bottomEdge = Math.min(bottomEdge, stStage.top);
+        if (qPrompt) bottomEdge = Math.min(bottomEdge, qPrompt.top);
+        if (qFb) bottomEdge = Math.min(bottomEdge, qFb.top);
+      } else {
+        if (stStage) left = Math.max(left, stStage.right);
+        if (tm && tm.left > W * 0.4) right = Math.max(right, W - tm.left);
+        if (qPrompt && qPrompt.bottom < H * 0.45) topIn = Math.max(topIn, qPrompt.bottom);
+        if (qFb && qFb.top > H * 0.5) bottomEdge = Math.min(bottomEdge, qFb.top);
+      }
+    }
+
     this.scene.insets = {
-      top: topB,
+      top: topIn,
       bottom: Math.max(0, H - bottomEdge),
-      left: !phone && rail ? rail.right : 0,
-      right: !phone && dos ? W - dos.left : 0,
+      left,
+      right,
     };
   }
 
@@ -1522,3 +1613,4 @@ export class SolarMode {
 }
 
 export { solarStats, texStats };
+export type { FocusId, SdoChannelId, SolarCameraPreset, SolarLayerKey, SolarPickId };

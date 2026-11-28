@@ -162,35 +162,24 @@ Horizons IDs 31/32 within 6 km; the Moon matches Horizons 301 within ~14 km.
 
 One click on **Solar System / Günəş Sistemi** leaves Earth for the whole Solar System in real time:
 
-- **Bodies:** the Sun; Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune; the dwarf planets Pluto,
-  Ceres, Eris, Haumea (drawn as its measured triaxial ellipsoid) and Makemake; the Moon, Io, Europa, Ganymede,
-  Callisto, Titan, Enceladus, Phobos, Deimos, Triton and Charon.
-- **Positions:** planets and Pluto from astronomy-engine (VSOP87 / JPL-fitted models), the Moon from its lunar
-  theory, the Galilean moons from its L1.2 theory; the dwarf planets and the other moons are JPL Horizons osculating
-  elements (2026-11-28) propagated as two-body orbits with JPL mean nodal / apsidal precession — checked against
-  Horizons vectors ±60 days (`.work/solar-data/`). Orbit lines are the real ephemeris sampled over one period, so
-  their inclinations are the real ones.
-- **Spin:** IAU WGCCRE 2015 poles and prime meridians (axial tilt, rotation rate and which face points where;
-  the Moon shows Earth its near side, retrograde Venus / Uranus / Triton spin backwards). Eris, Haumea and Makemake
-  have no measured pole: they are drawn on the orbit normal and the dossier says so.
-- **Maps:** real spacecraft mosaics (NASA / USGS / JHUAPL; Solar System Scope CC BY 4.0 for the Sun and the giant
-  planets); Eris, Haumea and Makemake have never been imaged up close, so their maps are labelled artist's concepts.
-  Saturn's translucent rings cast their shadow on the planet and receive the planet's shadow; Uranus' 10 rings are
-  drawn from their measured radii, widths and optical depths; moons go dark in their planet's shadow.
-- **Two scales, blended smoothly:** *Visual* (radii ∝ √R, distances compressed, so every orbit fits) and
-  *True scale* (every size and distance real: the planets shrink to specks). Directions and orbital planes are real
-  at every point of the blend.
-- **Fly anywhere:** click a body (or its label, or the index) for a cinematic flight that arrives on its sunlit
-  side; the dossier shows live distance from the Sun and Earth, light time, and physical / orbital facts (NASA NSSDC,
-  JPL SSD, IAU) with their sources. Time runs live, or at 1 h / 1 d / 30 d / 1 yr per second.
-- **Lazy:** the solar code, its CSS and its maps are a separate chunk fetched only when the mode opens (the Earth's
-  first load is unchanged); maps stream in per body as it grows on screen, the 4K close-up maps (Earth, Moon, Mars,
-  Jupiter, Saturn, Venus) only in close-up and are dropped again afterwards. Leaving the mode disposes every
-  geometry, material and texture and releases the WebGL context itself.
+- **Bodies:** the Sun (animated 3D plasma/convection shader + volumetric corona streamers + live NASA SDO projection across 6 wavelengths + natural photosphere); Mercury, Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune; the dwarf planets Pluto, Ceres, Eris, Haumea (drawn as its measured triaxial ellipsoid) and Makemake; the Moon, Io, Europa, Ganymede, Callisto, Titan, Enceladus, Phobos, Deimos, Triton and Charon.
+- **Small-body belts, comets, deep-space probes & Heliosphere:**
+  - **7,500 real JPL SBDB small bodies** rendered in 3 GPU-instanced draw calls (`public/assets/solar/belts.bin`): 4,000 Main Asteroid Belt objects (2.15–3.20 AU with Kirkwood gaps), 1,500 Jupiter Trojans (L4/L5), and 2,000 Kuiper Belt objects (30–64 AU).
+  - **Comets (`/api/solar-comets`):** 1P/Halley, 2P/Encke, 67P/Churyumov-Gerasimenko plus live active JPL SBDB comets with physical anti-solar cyan ion tails and curved golden dust tails.
+  - **9 Deep Space Probes (`/api/solar-probes`):** Voyager 1, Voyager 2, New Horizons, Parker Solar Probe, Juno, Europa Clipper, Psyche, ESA Juice, and JWST with real JPL Horizons heliocentric state vectors, historical cruise trajectories, and NASA 3D GLB / procedural PBR models.
+  - **Asymmetric Heliosphere & Habitable Zone:** Termination Shock (~90 AU) & Heliopause (~121 AU nose, ~265 AU heliotail) oriented to the LISM inflow apex, plus a toggleable conservative Habitable Zone ring (0.95–1.67 AU, Kopparapu et al. 2013) and 3D planetary spin-axis overlays.
+- **Solar Science Lab:**
+  - **3D Interior Cutaways** for 17 bodies (Sun, all 8 planets, Pluto, Ceres, Moon, Io, Europa, Ganymede, Titan, Enceladus) with camera-tracking procedural cross-sections and interactive 3D layer labels.
+  - **Side-by-Side True-Scale 3D Comparison** (`?cmp=earth,jupiter&cmpcut=1`) comparing any two worlds at exact relative diameter with live spin, axial tilt, optional dual interior cutaways, and a 16-row physical/orbital table.
+  - **Time Machine & Kepler Orrery (1800–2299)** (`?tm=1`) with bidirectional signed-log rate easing (`−10 yr/s … +10 yr/s`), date jumps, live 2D SVG top-down orrery, vis-viva orbital speeds (`km/s`), and elapsed orbit counters.
+  - **Enriched Dossiers:** atmospheric composition bars, surface pressure, NSSDC solar day vs sidereal rotation, light-time from the Sun, interactive Earth weight calculator, and spacecraft mission timelines.
+- **Positions & Spin:** planets, Pluto, Moon and Galilean moons from astronomy-engine (VSOP87 / JPL-fitted models); dwarf planets and remaining moons from JPL Horizons osculating elements (2026-11-28) with precession; IAU WGCCRE 2015 poles and prime meridians (retrograde Venus / Uranus / Triton).
+- **Maps & Licenses:** real spacecraft mosaics (NASA / USGS Astrogeology / JHUAPL Public Domain; Solar System Scope **CC BY 4.0** for the Sun, major planets, Saturn rings, Earth clouds, and artist's-concept maps of Eris, Haumea and Makemake — full provenance in `reports/solar-textures.md` and `NOTICE.md`).
+- **Two scales, blended smoothly:** *Visual* (radii ∝ √R, distances compressed, so every orbit fits) and *True scale* (every size and distance 1:1 real).
+- **Lazy & leak-free:** the solar code, its CSS and its maps are a separate chunk fetched only when Solar System mode or a Solar lesson/quiz opens (Earth cold boot loads zero solar bytes); 4K maps stream in close-up and evict afterward; leaving the mode disposes every geometry, material, texture, and WebGL context.
 
-Deep links: `?mode=solar`, `?mode=solar&body=saturn`, `?mode=solar&body=jupiter&scale=real` (Back / Forward
-follow the flights). Keys: `Esc` whole system, `Space` pause, `V` visual / true scale.
-Check: `node scripts/verify_solar.mjs shots/solar` (also part of `npm run qa`).
+Deep links: `?mode=solar`, `?mode=solar&body=saturn&cut=1`, `?mode=solar&body=voyager1`, `?mode=solar&cmp=earth,jupiter&cmpcut=1`, `?mode=solar&tm=1`, `?mode=solar&body=jupiter&scale=real` (Back / Forward follow the flights). Keys: `Esc` close compare / whole system, `Space` pause, `T` Time Machine, `V` visual / true scale.
+Checks: `node scripts/verify_solar.mjs shots/solar` and `node scripts/verify_lab.mjs shots/lab` (also part of `npm run qa`).
 
 ## 3D spacecraft & rockets
 
@@ -226,21 +215,16 @@ languages, neighbours, live capital weather). Cities, submarine cables (live det
 chokepoints. **Compare** two countries or two cities side by side with a great-circle arc, distance and flight time;
 the camera frames both places and the whole arc in the screen area the panels leave free (e.g. Azerbaijan–Japan).
 
-### Lessons & Quiz
-Six guided 3D lesson tours (37 stops): seasons & time zones; plate tectonics & the Ring of Fire; climate, winds &
-ocean currents; rivers, lakes & landforms; straits, canals & global trade; and **Azerbaijan & the Caucasus**. Each
-stop switches on the right layers, sets the date and lighting, relief and elevation profile, and flies the camera.
-The **map quiz** (55 questions in 5 categories + mixed) hides labels until you answer, scores country clicks by the
-real outline and rivers / lakes by distance to the line (clicks wait until those outlines are loaded), draws a
-great-circle arc from your guess to the answer and keeps best scores in `localStorage`. `A+` is a large-text
-projector mode for classrooms. Leaving a lesson or quiz puts the globe back as it was (layers, relief, clock, wind
-settings). The code is a separate chunk, fetched the first time the workspace opens.
+### Lessons & Quiz (Earth & Solar System)
+Ten guided 3D curriculum lesson tours in AZ & EN with grade/curriculum badges — **6 Earth & Geography tours** (37 stops: seasons & time zones; plate tectonics & the Ring of Fire; climate, winds & ocean currents; rivers, lakes & landforms; straits, canals & global trade; **Azerbaijan & the Caucasus**) plus **4 interactive 3D Solar System tours** (24 stops + 16 end-of-lesson multiple-choice concept checks):
+1. **Solar System Architecture** (`solar-architecture`) — frost line, inner rocky planets vs outer gas & ice giants, 3D interior cutaways, Earth–Jupiter true-scale comparison, and 1:1 cosmic scale.
+2. **Why Is Earth Habitable?** (`solar-habitable-zone`) — 3D conservative Habitable Zone ring (0.95–1.67 AU), Venus vs Earth vs Mars comparison, magnetosphere, and icy ocean moon Europa.
+3. **Kepler's Laws, Orbital Speeds, Axial Tilt & Eclipses** (`solar-kepler-eclipses`) — live Time Machine Kepler orrery & vis-viva speeds, 3D spin axes on Earth (23.4°) and Uranus (97.8°), and the real 2026 Total Solar & Lunar Eclipses.
+4. **Belts, Comets & Humanity's Farthest Voyagers** (`solar-belts-voyagers`) — Main Asteroid Belt & Ceres, Jupiter Trojans (L4/L5), Kuiper Belt, Comet 1P/Halley (2061 perihelion), Voyager 1–2, and the Heliopause.
 
-Deep links: `?mode=geo`, `?mode=studio`, `?lesson=azerbaijan-caucasus` (also `seasons-time`, `tectonics-fire`,
-`climate-oceans`, `rivers-landforms`, `trade-chokepoints`), `?quiz=countries|capitals|mountains-rivers|straits-seas|climate-biomes|all`,
-`?geo=grid,tz,seasons,measure`, `?physio=hydro,landforms,currents,interior`, `?climate=koppen|biomes,winds,probe&month=7`,
-`?probe=40.4,49.9`, `?human=political,cities,cables,trade`, `?country=AZE`, `?compare=AZE,JPN` or
-`?compare=city:Baku,city:London`.
+The **3D Quiz** spans both **Earth/Geography** (61 questions across 5 categories + Mixed Atlas with real polygon/polyline scoring) and **Solar System** (`solar-all`, `solar-planets`, `solar-moons`, `solar-concepts` — 24 3D identification questions covering planets, dwarf planets, major moons, Asteroid/Trojan/Kuiper belts, and Voyager 1, plus 20 conceptual MCQs). **Teacher & Classroom Tools:** deterministic seeded teacher links (`?mode=studio&quiz=<cat>&len=<5|10>&seed=<SEED>`, `?mode=studio&lesson=<id>&step=<N>`), tamper-evident copyable **Student Result Codes** (`OA1|...`), Excel-safe UTF-8 BOM **CSV copy/download**, and a built-in **Teacher Result Code Collector** that verifies pasted student codes and exports a single class CSV. `A+` activates large-text projector mode; leaving any lesson or quiz restores the previous scene cleanly.
+
+Deep links: `?mode=geo`, `?mode=studio`, `?lesson=azerbaijan-caucasus&step=1`, `?lesson=solar-habitable-zone&step=1` (also `solar-architecture`, `solar-kepler-eclipses`, `solar-belts-voyagers`, `seasons-time`, `tectonics-fire`, `climate-oceans`, `rivers-landforms`, `trade-chokepoints`), `?quiz=countries|capitals|mountains-rivers|straits-seas|climate-biomes|all|solar-all|solar-planets|solar-moons|solar-concepts&len=5&seed=CLASS7`, `?geo=grid,tz,seasons,measure`, `?physio=hydro,landforms,currents,interior`, `?climate=koppen|biomes,winds,probe&month=7`, `?probe=40.4,49.9`, `?human=political,cities,cables,trade`, `?country=AZE`, `?compare=AZE,JPN` or `?compare=city:Baku,city:London`.
 
 ## Look up from the ground (sky watch)
 
@@ -282,7 +266,8 @@ agree to 1–3 s and ≤ 0.5° (Baku, Istanbul, Reykjavik, Quito, 72 h).
 | `H` | Hide the interface |
 | `Esc` | Leave the ground sky view / clear selection / leave ride-along |
 | `←` / `→`, `Space` | Lessons: previous / next stop, auto-play |
-| `Space` / `Enter`, `H` | Quiz: next question, hint |
+| `Space` / `Enter`, `H`, `1`–`4` | Quiz: next question, hint, MCQ choice selection |
+| `V` / `T` in Solar System | Toggle Visual ↔ True 1:1 scale / open Time Machine & Kepler Orrery |
 | `Esc` in Lessons & Quiz | End the lesson or quiz; the globe returns to what it was before |
 | Double-click globe | Make that spot your sky-watch point |
 | Timeline | Drag to replay the last 7 days; quakes reappear in order |
@@ -299,11 +284,9 @@ Satellite dossier → **Ride along** follows the satellite in space.
   silhouettes into the limb), `relief.ts` lifts markers / tracks / clouds over the exaggerated mountains.
 - `src/layers/` — instanced GPU layers; satellites are propagated with SGP4 in a worker and extrapolated
   on the GPU with two-body gravity between updates.
-- `src/layers/geo|physio|climate|human/` — geography layers; `src/studio/` — lesson tours and quiz (own chunk).
-- `src/solar/` — Solar System mode (own chunk + CSS): `catalog.ts` (25 bodies: facts, elements, rotation models),
-  `ephem.ts` (positions & IAU orientation, ECLIPJ2000), `scale.ts` (visual ↔ true scale), `scene.ts` (own WebGL
-  context with logarithmic depth, view-space lighting for float32 precision at 10⁶ units, flights, labels, LOD maps,
-  full teardown), `mode.ts` (index, dossier, scale / time bar, URL).
+- `src/layers/geo|physio|climate|human/` — geography layers; `src/studio/` — Earth & Solar lesson tours (`lessons.ts`, `solar-lessons.ts`), 3D Earth/Solar & MCQ quiz (`quiz-data.ts`, `quiz-geom.ts`, `solar-quiz.ts`), seeded classroom links, result codes & CSV export (`share.ts`), and `controller.ts` (own lazy chunk).
+- `src/solar/` — Solar System mode (own lazy chunk + CSS): `catalog.ts` (25 bodies), `ephem.ts` (ECLIPJ2000 positions & IAU spin), `scale.ts` (visual ↔ 1:1 scale), `belts.ts` (7,500 GPU-instanced JPL small bodies), `comets.ts` (anti-solar ion & dust tails), `probes.ts` & `models.ts` (9 deep-space probes + GLB/PBR models), `heliosphere.ts` (Termination Shock & Heliopause), `overlays.ts` (Habitable Zone ring, 3D axial tilt axis, quiz belt highlight), `interior.ts` & `lab-data.ts` (17 interior cutaways, atmospheres, missions), `compare.ts` (side-by-side true-scale 3D comparison), `scene.ts` (dedicated logarithmic-depth WebGL2 renderer & full teardown), `mode.ts` (UI, Time Machine / Kepler orrery, Studio-hosted bridge, URL sync).
+- `server/solar.ts` — `/api/solar-probes` (JPL Horizons) & `/api/solar-comets` (JPL SBDB) cached gateways.
 - `server/human.ts`, `server/climate.ts`, `server/place.ts` — World Bank / cable / flag, Open-Meteo and geocoding
   gateways (memory cache, back-off, byte caps; ERA5 normals also on disk in `.cache/era5/`, override with
   `ATLAS_ERA5_DIR`). Upstream failures carry a code (`quota` / `unreachable` / `upstream`) and, for quotas, the time
@@ -334,17 +317,11 @@ Satellite dossier → **Ride along** follows the satellite in space.
 - `scripts/qa_e2e.mjs` — end-to-end QA in real Chrome: EN + AZ × desktop + phone × all three workspaces (19 steps
   each): console errors, failed / ≥ 400 requests, broken images, overlapping UI text, UI panels overlapping each
   other, overlapping globe labels, labels under the UI, geography left over in Space.
-- `scripts/verify_studio.mjs`, `verify_human.mjs`, `verify_climate.mjs`, `verify_physio.mjs` — feature checks with
-  real pointer clicks. All probes run the gateway on a temp copy of `.cache/`. `verify_server.mjs` checks the
-  gateway against a local stand-in for Open-Meteo; `qa.mjs` runs them all (`npm run qa`).
+- `scripts/verify_studio.mjs`, `verify_human.mjs`, `verify_climate.mjs`, `verify_physio.mjs`, `verify_solar.mjs`, `verify_lab.mjs`, `verify_solar_studio.mjs` — feature checks with real pointer clicks. All probes run the gateway on a temp copy of `.cache/`. `verify_server.mjs` checks the gateway against a local stand-in for Open-Meteo; `qa.mjs` runs them all (`npm run qa`).
 - Build: a small Vite plugin points three's Draco / KTX2 default decoder URLs at `public/assets/draco|basis/`
   (the copies the loaders actually use), so no unused hashed decoder copies (~1.9 MB) land in `dist/`.
 - `scripts/build_assets.py` — rebuilds `public/assets/` from the raw NASA/HYG sources (see header).
 - `scripts/build_terrain.py` — builds the elevation assets from NOAA ETOPO 2022 OPeNDAP blocks and checks them
   (Everest, Elbrus, Mont Blanc, Aconcagua, Mariana Trench, Baku).
 
-Texture credits: NASA Earth Observatory / GIBS, NASA SVS, NASA LRO, NOAA NCEI ETOPO 2022,
-HYG Database, d3-celestial (BSD-3). Geography: Natural Earth (public domain), Wikidata (CC0), Beck et al. 2023
-(CC BY 4.0), RESOLVE Ecoregions 2017, PB2002 (Bird 2003), PREM, TeleGeography (CC BY-NC-SA 3.0), mledoze/countries
-(ODbL), World Bank WDI (CC BY 4.0), UN WUP 2018, Eurostat SeaRoute, Open-Meteo (CC BY 4.0), flagcdn. 3D models:
-NASA 3D Resources.
+Texture & data credits: NASA Earth Observatory / GIBS, NASA SVS, NASA LRO, NASA SDO, USGS Astrogeology Science Center (public domain mosaics), Solar System Scope (**CC BY 4.0**), NASA JPL Horizons / SBDB & NSSDC, IAU WGCCRE 2015, Kopparapu et al. 2013 (Habitable Zone), NOAA NCEI ETOPO 2022, HYG Database (CC BY-SA 4.0), d3-celestial (BSD-3). Geography: Natural Earth (public domain), Wikidata (CC0), Beck et al. 2023 (CC BY 4.0), RESOLVE Ecoregions 2017 (CC BY 4.0), PB2002 (Bird 2003), PREM, TeleGeography (CC BY-NC-SA 3.0), mledoze/countries (ODbL), World Bank WDI (CC BY 4.0), UN WUP 2018, Eurostat SeaRoute, Open-Meteo (CC BY 4.0), flagcdn. 3D models: NASA 3D Resources (public domain) & MIT Tiangong. Full license table in [`NOTICE.md`](NOTICE.md) and [`reports/solar-textures.md`](reports/solar-textures.md).

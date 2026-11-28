@@ -77,6 +77,28 @@ async function loadJson<T>(url: string): Promise<T> {
   return r.json();
 }
 
+export const VALID_QUIZ_CATS: QuizCategoryId[] = [
+  'all',
+  'countries',
+  'capitals',
+  'mountains-rivers',
+  'straits-seas',
+  'climate-biomes',
+  'solar-all',
+  'solar-planets',
+  'solar-moons',
+  'solar-concepts',
+];
+
+function parseQuizParams(params: URLSearchParams, fallbackLen: number): { cat: QuizCategoryId; len: number; seed?: string } {
+  const rawCat = params.get('quiz') ?? '';
+  const cat = VALID_QUIZ_CATS.includes(rawCat as QuizCategoryId) ? (rawCat as QuizCategoryId) : 'all';
+  const rawLen = Number(params.get('len'));
+  const len = rawLen === 5 || rawLen === 10 ? rawLen : fallbackLen;
+  const seed = params.get('seed') ?? undefined;
+  return { cat, len, seed };
+}
+
 export class App {
   R: Renderer;
   rig: CameraRig;
@@ -557,9 +579,8 @@ export class App {
             const stepIdx = Number.isFinite(parsedStep) ? parsedStep : 0;
             await st.startLesson(lessonParam, stepIdx, { fromUrl: true });
           } else if (quizParam !== null) {
-            const validCats: QuizCategoryId[] = ['all', 'countries', 'capitals', 'mountains-rivers', 'straits-seas', 'climate-biomes'];
-            const cat = validCats.includes(quizParam as QuizCategoryId) ? (quizParam as QuizCategoryId) : 'all';
-            await st.startQuiz(cat, st.quizRoundSize, true);
+            const { cat, len, seed } = parseQuizParams(params, st.quizRoundSize);
+            await st.startQuiz(cat, len, true, seed);
           }
         } finally {
           this.urlSyncSuspended = false;
@@ -1018,8 +1039,8 @@ export class App {
     const modeSpecs: { id: AppMode; icon: string }[] = [
       { id: 'space', icon: ICONS.orbit },
       { id: 'geo', icon: ICONS.globe },
-      { id: 'studio', icon: ICONS.studio },
       { id: 'solar', icon: ICONS.solar },
+      { id: 'studio', icon: ICONS.studio },
     ];
     this.modeSwitchEl = h('nav.mode-switch.glass', { role: 'group' });
     for (const m of modeSpecs) {
@@ -1379,6 +1400,11 @@ export class App {
   private enterSolar(silent: boolean) {
     const prev = this.mode as Exclude<AppMode, 'solar'>;
     this.beforeSolar = prev;
+    if (this.solarHosted || this.solarHostedP || this.studio?.usesSolarStage) {
+      this.studio?.stopLesson(false, true);
+      this.studio?.stopQuiz(false, true);
+      this.releaseSolarStage();
+    }
     this.broadcastWanted = false;
     if (this.broadcast?.active) this.broadcast.stop();
     this.stopTour();
@@ -1396,6 +1422,58 @@ export class App {
       this.navSeq++;
       this.syncUrl('push');
     }
+  }
+
+  private solarHosted = false;
+  private solarHostedP: Promise<SolarMode | null> | null = null;
+
+  /** Lazily mount a hosted SolarMode stage behind Studio for Solar lessons & 3D Solar quizzes. */
+  private async ensureSolarStage(): Promise<SolarMode | null> {
+    if (this.solar && this.solarHosted) return this.solar;
+    if (this.solarHostedP) return this.solarHostedP;
+    if (this.solar) this.leaveSolar();
+    const seq = ++this.solarSeq;
+    let p: Promise<SolarMode | null> | null = null;
+    p = (async (): Promise<SolarMode | null> => {
+      let mod: typeof import('./solar/mode') | null = null;
+      try {
+        mod = await (this.solarModP ??= import('./solar/mode'));
+        if (seq !== this.solarSeq || this.mode !== 'studio') return null;
+        this.solar = new mod.SolarMode({
+          ui: this.ui,
+          startMs: clock.now(),
+          lite,
+          reducedMotion: prefersReducedMotion(),
+          hosted: true,
+          onUrlChange: () => {},
+          toast: (title, body) => this.toast(title, body),
+        });
+        this.solarHosted = true;
+        document.body.classList.add('solar-ready');
+        document.body.classList.remove('hide-ui');
+        return this.solar;
+      } catch (e) {
+        console.error('[solar] could not open Studio Solar stage', e);
+        if (!mod) {
+          this.solarModP = null;
+          this.toast(trst().modes.solar, tr().fatalStart((e as Error).message));
+        } else this.toast(trst().modes.solar, (e as Error).message);
+        return null;
+      } finally {
+        if (this.solarHostedP === p) this.solarHostedP = null;
+      }
+    })();
+    this.solarHostedP = p;
+    return p;
+  }
+
+  /** Dispose the Studio-hosted SolarMode stage and wake the Earth renderer cleanly. */
+  private releaseSolarStage() {
+    if (!this.solarHosted && !this.solarHostedP) return;
+    this.solarHosted = false;
+    this.solarHostedP = null;
+    document.body.classList.remove('studio-solar');
+    this.leaveSolar();
   }
 
   private async openSolar(seq: number): Promise<SolarMode | null> {
@@ -1517,9 +1595,9 @@ export class App {
     if (this.mode === 'solar') {
       if (this.solar) this.solar.writeParams(p);
       else {
-        // chunk still loading: keep the requested body / scale
+        // chunk still loading: keep the requested body / scale / lab params
         p.set('mode', 'solar');
-        for (const k of ['body', 'scale']) if (cur.has(k)) p.set(k, cur.get(k)!);
+        for (const k of ['body', 'scale', 'cut', 'cmp', 'cmpcut', 'tm']) if (cur.has(k)) p.set(k, cur.get(k)!);
       }
     } else if (this.mode === 'studio') {
       p.set('mode', 'studio');
@@ -1528,6 +1606,8 @@ export class App {
         p.set('step', String(this.studio.lessonStep + 1));
       } else if (this.studio?.quizActive) {
         p.set('quiz', this.studio.quizCategory);
+        if (this.studio.quizRoundSize !== 10) p.set('len', String(this.studio.quizRoundSize));
+        if (this.studio.quizSeed) p.set('seed', this.studio.quizSeed);
       }
     } else if (this.mode === 'geo') {
       p.set('mode', 'geo');
@@ -1625,9 +1705,10 @@ export class App {
             await st.startLesson(lessonParam, stepIdx, { fromUrl: true });
           }
         } else if (quizParam !== null) {
-          const validCats: QuizCategoryId[] = ['all', 'countries', 'capitals', 'mountains-rivers', 'straits-seas', 'climate-biomes'];
-          const cat = validCats.includes(quizParam as QuizCategoryId) ? (quizParam as QuizCategoryId) : 'all';
-          if (!st.quizActive || st.quizCategory !== cat) await st.startQuiz(cat, st.quizRoundSize, true);
+          const { cat, len, seed } = parseQuizParams(params, st.quizRoundSize);
+          if (!st.quizActive || st.quizCategory !== cat || st.quizRoundSize !== len || (seed && st.quizSeed !== seed.toUpperCase())) {
+            await st.startQuiz(cat, len, true, seed);
+          }
         } else {
           if (st.activeLesson) st.stopLesson(true, true);
           if (st.quizActive) st.stopQuiz(true, true);
@@ -3376,6 +3457,9 @@ export class App {
           this.refreshRail();
         },
         onUrlChange: (mode) => this.syncUrl(mode),
+        ensureSolarStage: () => this.ensureSolarStage(),
+        releaseSolarStage: () => this.releaseSolarStage(),
+        getSolarStage: () => (this.solarHosted ? this.solar : null),
       });
       this.ui.append(st.el);
       this.watchUiBlockers([...st.el.children] as HTMLElement[]);
@@ -3908,6 +3992,12 @@ export class App {
         return;
       }
       if (!this.broadcast?.active && this.studio?.handleKeydown(e)) return;
+      if (this.solarHosted || this.studio?.usesSolarStage) {
+        // Block Earth-only shortcuts (Broadcast, tour, search, layers) while a Solar lesson/quiz is active
+        if (k === 'm') this.soundBtn.click();
+        else if (k === 'h' && !this.studio?.quizActive) this.toggleChrome();
+        return;
+      }
       if (k === '/') {
         if (this.broadcast?.active) return;
         e.preventDefault();

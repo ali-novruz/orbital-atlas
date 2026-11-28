@@ -32,9 +32,31 @@ import { h, ICONS, isInteractiveTarget, moveFocus, svgIcon } from '../ui/dom';
 import { nf0, nf1 } from '../ui/format';
 import { getLang, onLangChange } from '../ui/i18n';
 import { trst, type QuizCategoryId, type ReadingPace } from '../ui/i18n-studio';
-import { LESSONS, type LessonLayerPreset, type LessonPack, type LessonStop } from './lessons';
+import { LESSONS, type BiText, type LessonDomain, type LessonLayerPreset, type LessonPack, type LessonStop, type McqQuestion } from './lessons';
 import { QUIZ_QUESTIONS, type QuizQuestion } from './quiz-data';
 import { distanceToArea, HINT_PENALTY, loadQuizRegions, nearestOnLines, scoreGuess, type LL, type QuizRegion } from './quiz-geom';
+import {
+  buildResultCsv,
+  buildTeacherLessonUrl,
+  buildTeacherQuizUrl,
+  copyTextSafe,
+  decodeResultCode,
+  downloadCsvFile,
+  encodeResultCode,
+  generateSeed,
+  gradeLetterFromRatio,
+  normalizeSeed,
+  seededShuffle,
+  type StudentResultPayload,
+} from './share';
+import {
+  isSolarQuizCategory,
+  scoreSolar3DPick,
+  solarQuizPool,
+  type Solar3DQuestion,
+  type SolarQuizItem,
+} from './solar-quiz';
+import type { SolarLayerKey, SolarMode, SolarPickId } from '../solar/mode';
 
 export interface StudioHooks {
   rig: CameraRig;
@@ -65,22 +87,41 @@ export interface StudioHooks {
   refreshRail(): void;
   onStateChange(): void;
   onUrlChange?(mode: 'push' | 'replace'): void;
+  /** Lazily mount SolarMode hosted behind Studio for Solar lessons & 3D Solar quizzes. */
+  ensureSolarStage(): Promise<SolarMode | null>;
+  /** Dispose the Studio-hosted SolarMode and resume Earth rendering. */
+  releaseSolarStage(): void;
+  getSolarStage(): SolarMode | null;
 }
 
 type StudioHubTab = 'lessons' | 'quiz';
+type LessonDomainFilter = 'all' | LessonDomain;
 type Verdict = 'perfect' | 'great' | 'close' | 'miss' | 'skipped';
 
 interface QuizAnswerRecord {
-  question: QuizQuestion;
+  question?: QuizQuestion;
+  solarItem?: SolarQuizItem;
   guessLat: number | null;
   guessLon: number | null;
   distKm: number | null;
   /** Click inside the target polygon (country / lake / area). */
   inside: boolean;
+  /** Solar 3D clicked target id or MCQ selected choice index. */
+  pickedSolarId?: SolarPickId | null;
+  pickedSolarName?: BiText | null;
+  pickedChoiceIdx?: number | null;
   points: number;
   /** Points taken off because the hint was shown. */
   hintPenalty: number;
   verdict: Verdict;
+}
+
+interface LessonCheckRecord {
+  question: McqQuestion;
+  pickedIndex: number | null;
+  correct: boolean;
+  points: number;
+  hintUsed: boolean;
 }
 
 /** Result of measuring one click against a question (pure: no round state is touched). */
@@ -278,15 +319,6 @@ function fmtKm(km: number) {
   return km < 10 ? nf1.format(km) : nf0.format(km);
 }
 
-function shuffle<T>(arr: readonly T[]): T[] {
-  const out = [...arr];
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [out[i], out[j]] = [out[j], out[i]];
-  }
-  return out;
-}
-
 export class StudioController {
   /** Root container mounted inside #ui. */
   el: HTMLElement;
@@ -299,6 +331,21 @@ export class StudioController {
   peekLayers = false;
 
   private hubTab: StudioHubTab = 'lessons';
+  private lessonDomainFilter: LessonDomainFilter = 'all';
+  private hubSeed: string = generateSeed();
+  private hubTeacherCopiedUntil = 0;
+  private importOpen = false;
+  private importRaw = '';
+  private importVerified: (StudentResultPayload & { code: string })[] = [];
+  private importInvalidCount = 0;
+  private studentName = (() => {
+    try {
+      return sessionStorage.getItem('orbital-atlas-student-name') ?? '';
+    } catch {
+      return '';
+    }
+  })();
+  private resultCopiedTag = '';
   private hubEl = h('aside.studio-hub.glass', { role: 'region' });
   private stageEl = h('section.studio-stage.glass', { hidden: true, role: 'region' });
   private quizPromptEl = h('section.quiz-prompt.glass', { hidden: true, role: 'region' });
@@ -313,19 +360,30 @@ export class StudioController {
   private lessonAutoPlay = false;
   private lessonAutoTimer = 0;
   private lessonLinkCopiedUntil = 0;
+  // End-of-lesson MCQ concept check state
+  lessonCheckActive = false;
+  lessonCheckIndex = 0;
+  lessonCheckDone = false;
+  private lessonCheckHint = false;
+  private lessonCheckAnswered: LessonCheckRecord | null = null;
+  private lessonCheckHistory: LessonCheckRecord[] = [];
   /** Unified monotonic token guarding all async scene/layer transitions (lessons, quiz, restore). */
   private sceneSeq = 0;
 
   // Active quiz state
   quizCategory: QuizCategoryId = 'all';
   quizRoundSize: number = 10;
+  quizSeed: string = '';
   quizShowBorders = true;
+  /** True when the active quiz is a Solar System quiz (3D planets/moons/belts or Astronomy MCQ). */
+  quizIsSolar = false;
   /** Scoring outlines (ranges, deserts, biomes, climate zones, straits, canals) from /assets/quiz_regions.json. */
   private quizRegions: Map<string, QuizRegion> | null = null;
   /** Data the round needs failed to load: shown in the quiz card, clicks are not scored. */
   private quizError: string | null = null;
   quizActive = false;
   private quizQueue: QuizQuestion[] = [];
+  private solarQuizQueue: SolarQuizItem[] = [];
   private quizIndex = 0;
   private quizScore = 0;
   private quizStreak = 0;
@@ -333,7 +391,7 @@ export class StudioController {
   private quizHintShown = false;
   private quizAnswered: QuizAnswerRecord | null = null;
   private quizAdvancing = false;
-  /** startQuiz is still loading countries / rivers: a click now could not be scored against the real outline. */
+  /** startQuiz is still loading countries / rivers / Solar stage: a click now could not be scored yet. */
   private quizLoading = false;
   private quizHistory: QuizAnswerRecord[] = [];
   private quizFinished = false;
@@ -358,14 +416,32 @@ export class StudioController {
     return !!this.activeLesson || this.quizActive;
   }
 
-  /** True when the user is currently expected to click the 3D globe to answer a quiz question. */
+  /** True when the active stage is using the hosted 3D Solar System scene instead of the Earth globe. */
+  get usesSolarStage(): boolean {
+    return this.activeLesson?.domain === 'solar' || (this.quizActive && this.quizIsSolar);
+  }
+
+  /** True when the user is currently expected to click the 3D Earth globe to answer a quiz question. */
   get awaitingQuizClick(): boolean {
+    return this.quizActive && !this.quizIsSolar && !this.quizFinished && !this.quizAnswered && !this.quizAdvancing && !this.quizLoading && !this.quizError;
+  }
+
+  /** True when the user is expected to click a 3D Solar System object or belt. */
+  get awaitingSolarQuizClick(): boolean {
+    if (!this.quizActive || !this.quizIsSolar || this.quizFinished || this.quizAnswered || this.quizAdvancing || this.quizLoading || this.quizError) return false;
+    return this.solarQuizQueue[this.quizIndex]?.kind === 'solar-3d';
+  }
+
+  /** True when an active quiz question is unanswered (Earth 3D, Solar 3D, or MCQ). */
+  private get quizAwaitingAnyAnswer(): boolean {
     return this.quizActive && !this.quizFinished && !this.quizAnswered && !this.quizAdvancing && !this.quizLoading && !this.quizError;
   }
 
-  /** True when geographic labels should be suppressed so quiz answers aren't given away. */
+  /** True when geographic/solar labels should be suppressed so quiz answers aren't given away. */
   get hideAnswerLabels(): boolean {
-    return this.quizActive && !this.quizFinished && !this.quizAnswered;
+    if (!this.quizActive || this.quizFinished || this.quizAnswered) return false;
+    if (this.quizIsSolar) return this.solarQuizQueue[this.quizIndex]?.kind === 'solar-3d';
+    return true;
   }
 
   /**
@@ -414,8 +490,9 @@ export class StudioController {
 
   private syncBodyClasses() {
     document.body.classList.toggle('studio-stage-active', this.open && this.inStage);
+    document.body.classList.toggle('studio-solar', this.open && this.usesSolarStage);
     document.body.classList.toggle('studio-projector', this.open && this.projector);
-    document.body.classList.toggle('studio-peek-rail', this.open && this.peekLayers);
+    document.body.classList.toggle('studio-peek-rail', this.open && this.peekLayers && !this.usesSolarStage);
     document.body.classList.toggle('quiz-blind', this.hideAnswerLabels);
     document.body.classList.toggle('quiz-active', this.quizActive);
     document.body.classList.toggle('quiz-answered', this.quizActive && !this.quizFinished && !!this.quizAnswered);
@@ -513,9 +590,16 @@ export class StudioController {
     this.activeLesson = pack;
     this.lessonStep = Math.max(0, Math.min(pack.stops.length - 1, idx));
     this.lessonCompleted = false;
+    this.lessonCheckActive = false;
+    this.lessonCheckDone = false;
+    this.lessonCheckIndex = 0;
+    this.lessonCheckHint = false;
+    this.lessonCheckAnswered = null;
+    this.lessonCheckHistory = [];
     saveLessonProgress(pack.id, this.lessonStep, false);
     this.stopAutoPlay();
     this.hooks.clearSelection();
+    if (pack.domain !== 'solar') this.hooks.releaseSolarStage();
     this.syncBodyClasses();
     this.renderAll();
     if (!opts?.fromUrl) this.hooks.onUrlChange?.('push');
@@ -530,8 +614,14 @@ export class StudioController {
     this.sceneSeq++;
     this.stopAutoPlay();
     if (!this.activeLesson) return;
+    const wasSolar = this.activeLesson.domain === 'solar';
     this.activeLesson = null;
     this.lessonCompleted = false;
+    this.lessonCheckActive = false;
+    this.lessonCheckDone = false;
+    this.lessonCheckAnswered = null;
+    this.lessonCheckHistory = [];
+    if (wasSolar) this.hooks.releaseSolarStage();
     this.hooks.overlay.clearAll();
     if (restore) void this.restoreSnapshot();
     this.syncBodyClasses();
@@ -550,6 +640,8 @@ export class StudioController {
       this.sceneSeq++; // an in-flight last stop must not land on the completion card
       this.stopAutoPlay();
       this.lessonCompleted = true;
+      this.lessonCheckActive = false;
+      this.lessonCheckDone = false;
       saveLessonProgress(this.activeLesson.id, this.activeLesson.stops.length - 1, true);
       sound.correct();
       this.renderAll();
@@ -557,6 +649,8 @@ export class StudioController {
       return;
     }
     this.lessonCompleted = false;
+    this.lessonCheckActive = false;
+    this.lessonCheckDone = false;
     this.lessonStep = idx;
     saveLessonProgress(this.activeLesson.id, this.lessonStep, false);
     this.renderAll();
@@ -567,11 +661,94 @@ export class StudioController {
     if (this.lessonAutoPlay) this.scheduleAutoAdvance();
   }
 
+  /** Start the interactive end-of-lesson multiple-choice concept check (for lessons with checkQuestions). */
+  startLessonCheck() {
+    if (!this.activeLesson?.checkQuestions?.length) return;
+    this.lessonCheckActive = true;
+    this.lessonCheckDone = false;
+    this.lessonCheckIndex = 0;
+    this.lessonCheckHint = false;
+    this.lessonCheckAnswered = null;
+    this.lessonCheckHistory = [];
+    const sol = this.hooks.getSolarStage();
+    if (sol) {
+      sol.closeCompare(false);
+      sol.setCut(null, false);
+      sol.setTmOpen(false);
+      sol.setAxialAxis(null);
+      sol.setRateImmediate(1, false);
+    }
+    sound.select();
+    this.renderStage();
+    moveFocus(this.stageEl.querySelector<HTMLElement>('.st-stage-title'));
+  }
+
+  answerLessonCheck(choiceIdx: number) {
+    const qs = this.activeLesson?.checkQuestions;
+    if (!this.lessonCheckActive || this.lessonCheckDone || this.lessonCheckAnswered || !qs) return;
+    const q = qs[this.lessonCheckIndex];
+    if (!q) return;
+    const correct = choiceIdx === q.correctIndex;
+    const raw = correct ? 1000 : 0;
+    const points = this.lessonCheckHint ? Math.round(raw * (1 - HINT_PENALTY)) : raw;
+    const rec: LessonCheckRecord = { question: q, pickedIndex: choiceIdx, correct, points, hintUsed: this.lessonCheckHint };
+    this.lessonCheckAnswered = rec;
+    this.lessonCheckHistory.push(rec);
+    if (correct) sound.correct();
+    else sound.wrong();
+    const sol = this.hooks.getSolarStage();
+    if (sol && q.solarPreview) this.applySolarPreview(sol, q.solarPreview);
+    this.renderStage();
+    moveFocus(this.stageEl.querySelector<HTMLElement>('[data-check-next]'));
+  }
+
+  nextLessonCheck() {
+    const qs = this.activeLesson?.checkQuestions;
+    if (!this.lessonCheckActive || !this.lessonCheckAnswered || !qs) return;
+    if (this.lessonCheckIndex + 1 >= qs.length) {
+      this.lessonCheckDone = true;
+      this.lessonCheckAnswered = null;
+      sound.correct();
+      this.renderStage();
+      moveFocus(this.stageEl.querySelector<HTMLElement>('.st-stage-title'));
+      return;
+    }
+    this.lessonCheckIndex++;
+    this.lessonCheckHint = false;
+    this.lessonCheckAnswered = null;
+    sound.tick();
+    this.renderStage();
+    moveFocus(this.stageEl.querySelector<HTMLElement>('.st-stage-title'));
+  }
+
+  private applySolarPreview(sol: SolarMode, cfg: Partial<NonNullable<LessonStop['solar']>>) {
+    if (cfg.layers) {
+      for (const [key, val] of Object.entries(cfg.layers)) {
+        if (typeof val === 'boolean') sol.setLayer(key as SolarLayerKey, val);
+      }
+    }
+    if (cfg.focus) {
+      const f = cfg.focus;
+      if (f === 'system' || f === 'system-inner' || f === 'system-hz' || f === 'system-outer' || f === 'kuiper-view' || f === 'heliosphere-view') {
+        sol.focusPreset(f);
+      } else if (cfg.zoomK != null || cfg.el != null) {
+        sol.flyToWithZoom(f, cfg.zoomK ?? 1, cfg.el);
+      } else {
+        sol.focus(f);
+      }
+    }
+  }
+
   refocusCurrentStop() {
     if (!this.activeLesson) return;
     const stop = this.activeLesson.stops[this.lessonStep];
     if (!stop) return;
-    this.hooks.rig.flyTo({ kind: 'globe', ...stop.view }, 1.8);
+    if (stop.solar) {
+      const sol = this.hooks.getSolarStage();
+      if (sol) this.applySolarPreview(sol, stop.solar);
+    } else {
+      this.hooks.rig.flyTo({ kind: 'globe', ...stop.view }, 1.8);
+    }
     sound.tick();
   }
 
@@ -615,6 +792,7 @@ export class StudioController {
   }
 
   private async applyLessonStop(stop: LessonStop): Promise<boolean> {
+    if (stop.solar) return this.applySolarLessonStop(stop);
     const seq = ++this.sceneSeq;
     const k = this.hooks;
     const L = stop.layers;
@@ -712,6 +890,57 @@ export class StudioController {
     return true;
   }
 
+  private async applySolarLessonStop(stop: LessonStop): Promise<boolean> {
+    const cfg = stop.solar;
+    if (!cfg) return false;
+    const seq = ++this.sceneSeq;
+    const sol = await this.hooks.ensureSolarStage();
+    if (!sol || seq !== this.sceneSeq || !this.activeLesson) return false;
+
+    sol.setPickInterceptor(null, false);
+    sol.setQuizBlind(false);
+    sol.setQuizFeedback(null);
+
+    // Close previous special overlays cleanly before applying new stop state
+    if (!cfg.compare) sol.closeCompare(false);
+    if (!cfg.cutaway) sol.setCut(null, false);
+    sol.setAxialAxis(cfg.axialAxis ?? null);
+    sol.setScale(cfg.scale ?? 0, true);
+    if (cfg.dateUtc) {
+      const ms = Date.parse(cfg.dateUtc);
+      if (Number.isFinite(ms)) sol.setTimeMs(ms);
+    }
+    sol.setRateImmediate(cfg.rate ?? 1, false);
+
+    // Explicitly apply all Solar layers so no stale layer leaks from an earlier stop
+    const allLayers: SolarLayerKey[] = ['mainBelt', 'trojans', 'kuiper', 'comets', 'probes', 'heliosphere', 'habitableZone', 'orbits'];
+    for (const key of allLayers) {
+      const defVal = key === 'orbits';
+      sol.setLayer(key, cfg.layers?.[key] ?? defVal);
+    }
+
+    sol.setSunSdo(cfg.sdo ?? 'photo');
+    sol.setTmOpen(!!cfg.showTimeMachine);
+
+    // Frame camera first (unless Compare mode takes over full viewport)
+    if (cfg.compare) {
+      sol.openCompare(cfg.compare.a, cfg.compare.b, !!cfg.compare.cut);
+    } else {
+      const f = cfg.focus;
+      if (f === 'system' || f === 'system-inner' || f === 'system-hz' || f === 'system-outer' || f === 'kuiper-view' || f === 'heliosphere-view') {
+        sol.focusPreset(f);
+      } else if (cfg.zoomK != null || cfg.el != null) {
+        sol.flyToWithZoom(f, cfg.zoomK ?? 1, cfg.el);
+      } else {
+        sol.focus(f);
+      }
+      if (cfg.cutaway) {
+        sol.setCut(cfg.cutaway, false);
+      }
+    }
+    return true;
+  }
+
   private applyLessonFocus(stop: LessonStop) {
     const k = this.hooks;
     const lang = getLang();
@@ -761,15 +990,24 @@ export class StudioController {
   }
 
   // ============================================================================
-  // 3D MAP QUIZ ENGINE
+  // 3D MAP & SOLAR QUIZ ENGINE
   // ============================================================================
-  async startQuiz(category: QuizCategoryId = this.quizCategory, roundSize = this.quizRoundSize, fromUrl = false) {
+  async startQuiz(
+    category: QuizCategoryId = this.quizCategory,
+    roundSize = this.quizRoundSize,
+    fromUrl = false,
+    explicitSeed?: string,
+  ) {
     if (this.activeLesson) this.stopLesson(false, true);
     const seq = ++this.sceneSeq;
     this.captureSnapshot();
 
     this.quizCategory = category;
     this.quizRoundSize = roundSize;
+    const normSeed = normalizeSeed(explicitSeed);
+    this.quizSeed = normSeed || this.hubSeed || generateSeed();
+    if (normSeed) this.hubSeed = normSeed;
+    this.quizIsSolar = isSolarQuizCategory(category);
     this.quizActive = true;
     this.quizFinished = false;
     this.quizAdvancing = false;
@@ -783,9 +1021,57 @@ export class StudioController {
     this.quizAnswered = null;
     this.quizHistory = [];
 
+    if (this.quizIsSolar) {
+      this.quizQueue = [];
+      const pool = solarQuizPool(category as Parameters<typeof solarQuizPool>[0]);
+      if (category === 'solar-all') {
+        // Balanced mix: ~65% 3D identification (planets, moons, belts, probes) + ~35% conceptual MCQs
+        const threeD = seededShuffle(pool.filter((x) => x.kind === 'solar-3d'), `${this.quizSeed}:3d`);
+        const mcqs = seededShuffle(pool.filter((x) => x.kind === 'mcq'), `${this.quizSeed}:mcq`);
+        const nMcq = Math.max(1, Math.round(roundSize * 0.35));
+        const n3d = Math.max(1, roundSize - nMcq);
+        this.solarQuizQueue = seededShuffle([...threeD.slice(0, n3d), ...mcqs.slice(0, nMcq)], `${this.quizSeed}:mix`);
+      } else {
+        this.solarQuizQueue = seededShuffle(pool, this.quizSeed).slice(0, Math.min(roundSize, pool.length));
+      }
+
+      this.hooks.clearSelection();
+      this.hooks.collapseDocks();
+      this.hooks.overlay.clearAll();
+      this.syncBodyClasses();
+      this.renderAll();
+      if (!fromUrl) this.hooks.onUrlChange?.('push');
+      moveFocus(this.quizPromptEl.querySelector<HTMLElement>('.qp-question'));
+
+      const sol = await this.hooks.ensureSolarStage();
+      if (seq !== this.sceneSeq || !this.quizActive) return;
+      this.quizLoading = false;
+      if (!sol) {
+        this.quizError = trst().quizSolarLoadError;
+        this.renderQuizHud();
+        this.hooks.onStateChange();
+        return;
+      }
+      sol.closeCompare(false);
+      sol.setCut(null, false);
+      sol.setTmOpen(false);
+      sol.setAxialAxis(null);
+      sol.setScale(0, false);
+      sol.setRateImmediate(0, false);
+      this.applySolarQuizQuestion(sol, this.solarQuizQueue[0]);
+      this.syncBodyClasses();
+      this.renderQuizHud();
+      sound.select();
+      this.hooks.onStateChange();
+      return;
+    }
+
+    // Earth / Geography 3D Map Quiz
+    this.solarQuizQueue = [];
+    this.hooks.releaseSolarStage();
     const pool =
       category === 'all' ? QUIZ_QUESTIONS : QUIZ_QUESTIONS.filter((q) => q.category === category);
-    this.quizQueue = shuffle(pool).slice(0, Math.min(roundSize, pool.length));
+    this.quizQueue = seededShuffle(pool, this.quizSeed).slice(0, Math.min(roundSize, pool.length));
 
     const k = this.hooks;
     k.clearSelection();
@@ -860,9 +1146,21 @@ export class StudioController {
     this.quizAdvancing = false;
     this.quizLoading = false;
     if (!this.quizActive) return;
+    const wasSolar = this.quizIsSolar;
     this.quizActive = false;
+    this.quizIsSolar = false;
     this.quizFinished = false;
     this.quizAnswered = null;
+    this.solarQuizQueue = [];
+    if (wasSolar) {
+      const sol = this.hooks.getSolarStage();
+      if (sol) {
+        sol.setPickInterceptor(null, false);
+        sol.setQuizBlind(false);
+        sol.setQuizFeedback(null);
+      }
+      this.hooks.releaseSolarStage();
+    }
     this.hooks.overlay.clearAll();
     this.hooks.human.selectCountry(null);
     if (restore) void this.restoreSnapshot();
@@ -873,8 +1171,137 @@ export class StudioController {
     this.hooks.onStateChange();
   }
 
+  private applySolarQuizQuestion(sol: SolarMode, item: SolarQuizItem | undefined) {
+    if (!item) return;
+    sol.closeCompare(false);
+    sol.setCut(null, false);
+    sol.setTmOpen(false);
+    sol.setAxialAxis(null);
+    sol.setQuizFeedback(null);
+    sol.setRateImmediate(0, false);
+
+    const allLayers: SolarLayerKey[] = ['mainBelt', 'trojans', 'kuiper', 'comets', 'probes', 'heliosphere', 'habitableZone', 'orbits'];
+    if (item.kind === 'solar-3d') {
+      for (const key of allLayers) sol.setLayer(key, item.setup.layers[key] ?? (key === 'orbits'));
+      sol.setQuizBlind(true);
+      sol.setPickInterceptor((pickedId) => this.handleSolarQuizPick(pickedId), true);
+      const f = item.setup.focus;
+      if (f === 'system' || f === 'system-inner' || f === 'system-hz' || f === 'system-outer' || f === 'kuiper-view' || f === 'heliosphere-view') {
+        sol.focusPreset(f);
+      } else if (item.setup.zoomK != null || item.setup.el != null) {
+        sol.flyToWithZoom(f, item.setup.zoomK ?? 1, item.setup.el);
+      } else {
+        sol.focus(f);
+      }
+    } else {
+      // Conceptual MCQ: calm overview background, no blind picking
+      for (const key of allLayers) sol.setLayer(key, key === 'orbits' || key === 'mainBelt' || key === 'kuiper');
+      sol.setQuizBlind(false);
+      sol.setPickInterceptor(null, false);
+      sol.focusPreset('system');
+    }
+  }
+
+  handleSolarQuizPick(pickedId: SolarPickId | null): boolean {
+    if (!this.awaitingSolarQuizClick) return false;
+    const item = this.solarQuizQueue[this.quizIndex];
+    if (!item || item.kind !== 'solar-3d') return false;
+    const scored = scoreSolar3DPick(item, pickedId);
+    const points = this.quizHintShown ? Math.round(scored.rawPoints * (1 - HINT_PENALTY)) : scored.rawPoints;
+    const hintPenalty = scored.rawPoints - points;
+
+    if (scored.verdict === 'perfect' || scored.verdict === 'great') this.quizStreak++;
+    else this.quizStreak = 0;
+    if (this.quizStreak > this.quizBestStreakInRound) this.quizBestStreakInRound = this.quizStreak;
+    this.quizScore += points;
+
+    const rec: QuizAnswerRecord = {
+      solarItem: item,
+      guessLat: null,
+      guessLon: null,
+      distKm: null,
+      inside: scored.verdict === 'perfect',
+      pickedSolarId: pickedId,
+      pickedSolarName: scored.pickedName,
+      points,
+      hintPenalty,
+      verdict: scored.verdict,
+    };
+    this.quizAnswered = rec;
+    this.quizHistory.push(rec);
+    this.presentSolarQuizReveal(item, rec);
+    if (scored.verdict === 'perfect') sound.correct();
+    else sound.wrong();
+    this.syncBodyClasses();
+    this.renderQuizHud();
+    moveFocus(this.quizFeedbackEl.querySelector<HTMLElement>('[data-quiz-next]'));
+    return true;
+  }
+
+  handleMcqChoice(choiceIdx: number) {
+    if (!this.quizAwaitingAnyAnswer || !this.quizIsSolar) return;
+    const item = this.solarQuizQueue[this.quizIndex];
+    if (!item || item.kind !== 'mcq') return;
+    const correct = choiceIdx === item.correctIndex;
+    const raw = correct ? 1000 : 0;
+    const points = this.quizHintShown ? Math.round(raw * (1 - HINT_PENALTY)) : raw;
+    const hintPenalty = raw - points;
+    const verdict: Verdict = correct ? 'perfect' : 'miss';
+
+    if (correct) this.quizStreak++;
+    else this.quizStreak = 0;
+    if (this.quizStreak > this.quizBestStreakInRound) this.quizBestStreakInRound = this.quizStreak;
+    this.quizScore += points;
+
+    const rec: QuizAnswerRecord = {
+      solarItem: item,
+      guessLat: null,
+      guessLon: null,
+      distKm: null,
+      inside: correct,
+      pickedChoiceIdx: choiceIdx,
+      points,
+      hintPenalty,
+      verdict,
+    };
+    this.quizAnswered = rec;
+    this.quizHistory.push(rec);
+
+    const sol = this.hooks.getSolarStage();
+    if (sol && item.solarPreview) this.applySolarPreview(sol, item.solarPreview);
+
+    if (correct) sound.correct();
+    else sound.wrong();
+    this.syncBodyClasses();
+    this.renderQuizHud();
+    moveFocus(this.quizFeedbackEl.querySelector<HTMLElement>('[data-quiz-next]'));
+  }
+
+  private presentSolarQuizReveal(item: Solar3DQuestion, rec: QuizAnswerRecord) {
+    const sol = this.hooks.getSolarStage();
+    if (!sol) return;
+    const lang = getLang();
+    sol.setQuizBlind(false);
+    sol.setPickInterceptor(null, false);
+    sol.setQuizFeedback({
+      target: item.targetId,
+      guess: rec.pickedSolarId && rec.pickedSolarId !== item.targetId ? rec.pickedSolarId : null,
+      color: '#6ff0a8',
+      targetLabel: item.targetName[lang],
+      guessLabel: rec.pickedSolarName?.[lang],
+    });
+    const f = item.reveal.focus;
+    if (f === 'system' || f === 'system-inner' || f === 'system-hz' || f === 'system-outer' || f === 'kuiper-view' || f === 'heliosphere-view') {
+      sol.focusPreset(f);
+    } else if (item.reveal.zoomK != null) {
+      sol.flyToWithZoom(f, item.reveal.zoomK);
+    } else {
+      sol.focus(f);
+    }
+  }
+
   async toggleQuizBorders() {
-    if (!this.quizActive) return;
+    if (!this.quizActive || this.quizIsSolar) return;
     const seq = this.sceneSeq;
     this.quizShowBorders = !this.quizShowBorders;
     this.renderQuizHud();
@@ -884,7 +1311,7 @@ export class StudioController {
   }
 
   showQuizHint() {
-    if (!this.awaitingQuizClick) return;
+    if (!this.quizAwaitingAnyAnswer) return;
     this.quizHintShown = true;
     sound.tick();
     this.renderQuizHud();
@@ -900,7 +1327,34 @@ export class StudioController {
   }
 
   revealQuizAnswer() {
-    if (!this.awaitingQuizClick) return;
+    if (!this.quizAwaitingAnyAnswer) return;
+    if (this.quizIsSolar) {
+      const item = this.solarQuizQueue[this.quizIndex];
+      if (!item) return;
+      this.quizStreak = 0;
+      const rec: QuizAnswerRecord = {
+        solarItem: item,
+        guessLat: null,
+        guessLon: null,
+        distKm: null,
+        inside: false,
+        points: 0,
+        hintPenalty: 0,
+        verdict: 'skipped',
+      };
+      this.quizAnswered = rec;
+      this.quizHistory.push(rec);
+      if (item.kind === 'solar-3d') this.presentSolarQuizReveal(item, rec);
+      else if (item.solarPreview) {
+        const sol = this.hooks.getSolarStage();
+        if (sol) this.applySolarPreview(sol, item.solarPreview);
+      }
+      sound.wrong();
+      this.syncBodyClasses();
+      this.renderQuizHud();
+      moveFocus(this.quizFeedbackEl.querySelector<HTMLElement>('[data-quiz-next]'));
+      return;
+    }
     const q = this.quizQueue[this.quizIndex];
     if (!q) return;
     this.quizStreak = 0;
@@ -928,9 +1382,36 @@ export class StudioController {
     // Guard synchronously BEFORE any await so rapid double-Enter / double-click cannot skip questions
     this.quizAdvancing = true;
     const seq = ++this.sceneSeq;
-    const wasLast = this.quizIndex + 1 >= this.quizQueue.length;
+    const queueLen = this.quizIsSolar ? this.solarQuizQueue.length : this.quizQueue.length;
+    const wasLast = this.quizIndex + 1 >= queueLen;
     this.quizAnswered = null;
     this.quizHintShown = false;
+
+    if (this.quizIsSolar) {
+      const sol = this.hooks.getSolarStage();
+      if (sol) {
+        sol.setQuizFeedback(null);
+        sol.setPickInterceptor(null, false);
+        sol.setQuizBlind(false);
+      }
+      this.quizAdvancing = false;
+      if (wasLast) {
+        this.quizFinished = true;
+        saveQuizRecord(this.quizCategory, this.quizRoundSize, this.quizScore, this.quizBestStreakInRound);
+        sound.correct();
+        this.syncBodyClasses();
+        this.renderAll();
+        moveFocus(this.quizSummaryEl.querySelector<HTMLElement>('.qs-title'));
+        return;
+      }
+      this.quizIndex++;
+      if (sol) this.applySolarQuizQuestion(sol, this.solarQuizQueue[this.quizIndex]);
+      sound.tick();
+      this.syncBodyClasses();
+      this.renderQuizHud();
+      moveFocus(this.quizPromptEl.querySelector<HTMLElement>('.qp-question'));
+      return;
+    }
 
     const k = this.hooks;
     k.overlay.clearAll();
@@ -1141,6 +1622,7 @@ export class StudioController {
     const s = trst();
     const lang = getLang();
     const q = rec.question;
+    if (!q) return;
     const seq = this.sceneSeq;
 
     // Highlight country outline if it's a country question
@@ -1231,6 +1713,19 @@ export class StudioController {
         this.stopLesson(true);
         return true;
       }
+      if (this.lessonCheckActive && !this.lessonCheckDone) {
+        if (!this.lessonCheckAnswered && !onControl && ['1', '2', '3', '4'].includes(k)) {
+          e.preventDefault();
+          this.answerLessonCheck(Number(k) - 1);
+          return true;
+        }
+        if ((k === ' ' || k === 'enter') && !onControl && this.lessonCheckAnswered) {
+          e.preventDefault();
+          this.nextLessonCheck();
+          return true;
+        }
+        return false;
+      }
       if (k === 'arrowright') {
         e.preventDefault();
         if (!this.lessonCompleted) void this.goToLessonStep(this.lessonStep + 1);
@@ -1261,7 +1756,15 @@ export class StudioController {
         void this.nextQuizQuestion();
         return true;
       }
-      if (k === 'h' && this.awaitingQuizClick) {
+      if (this.quizAwaitingAnyAnswer && this.quizIsSolar && !onControl && ['1', '2', '3', '4'].includes(k)) {
+        const cur = this.solarQuizQueue[this.quizIndex];
+        if (cur?.kind === 'mcq') {
+          e.preventDefault();
+          this.handleMcqChoice(Number(k) - 1);
+          return true;
+        }
+      }
+      if (k === 'h' && this.quizAwaitingAnyAnswer) {
         e.preventDefault();
         this.showQuizHint();
         return true;
@@ -1292,7 +1795,19 @@ export class StudioController {
     const lang = getLang();
     const activeEl = document.activeElement instanceof HTMLElement && this.hubEl.contains(document.activeElement) ? document.activeElement : null;
     const hubFocusKey = activeEl
-      ? ['data-hub-ctl', 'data-hub-tab', 'data-quiz-cat', 'data-quiz-len', 'data-start-lesson', 'data-restart-lesson', 'data-start-quiz']
+      ? [
+          'data-hub-ctl',
+          'data-hub-tab',
+          'data-lesson-domain',
+          'data-quiz-cat',
+          'data-quiz-len',
+          'data-quiz-new-seed',
+          'data-quiz-share-link',
+          'data-teacher-import-toggle',
+          'data-start-lesson',
+          'data-restart-lesson',
+          'data-start-quiz',
+        ]
           .map((attr) => {
             const v = activeEl.getAttribute(attr);
             return v !== null ? `[${attr}="${v}"]` : null;
@@ -1385,9 +1900,42 @@ export class StudioController {
 
     if (this.hubTab === 'lessons') {
       body.append(h('p.st-intro', {}, s.lessonsIntro));
+      const earthCount = LESSONS.filter((l) => (l.domain ?? 'earth') === 'earth').length;
+      const solarCount = LESSONS.filter((l) => l.domain === 'solar').length;
+      const domainBar = h(
+        'div.st-domain-bar',
+        { role: 'group' },
+        ...(
+          [
+            ['all', `${s.domainAll} (${LESSONS.length})`],
+            ['earth', `${s.domainEarth} (${earthCount})`],
+            ['solar', `${s.domainSolar} (${solarCount})`],
+          ] as [LessonDomainFilter, string][]
+        ).map(([dom, label]) =>
+          h(
+            'button.st-pill',
+            {
+              type: 'button',
+              'data-lesson-domain': dom,
+              'aria-pressed': String(this.lessonDomainFilter === dom),
+              onclick: () => {
+                this.lessonDomainFilter = dom;
+                sound.tick();
+                this.renderHub();
+              },
+            },
+            label,
+          ),
+        ),
+      );
+      body.append(domainBar);
+
       const progressAll = loadLessonProgressAll();
+      const filteredLessons = LESSONS.filter((pack) =>
+        this.lessonDomainFilter === 'all' ? true : (pack.domain ?? 'earth') === this.lessonDomainFilter,
+      );
       const grid = h('div.st-lesson-grid');
-      for (const pack of LESSONS) {
+      for (const pack of filteredLessons) {
         const prog = progressAll[pack.id];
         const canResume = !!prog && !prog.completed && prog.step > 0 && prog.step < pack.stops.length;
         const done = !!prog?.completed;
@@ -1403,15 +1951,26 @@ export class StudioController {
           : done
             ? s.lessonRestart
             : s.lessonStart;
+        const currLine =
+          pack.grade || pack.curriculum
+            ? h(
+                'div.st-lc-curr',
+                {},
+                pack.domain === 'solar' ? h('span.st-curr-pill.solar', {}, s.domainSolar) : h('span.st-curr-pill.earth', {}, s.domainEarth),
+                pack.grade ? h('span.st-curr-pill', {}, pack.grade[lang]) : '',
+                pack.curriculum ? h('span.st-curr-pill.muted', {}, pack.curriculum[lang]) : '',
+              )
+            : '';
         const card = h(
           'article.st-lesson-card',
-          { style: `--la:${pack.accent}`, 'data-lesson-id': pack.id },
+          { style: `--la:${pack.accent}`, 'data-lesson-id': pack.id, 'data-lesson-domain-card': pack.domain ?? 'earth' },
           h(
             'div.st-lc-top',
             {},
             h('span.st-lc-sub', {}, pack.subtitle[lang]),
             badge,
           ),
+          currLine,
           h('h3.st-lc-title', {}, pack.title[lang]),
           h('p.st-lc-desc', {}, pack.summary[lang]),
           h(
@@ -1425,7 +1984,7 @@ export class StudioController {
             h(
               'span.st-lc-meta.num',
               {},
-              `${s.lessonStepsCount(pack.stops.length)} · ${s.lessonMinutes(pack.minutes)}`,
+              `${s.lessonStepsCount(pack.stops.length)} · ${s.lessonMinutes(pack.minutes)}${pack.checkQuestions?.length ? ` · ${s.lessonCheckCountTag(pack.checkQuestions.length)}` : ''}`,
             ),
             h(
               'div.st-lc-btns',
@@ -1480,7 +2039,7 @@ export class StudioController {
         ),
       );
 
-      const catIds: QuizCategoryId[] = [
+      const earthCatIds: QuizCategoryId[] = [
         'all',
         'countries',
         'capitals',
@@ -1488,29 +2047,34 @@ export class StudioController {
         'straits-seas',
         'climate-biomes',
       ];
-      const catGrid = h('div.st-cat-grid');
-      for (const cid of catIds) {
+      const solarCatIds: QuizCategoryId[] = ['solar-all', 'solar-planets', 'solar-moons', 'solar-concepts'];
+
+      const makeCatBtn = (cid: QuizCategoryId) => {
         const meta = s.quizCategories[cid];
-        const count =
-          cid === 'all' ? QUIZ_QUESTIONS.length : QUIZ_QUESTIONS.filter((q) => q.category === cid).length;
-        catGrid.append(
-          h(
-            'button.st-cat-btn',
-            {
-              type: 'button',
-              'data-quiz-cat': cid,
-              'aria-pressed': String(this.quizCategory === cid),
-              onclick: () => {
-                this.quizCategory = cid;
-                sound.tick();
-                this.renderHub();
-              },
+        const count = isSolarQuizCategory(cid)
+          ? solarQuizPool(cid).length
+          : cid === 'all'
+            ? QUIZ_QUESTIONS.length
+            : QUIZ_QUESTIONS.filter((q) => q.category === cid).length;
+        return h(
+          `button.st-cat-btn${isSolarQuizCategory(cid) ? '.solar-cat' : ''}`,
+          {
+            type: 'button',
+            'data-quiz-cat': cid,
+            'aria-pressed': String(this.quizCategory === cid),
+            onclick: () => {
+              this.quizCategory = cid;
+              sound.tick();
+              this.renderHub();
             },
-            h('div.st-cat-head', {}, h('b', {}, meta.label), h('span.num', {}, String(count))),
-            h('p', {}, meta.desc),
-          ),
+          },
+          h('div.st-cat-head', {}, h('b', {}, meta.label), h('span.num', {}, String(count))),
+          h('p', {}, meta.desc),
         );
-      }
+      };
+
+      const earthCatGrid = h('div.st-cat-grid', {}, ...earthCatIds.map(makeCatBtn));
+      const solarCatGrid = h('div.st-cat-grid', {}, ...solarCatIds.map(makeCatBtn));
 
       const rounds = h(
         'div.st-rounds',
@@ -1538,24 +2102,292 @@ export class StudioController {
         ),
       );
 
+      const teacherCopied = Date.now() < this.hubTeacherCopiedUntil;
+      const teacherBar = h(
+        'div.st-teacher-bar',
+        {},
+        h(
+          'div.st-seed-info',
+          {},
+          h('span.st-seed-lbl', {}, s.quizSeedLabel),
+          h('code.st-seed-val.num', { 'data-quiz-seed': this.hubSeed }, this.hubSeed),
+          h(
+            'button.st-pill',
+            {
+              type: 'button',
+              'data-quiz-new-seed': '1',
+              onclick: () => {
+                this.hubSeed = generateSeed();
+                sound.tick();
+                this.renderHub();
+              },
+            },
+            svgIcon(ICONS.refresh, 11),
+            s.quizNewSeedBtn,
+          ),
+        ),
+        h(
+          'div.st-teacher-btns',
+          {},
+          h(
+            'button.st-pill',
+            {
+              type: 'button',
+              'data-quiz-share-link': '1',
+              onclick: () => {
+                const url = buildTeacherQuizUrl(this.quizCategory, this.quizRoundSize, this.hubSeed, getLang());
+                void copyTextSafe(url).then((ok) => {
+                  if (!ok) return;
+                  this.hubTeacherCopiedUntil = Date.now() + 2200;
+                  sound.tick();
+                  this.renderHub();
+                  setTimeout(() => {
+                    if (Date.now() >= this.hubTeacherCopiedUntil && this.open && !this.inStage) this.renderHub();
+                  }, 2300);
+                });
+              },
+            },
+            svgIcon(ICONS.link, 12),
+            teacherCopied ? s.quizTeacherLinkCopied : s.quizTeacherLinkBtn,
+          ),
+          h(
+            'button.st-pill',
+            {
+              type: 'button',
+              'data-teacher-import-toggle': '1',
+              'aria-expanded': String(this.importOpen),
+              onclick: () => {
+                this.importOpen = !this.importOpen;
+                sound.tick();
+                this.renderHub();
+              },
+            },
+            s.quizImportBtn,
+          ),
+        ),
+      );
+
+      const importBox = this.importOpen ? this.renderTeacherImportBox() : null;
+
       const startBtn = h(
         'button.btn.primary.st-quiz-launch',
         {
           type: 'button',
           'data-start-quiz': '1',
-          onclick: () => void this.startQuiz(this.quizCategory, this.quizRoundSize),
+          onclick: () => void this.startQuiz(this.quizCategory, this.quizRoundSize, false, this.hubSeed),
         },
         svgIcon(ICONS.target, 15),
         s.quizStartBtn,
       );
 
-      body.append(records, h('div.st-sec-lbl', {}, s.quizCategoryLabel), catGrid, rounds, startBtn);
+      body.append(
+        records,
+        h('div.st-sec-lbl', {}, s.quizGroupEarth),
+        earthCatGrid,
+        h('div.st-sec-lbl', {}, s.quizGroupSolar),
+        solarCatGrid,
+        rounds,
+        teacherBar,
+        importBox ?? '',
+        startBtn,
+      );
     }
 
     this.hubEl.replaceChildren(header, tabs, body);
     if (activeEl && hubFocusKey) {
       moveFocus(this.hubEl.querySelector<HTMLElement>(hubFocusKey) ?? this.hubEl.querySelector<HTMLElement>('.st-title'));
     }
+  }
+
+  private renderTeacherImportBox(): HTMLElement {
+    const s = trst();
+    const lang = getLang();
+    const ta = h('textarea.st-import-ta', {
+      rows: 3,
+      placeholder: s.quizImportPlaceholder,
+      'data-teacher-import-input': '1',
+      oninput: (e: Event) => {
+        this.importRaw = (e.target as HTMLTextAreaElement).value;
+      },
+    }) as HTMLTextAreaElement;
+    ta.value = this.importRaw;
+
+    const verify = () => {
+      const lines = this.importRaw
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      const valid: (StudentResultPayload & { code: string })[] = [];
+      let invalid = 0;
+      for (const line of lines) {
+        const parsed = decodeResultCode(line);
+        if (parsed) valid.push({ ...parsed, code: line });
+        else invalid++;
+      }
+      this.importVerified = valid;
+      this.importInvalidCount = invalid;
+      sound.tick();
+      this.renderHub();
+    };
+
+    const status =
+      this.importVerified.length || this.importInvalidCount
+        ? h('div.st-import-status.num', { 'data-teacher-import-status': '1' }, s.quizImportValidCount(this.importVerified.length, this.importInvalidCount))
+        : null;
+
+    const table = this.importVerified.length
+      ? h(
+          'ul.st-import-list',
+          {},
+          ...this.importVerified.map((r) =>
+            h(
+              'li.num',
+              {},
+              h('b', {}, r.student || (lang === 'az' ? 'Adsız' : 'Anonymous')),
+              h('span', {}, r.topicId),
+              h('span', {}, `${r.hits}/${r.total}`),
+              h('span', {}, `${r.score}/${r.maxScore} (${r.grade})`),
+            ),
+          ),
+        )
+      : null;
+
+    return h(
+      'div.st-import-box',
+      { 'data-teacher-import-box': '1' },
+      h('div.st-import-head', {}, s.quizImportTitle),
+      ta,
+      h(
+        'div.st-import-acts',
+        {},
+        h('button.st-pill', { type: 'button', 'data-teacher-import-verify': '1', onclick: verify }, s.quizImportVerifyBtn),
+        this.importVerified.length
+          ? h(
+              'button.btn.primary',
+              {
+                type: 'button',
+                'data-teacher-import-csv': '1',
+                onclick: () => {
+                  const csv = buildResultCsv(this.importVerified, lang, true);
+                  downloadCsvFile(`orbital-atlas-class-${new Date().toISOString().slice(0, 10)}.csv`, csv);
+                  sound.tick();
+                },
+              },
+              s.quizImportDownloadCsv,
+            )
+          : '',
+      ),
+      status ?? '',
+      table ?? '',
+    );
+  }
+
+  private renderResultExportCard(
+    payload: StudentResultPayload,
+    topicLabel: string,
+    teacherUrl: string,
+    onRefresh: () => void,
+  ): HTMLElement {
+    const s = trst();
+    const lang = getLang();
+    const fullPayload: StudentResultPayload = { ...payload, student: this.studentName || undefined };
+    const code = encodeResultCode(fullPayload);
+    const codeEl = h('code.st-result-code.num', { 'data-result-code': '1' }, code);
+
+    const flash = (tag: string) => {
+      this.resultCopiedTag = tag;
+      sound.tick();
+      onRefresh();
+      window.setTimeout(() => {
+        if (this.resultCopiedTag === tag) {
+          this.resultCopiedTag = '';
+          onRefresh();
+        }
+      }, 2000);
+    };
+
+    const nameIn = h('input.st-student-in', {
+      type: 'text',
+      maxlength: 48,
+      'data-student-name': '1',
+      placeholder: s.quizStudentNamePlaceholder,
+      'aria-label': s.quizStudentNameLabel,
+      oninput: (e: Event) => {
+        this.studentName = (e.target as HTMLInputElement).value;
+        try {
+          sessionStorage.setItem('orbital-atlas-student-name', this.studentName);
+        } catch {
+          /* ignore */
+        }
+        const nextPayload: StudentResultPayload = { ...payload, student: this.studentName || undefined };
+        codeEl.textContent = encodeResultCode(nextPayload);
+      },
+    }) as HTMLInputElement;
+    nameIn.value = this.studentName;
+
+    return h(
+      'div.st-result-box',
+      { 'data-result-export': '1' },
+      h('div.st-result-head', {}, s.quizResultCodeTitle),
+      h('label.st-student-row', {}, h('span', {}, s.quizStudentNameLabel), nameIn),
+      codeEl,
+      h(
+        'div.st-result-acts',
+        {},
+        h(
+          'button.st-pill',
+          {
+            type: 'button',
+            'data-copy-result-code': '1',
+            onclick: () => {
+              const latest = encodeResultCode({ ...payload, student: this.studentName || undefined });
+              void copyTextSafe(latest).then((ok) => ok && flash('code'));
+            },
+          },
+          svgIcon(ICONS.link, 12),
+          this.resultCopiedTag === 'code' ? s.quizCopiedToast : s.quizCopyCodeBtn,
+        ),
+        h(
+          'button.st-pill',
+          {
+            type: 'button',
+            'data-copy-result-csv': '1',
+            onclick: () => {
+              const latestPayload = { ...payload, student: this.studentName || undefined };
+              const latestCode = encodeResultCode(latestPayload);
+              const latestCsv = buildResultCsv([{ ...latestPayload, code: latestCode, topicLabel }], lang, false);
+              void copyTextSafe(latestCsv).then((ok) => ok && flash('csv'));
+            },
+          },
+          this.resultCopiedTag === 'csv' ? s.quizCopiedToast : s.quizCopyCsvBtn,
+        ),
+        h(
+          'button.st-pill',
+          {
+            type: 'button',
+            'data-download-result-csv': '1',
+            onclick: () => {
+              const latestPayload = { ...payload, student: this.studentName || undefined };
+              const latestCode = encodeResultCode(latestPayload);
+              const latestCsv = buildResultCsv([{ ...latestPayload, code: latestCode, topicLabel }], lang, true);
+              downloadCsvFile(`orbital-atlas-${payload.topicId}-${payload.seed}.csv`, latestCsv);
+              sound.tick();
+            },
+          },
+          s.quizDownloadCsvBtn,
+        ),
+        h(
+          'button.st-pill',
+          {
+            type: 'button',
+            'data-copy-teacher-link': '1',
+            onclick: () => void copyTextSafe(teacherUrl).then((ok) => ok && flash('link')),
+          },
+          svgIcon(ICONS.link, 12),
+          this.resultCopiedTag === 'link' ? s.quizTeacherLinkCopied : s.quizTeacherLinkBtn,
+        ),
+      ),
+    );
   }
 
   private copyLessonLink() {
@@ -1609,6 +2441,11 @@ export class StudioController {
       : null;
 
     if (this.lessonCompleted) {
+      if (this.lessonCheckActive && pack.checkQuestions?.length) {
+        this.renderLessonCheck(pack);
+        return;
+      }
+      const hasCheck = !!pack.checkQuestions?.length;
       this.stageEl.replaceChildren(
         h(
           'div.st-stage-top',
@@ -1618,6 +2455,7 @@ export class StudioController {
             'button.st-pill',
             {
               type: 'button',
+              'data-exit-lesson': '1',
               onclick: () => this.stopLesson(true),
             },
             svgIcon(ICONS.close, 13),
@@ -1629,14 +2467,27 @@ export class StudioController {
         h(
           'div.st-stage-actions',
           {},
+          hasCheck
+            ? h(
+                'button.btn.primary',
+                {
+                  type: 'button',
+                  'data-lesson-check-start': '1',
+                  onclick: () => this.startLessonCheck(),
+                },
+                svgIcon(ICONS.book, 14),
+                `${s.lessonCheckStart} (${pack.checkQuestions!.length})`,
+              )
+            : '',
           h(
-            'button.btn.primary',
+            hasCheck ? 'button.btn' : 'button.btn.primary',
             {
               type: 'button',
+              'data-lesson-try-quiz': '1',
               onclick: () => void this.startQuiz(pack.quizCategory, 5),
             },
             svgIcon(ICONS.target, 14),
-            s.lessonTryQuiz,
+            pack.domain === 'solar' ? s.lessonTrySolarQuiz : s.lessonTryQuiz,
           ),
           h(
             'button.btn',
@@ -1662,7 +2513,7 @@ export class StudioController {
     }
 
     const stop = pack.stops[this.lessonStep];
-    const activeLayerKeys = layerBadgesFor(stop.layers);
+    const activeLayerKeys = layerBadgesForStop(stop);
     const autoSec = this.currentStopAutoSec();
     const linkCopied = Date.now() < this.lessonLinkCopiedUntil;
 
@@ -1849,6 +2700,158 @@ export class StudioController {
     }
   }
 
+  private renderLessonCheck(pack: LessonPack) {
+    const qs = pack.checkQuestions ?? [];
+    const s = trst();
+    const lang = getLang();
+
+    if (this.lessonCheckDone) {
+      const total = qs.length || 1;
+      const hits = this.lessonCheckHistory.filter((r) => r.correct).length;
+      const score = this.lessonCheckHistory.reduce((acc, r) => acc + r.points, 0);
+      const maxScore = total * 1000;
+      const grade = gradeLetterFromRatio(score / maxScore);
+      const mask = this.lessonCheckHistory.map((r) => (r.correct ? 'P' : 'M')).join('');
+      const payload: StudentResultPayload = {
+        kind: 'lesson',
+        topicId: pack.id,
+        seed: 'STD',
+        hits,
+        total,
+        score,
+        maxScore,
+        grade,
+        mask,
+      };
+      const exportCard = this.renderResultExportCard(
+        payload,
+        pack.title[lang],
+        buildTeacherLessonUrl(pack.id, 1, lang),
+        () => {
+          if (this.activeLesson && this.lessonCheckActive && this.lessonCheckDone) this.renderStage();
+        },
+      );
+
+      this.stageEl.replaceChildren(
+        h(
+          'div.st-stage-top',
+          {},
+          h('span.st-stage-kicker', {}, pack.title[lang]),
+          h('button.st-pill', { type: 'button', 'data-exit-lesson': '1', onclick: () => this.stopLesson(true) }, svgIcon(ICONS.close, 13), s.lessonExit),
+        ),
+        h('h2.st-stage-title', { tabindex: '-1' }, s.lessonCheckCompleteTitle),
+        h('p.st-stage-body.num', { 'data-lesson-check-score': `${hits}/${total}` }, s.lessonCheckCompleteScore(hits, total, nf0.format(score))),
+        exportCard,
+        h(
+          'div.st-stage-actions',
+          {},
+          h('button.btn.primary', { type: 'button', 'data-lesson-try-quiz': '1', onclick: () => void this.startQuiz(pack.quizCategory, 5) }, svgIcon(ICONS.target, 14), pack.domain === 'solar' ? s.lessonTrySolarQuiz : s.lessonTryQuiz),
+          h('button.btn', { type: 'button', onclick: () => this.startLessonCheck() }, svgIcon(ICONS.refresh, 13), s.quizPlayAgain),
+          h('button.btn', { type: 'button', onclick: () => this.stopLesson(true) }, s.lessonBackToStudio),
+        ),
+      );
+      return;
+    }
+
+    const q = qs[this.lessonCheckIndex];
+    if (!q) return;
+    const ans = this.lessonCheckAnswered;
+    const letters = ['A', 'B', 'C', 'D'];
+    const hintCost = s.quizHintCost(nf0.format(HINT_PENALTY * 100));
+
+    const choices = h(
+      'div.st-mcq-list',
+      {},
+      ...q.choices.map((ch, idx) => {
+        let stateCls = '';
+        if (ans) {
+          if (idx === q.correctIndex) stateCls = '.correct';
+          else if (idx === ans.pickedIndex) stateCls = '.wrong';
+        }
+        return h(
+          `button.st-mcq-opt${stateCls}`,
+          {
+            type: 'button',
+            disabled: !!ans,
+            'data-check-choice': String(idx),
+            onclick: () => this.answerLessonCheck(idx),
+          },
+          h('span.st-mcq-key.num', {}, letters[idx]),
+          h('span.st-mcq-txt', {}, ch[lang]),
+        );
+      }),
+    );
+
+    const feedback = ans
+      ? h(
+          'div.st-check-fb',
+          { 'data-verdict': ans.correct ? 'perfect' : 'miss' },
+          h('strong', {}, ans.correct ? s.verdictPerfect : s.verdictMiss),
+          h('p', {}, q.note[lang]),
+        )
+      : null;
+
+    const hintBox =
+      this.lessonCheckHint && !ans
+        ? h('div.qp-hint', {}, h('p', {}, q.hint[lang]), h('small.qp-hint-note', {}, s.quizHintUsedNote(hintCost)))
+        : null;
+
+    const isLast = this.lessonCheckIndex + 1 >= qs.length;
+
+    this.stageEl.replaceChildren(
+      h(
+        'div.st-stage-top',
+        {},
+        h(
+          'div.st-stage-id',
+          {},
+          h('span.st-stage-dot'),
+          h('span.st-stage-pack', {}, s.lessonCheckTitle),
+          h('span.st-stage-count.num', {}, s.lessonCheckOf(this.lessonCheckIndex + 1, qs.length)),
+        ),
+        h('button.st-pill', { type: 'button', 'data-exit-lesson': '1', onclick: () => this.stopLesson(true) }, svgIcon(ICONS.close, 12), s.lessonExit),
+      ),
+      h('h2.st-stage-title', { 'aria-live': 'polite', tabindex: '-1', 'data-check-q-id': q.id }, q.prompt[lang]),
+      choices,
+      hintBox ?? '',
+      feedback ?? '',
+      h(
+        'div.st-stage-nav',
+        {},
+        !ans
+          ? h(
+              'button.st-pill',
+              {
+                type: 'button',
+                disabled: this.lessonCheckHint,
+                'data-check-hint': '1',
+                onclick: () => {
+                  this.lessonCheckHint = true;
+                  sound.tick();
+                  this.renderStage();
+                },
+              },
+              svgIcon(ICONS.hint, 12),
+              s.quizHintBtn,
+              h('span.qp-hint-cost', {}, hintCost),
+            )
+          : h('span'),
+        ans
+          ? h(
+              'button.btn.primary',
+              { type: 'button', 'data-check-next': '1', onclick: () => this.nextLessonCheck() },
+              isLast ? s.quizFinishBtn : s.quizNextBtn,
+              svgIcon(ICONS.next, 13),
+            )
+          : h(
+              'button.st-pill',
+              { type: 'button', onclick: () => { this.lessonCheckActive = false; this.renderStage(); } },
+              s.lessonCheckSkip,
+            ),
+      ),
+    );
+  }
+
   private renderQuizHud() {
     if (!this.quizActive) return;
     const s = trst();
@@ -1862,20 +2865,29 @@ export class StudioController {
       return;
     }
 
-    const q = this.quizQueue[this.quizIndex];
-    if (!q) return;
+    const totalLen = this.quizIsSolar ? this.solarQuizQueue.length : this.quizQueue.length;
+    const earthQ = this.quizIsSolar ? null : this.quizQueue[this.quizIndex];
+    const solarQ = this.quizIsSolar ? this.solarQuizQueue[this.quizIndex] : null;
+    if (!earthQ && !solarQ) return;
 
     this.quizSummaryEl.hidden = true;
     this.quizPromptEl.hidden = false;
+    const isMcq = solarQ?.kind === 'mcq';
+    this.quizPromptEl.classList.toggle('is-mcq', isMcq);
 
-    const progressPct = ((this.quizIndex + (this.quizAnswered ? 1 : 0)) / Math.max(1, this.quizQueue.length)) * 100;
+    const progressPct = ((this.quizIndex + (this.quizAnswered ? 1 : 0)) / Math.max(1, totalLen)) * 100;
+    const qCat: QuizCategoryId = earthQ ? earthQ.category : solarQ!.category;
+    const qId = earthQ ? earthQ.id : solarQ!.id;
+    const qPromptText = earthQ ? earthQ.prompt[lang] : solarQ!.prompt[lang];
+    const qHintText = earthQ ? earthQ.hint[lang] : solarQ!.hint[lang];
+    const qNoteText = earthQ ? earthQ.note[lang] : solarQ!.note[lang];
 
-    // Top compact floating prompt bar (keeps center of globe wide open for clicking!)
+    // Top compact floating prompt bar (keeps center of 3D view wide open for clicking!)
     const topMeta = h(
       'div.qp-top',
       {},
-      h('span.qp-cat', {}, s.quizCategories[q.category].label),
-      h('span.qp-count.num', {}, s.quizQuestionOf(this.quizIndex + 1, this.quizQueue.length)),
+      h('span.qp-cat', {}, s.quizCategories[qCat].label),
+      h('span.qp-count.num', {}, s.quizQuestionOf(this.quizIndex + 1, totalLen)),
       h(
         'div.qp-stats.num',
         {},
@@ -1918,24 +2930,27 @@ export class StudioController {
       ),
     );
 
-    const bordersBtn = h(
-      'button.st-pill',
-      {
-        type: 'button',
-        'aria-pressed': String(this.quizShowBorders),
-        onclick: () => void this.toggleQuizBorders(),
-      },
-      s.quizShowBordersLabel,
-    );
+    const bordersBtn = !this.quizIsSolar
+      ? h(
+          'button.st-pill',
+          {
+            type: 'button',
+            'aria-pressed': String(this.quizShowBorders),
+            onclick: () => void this.toggleQuizBorders(),
+          },
+          s.quizShowBordersLabel,
+        )
+      : null;
 
     const hintCost = s.quizHintCost(nf0.format(HINT_PENALTY * 100));
+    const subPrompt = isMcq ? s.quizMcqPrompt : this.quizIsSolar ? s.quizClickSolarPrompt : s.quizClickGlobePrompt;
     const promptActions = this.quizError
       ? h('div.qp-error', { role: 'alert' }, s.quizDataError(this.quizError))
       : !this.quizAnswered
         ? h(
             'div.qp-actions',
             {},
-            h('span.qp-sub', {}, s.quizClickGlobePrompt),
+            h('span.qp-sub', {}, subPrompt),
             h(
               'div.qp-btns',
               {},
@@ -1961,25 +2976,52 @@ export class StudioController {
                 },
                 s.quizSkipBtn,
               ),
-              bordersBtn,
+              bordersBtn ?? '',
             ),
+          )
+        : null;
+
+    const mcqChoices =
+      isMcq && solarQ?.kind === 'mcq'
+        ? h(
+            'div.st-mcq-list.qp-mcq',
+            {},
+            ...solarQ.choices.map((ch, idx) => {
+              let cls = '';
+              if (this.quizAnswered) {
+                if (idx === solarQ.correctIndex) cls = '.correct';
+                else if (idx === this.quizAnswered.pickedChoiceIdx) cls = '.wrong';
+              }
+              return h(
+                `button.st-mcq-opt${cls}`,
+                {
+                  type: 'button',
+                  disabled: !!this.quizAnswered || !!this.quizError,
+                  'data-mcq-choice': String(idx),
+                  onclick: () => this.handleMcqChoice(idx),
+                },
+                h('span.st-mcq-key.num', {}, ['A', 'B', 'C', 'D'][idx]),
+                h('span.st-mcq-txt', {}, ch[lang]),
+              );
+            }),
           )
         : null;
 
     const hintBox =
       this.quizHintShown && !this.quizAnswered
-        ? h('div.qp-hint', {}, h('p', {}, q.hint[lang]), h('small.qp-hint-note', {}, s.quizHintUsedNote(hintCost)))
+        ? h('div.qp-hint', {}, h('p', {}, qHintText), h('small.qp-hint-note', {}, s.quizHintUsedNote(hintCost)))
         : null;
 
     this.quizPromptEl.replaceChildren(
       topMeta,
-      h('h2.qp-question', { 'aria-live': 'polite', 'data-quiz-q-id': q.id }, q.prompt[lang]),
+      h('h2.qp-question', { 'aria-live': 'polite', 'data-quiz-q-id': qId }, qPromptText),
+      mcqChoices ?? '',
       promptActions ?? '',
       hintBox ?? '',
       h('div.qp-bar', {}, h('i', { style: `width:${progressPct.toFixed(1)}%` })),
     );
 
-    // Bottom feedback card after clicking or skipping
+    // Bottom feedback card after clicking, choosing, or skipping
     if (!this.quizAnswered) {
       this.quizFeedbackEl.hidden = true;
       return;
@@ -2000,21 +3042,35 @@ export class StudioController {
               ? s.verdictSkipped
               : s.verdictMiss;
 
-    const polygon = q.geom === 'country' || q.geom === 'lake' || q.geom === 'area';
-    const distText =
-      rec.distKm == null
-        ? ''
-        : rec.inside
-          ? q.geom === 'country'
-            ? s.quizDistanceInsideCountry
-            : s.quizDistanceInsideArea
-          : rec.distKm < 0.5
-            ? s.quizDistanceExact
-            : polygon
-              ? s.quizDistanceOutside(fmtKm(rec.distKm))
-              : s.quizDistanceOff(fmtKm(rec.distKm));
+    let targetTitle = '';
+    let distText = '';
+    if (earthQ) {
+      targetTitle = earthQ.targetName[lang];
+      const polygon = earthQ.geom === 'country' || earthQ.geom === 'lake' || earthQ.geom === 'area';
+      distText =
+        rec.distKm == null
+          ? ''
+          : rec.inside
+            ? earthQ.geom === 'country'
+              ? s.quizDistanceInsideCountry
+              : s.quizDistanceInsideArea
+            : rec.distKm < 0.5
+              ? s.quizDistanceExact
+              : polygon
+                ? s.quizDistanceOutside(fmtKm(rec.distKm))
+                : s.quizDistanceOff(fmtKm(rec.distKm));
+    } else if (solarQ?.kind === 'solar-3d') {
+      targetTitle = solarQ.targetName[lang];
+      if (rec.verdict === 'perfect') distText = s.quizDistanceExact;
+      else if (rec.verdict !== 'skipped') {
+        distText = rec.pickedSolarName ? s.quizClickedBody(rec.pickedSolarName[lang]) : s.quizClickedEmpty;
+      }
+    } else if (solarQ?.kind === 'mcq') {
+      targetTitle = solarQ.choices[solarQ.correctIndex][lang];
+      distText = rec.verdict === 'perfect' ? s.quizCorrectChoice : '';
+    }
 
-    const isLast = this.quizIndex + 1 >= this.quizQueue.length;
+    const isLast = this.quizIndex + 1 >= totalLen;
 
     this.quizFeedbackEl.replaceChildren(
       h(
@@ -2024,7 +3080,7 @@ export class StudioController {
           'div.qf-verdict',
           {},
           h('span.qf-badge', {}, verdictText),
-          h('strong.qf-target', {}, q.targetName[lang]),
+          h('strong.qf-target', {}, targetTitle),
         ),
         h(
           'div.qf-score.num',
@@ -2037,13 +3093,13 @@ export class StudioController {
       h(
         'div.qf-note',
         {},
-        h('span.qf-note-lbl', {}, s.quizDidYouKnow),
-        h('p', {}, q.note[lang]),
+        h('span.qf-note-lbl', {}, this.quizIsSolar ? s.quizSolarDidYouKnow : s.quizDidYouKnow),
+        h('p', {}, qNoteText),
       ),
       h(
         'div.qf-foot',
         {},
-        rec.verdict === 'miss' || rec.verdict === 'close' || rec.verdict === 'skipped'
+        !isMcq && (rec.verdict === 'miss' || rec.verdict === 'close' || rec.verdict === 'skipped')
           ? h('span.qf-fly-tag', {}, svgIcon(ICONS.pin, 12), s.quizFlyingToAnswer)
           : h('span'),
         h(
@@ -2072,42 +3128,85 @@ export class StudioController {
       : null;
     const maxPossible = total * 1000;
     const ratio = this.quizScore / maxPossible;
-    const grade = ratio >= 0.85 ? s.quizGrades.s : ratio >= 0.65 ? s.quizGrades.a : ratio >= 0.4 ? s.quizGrades.b : s.quizGrades.c;
+    const grades = this.quizIsSolar ? s.quizSolarGrades : s.quizGrades;
+    const grade = ratio >= 0.85 ? grades.s : ratio >= 0.65 ? grades.a : ratio >= 0.4 ? grades.b : grades.c;
+    const gradeLetter = gradeLetterFromRatio(ratio);
+    const mask = this.quizHistory
+      .map((r) => (r.verdict === 'perfect' ? 'P' : r.verdict === 'great' ? 'G' : r.verdict === 'close' ? 'C' : r.verdict === 'skipped' ? 'S' : 'M'))
+      .join('');
 
     const rows = h('ul.qs-list');
     for (const r of this.quizHistory) {
-      const dist = r.inside ? '0 km' : r.distKm != null ? `${fmtKm(r.distKm)} km` : '—';
+      let rowName = '';
+      let dist = '—';
+      let onRowClick: () => void = () => {};
+
+      if (r.question) {
+        const q = r.question;
+        rowName = q.targetName[lang];
+        dist = r.inside ? '0 km' : r.distKm != null ? `${fmtKm(r.distKm)} km` : '—';
+        onRowClick = () => {
+          this.hooks.rig.flyTo({ kind: 'globe', lat: q.lat, lon: q.lon, dist: q.revealDist }, 1.8);
+          this.hooks.overlay.setSpotlight({ lat: q.lat, lon: q.lon, label: q.targetName[lang], color: '#6ff0a8' });
+          sound.tick();
+        };
+      } else if (r.solarItem?.kind === 'solar-3d') {
+        const sq = r.solarItem;
+        rowName = sq.targetName[lang];
+        dist = r.verdict === 'perfect' ? '✓' : r.pickedSolarName ? r.pickedSolarName[lang] : '—';
+        onRowClick = () => {
+          const sol = this.hooks.getSolarStage();
+          if (sol) {
+            sol.setQuizBlind(false);
+            sol.setQuizFeedback({ target: sq.targetId, color: '#6ff0a8', targetLabel: sq.targetName[lang] });
+            const f = sq.reveal.focus;
+            if (f === 'system' || f === 'system-inner' || f === 'system-hz' || f === 'system-outer' || f === 'kuiper-view' || f === 'heliosphere-view') sol.focusPreset(f);
+            else sol.focus(f);
+          }
+          sound.tick();
+        };
+      } else if (r.solarItem?.kind === 'mcq') {
+        const mq = r.solarItem;
+        rowName = mq.prompt[lang];
+        dist = r.verdict === 'perfect' ? '✓' : '✕';
+        onRowClick = () => {
+          const sol = this.hooks.getSolarStage();
+          if (sol && mq.solarPreview) this.applySolarPreview(sol, mq.solarPreview);
+          sound.tick();
+        };
+      }
+
       rows.append(
         h(
           'li',
           {},
           h(
             'button.qs-row',
-            {
-              type: 'button',
-              'data-verdict': r.verdict,
-              onclick: () => {
-                this.hooks.rig.flyTo(
-                  { kind: 'globe', lat: r.question.lat, lon: r.question.lon, dist: r.question.revealDist },
-                  1.8,
-                );
-                this.hooks.overlay.setSpotlight({
-                  lat: r.question.lat,
-                  lon: r.question.lon,
-                  label: r.question.targetName[lang],
-                  color: '#6ff0a8',
-                });
-                sound.tick();
-              },
-            },
+            { type: 'button', 'data-verdict': r.verdict, onclick: onRowClick },
             h('span.qs-dot'),
-            h('span.qs-name', {}, r.question.targetName[lang]),
+            h('span.qs-name', {}, rowName),
             h('span.qs-dist.num', {}, dist),
             h('span.qs-pts.num', {}, `+${nf0.format(r.points)}`),
           ),
         ),
       );
     }
+
+    const payload: StudentResultPayload = {
+      kind: 'quiz',
+      topicId: this.quizCategory,
+      seed: this.quizSeed || 'STD',
+      hits: correctCount,
+      total,
+      score: this.quizScore,
+      maxScore: maxPossible,
+      grade: gradeLetter,
+      mask,
+    };
+    const teacherUrl = buildTeacherQuizUrl(this.quizCategory, this.quizRoundSize, this.quizSeed, lang);
+    const exportBox = this.renderResultExportCard(payload, s.quizCategories[this.quizCategory].label, teacherUrl, () => {
+      if (this.quizActive && this.quizFinished) this.renderQuizSummary();
+    });
 
     this.quizSummaryEl.replaceChildren(
       h(
@@ -2122,8 +3221,14 @@ export class StudioController {
         h('div.qs-m', {}, h('span', {}, s.quizSummaryScore), h('b', {}, nf0.format(this.quizScore))),
         h('div.qs-m', {}, h('span', {}, s.quizSummaryAccuracy), h('b', {}, `${nf0.format(accPct)}% (${nf0.format(correctCount)}/${nf0.format(total)})`)),
         h('div.qs-m', {}, h('span', {}, s.quizSummaryBestStreak), h('b', {}, `${nf0.format(this.quizBestStreakInRound)}×`)),
-        h('div.qs-m', {}, h('span', {}, s.quizSummaryAvgError), h('b', {}, avgErr != null ? `${nf0.format(avgErr)} km` : '—')),
+        h(
+          'div.qs-m',
+          {},
+          h('span', {}, this.quizIsSolar ? s.quizSeedLabel : s.quizSummaryAvgError),
+          h('b', {}, this.quizIsSolar ? (this.quizSeed || '—') : avgErr != null ? `${nf0.format(avgErr)} km` : '—'),
+        ),
       ),
+      exportBox,
       h('div.qs-list-lbl', {}, s.quizSummaryBreakdown),
       rows,
       h(
@@ -2134,7 +3239,10 @@ export class StudioController {
           {
             type: 'button',
             'data-quiz-replay': '1',
-            onclick: () => void this.startQuiz(this.quizCategory, this.quizRoundSize),
+            onclick: () => {
+              this.hubSeed = generateSeed();
+              void this.startQuiz(this.quizCategory, this.quizRoundSize, false, this.hubSeed);
+            },
           },
           svgIcon(ICONS.refresh, 13),
           s.quizPlayAgain,
@@ -2153,6 +3261,28 @@ export class StudioController {
       ),
     );
   }
+}
+
+function layerBadgesForStop(stop: LessonStop): string[] {
+  if (stop.solar) {
+    const out: string[] = [];
+    const L = stop.solar.layers ?? {};
+    if (L.habitableZone) out.push('solar:habitableZone');
+    if (L.mainBelt) out.push('solar:mainBelt');
+    if (L.trojans) out.push('solar:trojans');
+    if (L.kuiper) out.push('solar:kuiper');
+    if (L.comets) out.push('solar:comets');
+    if (L.probes) out.push('solar:probes');
+    if (L.heliosphere) out.push('solar:heliosphere');
+    if (stop.solar.cutaway) out.push('solar:cutaway');
+    if (stop.solar.compare) out.push('solar:compare');
+    if (stop.solar.axialAxis) out.push('solar:axialAxis');
+    if (stop.solar.showTimeMachine) out.push('solar:timeMachine');
+    if (stop.solar.scale === 1) out.push('solar:trueScale');
+    if (L.orbits) out.push('solar:orbits');
+    return out;
+  }
+  return layerBadgesFor(stop.layers);
 }
 
 function layerBadgesFor(L: LessonLayerPreset): string[] {

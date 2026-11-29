@@ -6,6 +6,7 @@
  */
 import { h, ICONS, moveFocus, svgIcon } from './dom';
 import { fmtDate, fmtTime } from './format';
+import { AUTHOR } from './author';
 import { onLangChange } from './i18n';
 import { trb } from './i18n-broadcast';
 
@@ -321,6 +322,11 @@ export class SnapshotController {
     ctx.font = `500 ${Math.round(11.5 * k)}px ${sans}`;
     ctx.fillStyle = 'rgba(154, 165, 180, 0.85)';
     ctx.fillText(tel.source.toUpperCase(), W - padX, subY);
+
+    // Author imprint, on the eyebrow line above the wordmark (the right-hand column reads imprint / title / source).
+    ctx.font = `400 ${Math.round(12 * k)}px ${mono}`;
+    ctx.fillStyle = 'rgba(174, 185, 200, 0.78)';
+    ctx.fillText(AUTHOR.siteShort, W - padX, eyebrowY);
 
     ctx.restore();
   }

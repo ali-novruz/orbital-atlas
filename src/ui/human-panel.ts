@@ -84,11 +84,16 @@ function stat(k: string, v: string | Node, sub?: string | Node | null) {
   return h('div.clim-stat', {}, h('span.cs-k', {}, k), h('span.cs-v.num', {}, v), sub ? h('span.cs-sub', {}, sub) : null);
 }
 
+/** Flags that failed to load this session: re-rendered panels show the blank tile instead of asking again. */
+const failedFlags = new Set<string>();
 function flagImg(a2: string | null, size: 'sm' | 'lg' = 'lg') {
-  if (!a2) return h('span.flag.none');
+  if (!a2 || failedFlags.has(a2)) return h('span.flag.none');
   const img = h('img.flag', { src: flagUrl(a2), alt: '', loading: 'lazy', decoding: 'async' }) as HTMLImageElement;
   if (size === 'sm') img.classList.add('sm');
-  img.onerror = () => img.replaceWith(h('span.flag.none'));
+  img.onerror = () => {
+    failedFlags.add(a2);
+    img.replaceWith(h('span.flag.none'));
+  };
   return img;
 }
 

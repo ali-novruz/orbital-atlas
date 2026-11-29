@@ -2,7 +2,7 @@
  * Release QA: every verification suite in sequence, against the current dist/ build (npm run qa builds first).
  * Each suite starts its own server on an isolated copy of .cache/ (ERA5 normals are shared with .cache/era5;
  * tle.* and the other feeds are never written). Exit code 1 if any suite fails.
- * Usage: node scripts/qa.mjs [suite …]   (suites: server, e2e, studio, human, climate, physio, p0, p1, solar, labdata, lab)
+ * Usage: node scripts/qa.mjs [suite …]   (suites: server, e2e, studio, human, climate, physio, p0, p1, solar, labdata, lab, solar-studio, portfolio)
  */
 import { spawnSync } from 'node:child_process';
 
@@ -19,6 +19,7 @@ const SUITES = {
   labdata: ['node_modules/tsx/dist/cli.mjs', 'scripts/verify_lab_data.ts'],
   lab: ['scripts/verify_lab.mjs', 'shots/lab'],
   'solar-studio': ['scripts/verify_solar_studio.mjs', 'shots/solar-studio'],
+  portfolio: ['scripts/verify_portfolio.mjs', 'shots/portfolio'],
 };
 const pick = process.argv.slice(2);
 for (const p of pick) if (!(p in SUITES)) throw new Error(`unknown suite "${p}" (have: ${Object.keys(SUITES).join(', ')})`);

@@ -44,6 +44,7 @@ import { ClimateDock, climateDossier, type ClimateDockTab } from './ui/climate-p
 import { type CompareItem, HumanAtlas, itemPoint, placeName } from './layers/human/atlas';
 import type { Cable, Chokepoint, City, Corridor, Country } from './layers/human/data';
 import { haversineKm } from './layers/human/data';
+import { AuthorCard } from './ui/author';
 import { autoTier, FrameGovernor, lite, quality, storeChoice, storedChoice, type QualityChoice, whenIdle } from './core/device';
 import { prefersReducedMotion } from './core/motion';
 import { trh } from './ui/i18n-human';
@@ -167,6 +168,8 @@ export class App {
   private sunDir = new Vector3(1, 0, 0);
   private moonPos = new Vector3();
   private ui = document.getElementById('ui')!;
+  /** Author & portfolio badge and card (ui/author.ts). */
+  private author = new AuthorCard();
   private labelsEl = h('div.labels');
   /** Measured screen size of each label (by key and text) for decluttering. */
   private labelSize = new Map<string, { text: string; cls: string; w: number; h: number }>();
@@ -1123,7 +1126,7 @@ export class App {
     const top = h(
       'header.topbar',
       {},
-      h('div.mark', {}, h('h1', {}, 'Orbital ', h('b', {}, 'Atlas')), brandSub),
+      h('div.mark', {}, h('h1', {}, 'Orbital ', h('b', {}, 'Atlas')), brandSub, this.author.badge),
       this.modeSwitchEl,
       h('div.spacer'),
       search,
@@ -1258,7 +1261,7 @@ export class App {
       this.climateDock.el,
     );
     this.setMode(this.mode, true);
-    this.watchUiBlockers([top, search, this.rail, this.panel.el, this.timeline.el, this.geoDock.el, this.climateDock.el, this.deepHud, this.skyHud]);
+    this.watchUiBlockers([top, this.author.badge, search, this.rail, this.panel.el, this.timeline.el, this.geoDock.el, this.climateDock.el, this.deepHud, this.skyHud]);
     this.skyNext.onclick = () => {
       const p = this.watch.upcoming()[0];
       if (p) this.watchPass(p);

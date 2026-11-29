@@ -209,8 +209,13 @@ export class HumanAtlas {
     });
   }
 
+  /** After a failed World Bank load, no new request before this time (performance.now()). */
+  private wbRetryAt = 0;
   ensureWorldBank() {
     if (this.wbStatus === 'ready' || this.wbP) return this.wbP ?? Promise.resolve();
+    // The panel renders on every onChange and asks again: without a pause a failing upstream became a request loop
+    // (failure → onChange → re-render → request → failure…). The error stays on screen until the next try.
+    if (this.wbStatus === 'error' && performance.now() < this.wbRetryAt) return Promise.resolve();
     this.wbStatus = 'loading';
     this.wbError = null;
     this.wbP = fetchWorldBank()
@@ -221,6 +226,7 @@ export class HumanAtlas {
       .catch((e: Error) => {
         this.wbStatus = 'error';
         this.wbError = e.message;
+        this.wbRetryAt = performance.now() + 60_000;
       })
       .finally(() => {
         this.wbP = null;

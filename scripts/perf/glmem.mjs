@@ -16,9 +16,18 @@ export function glMemInit() {
   const buf = new Map();
   const rb = new Map();
   const state = new WeakMap(); // gl -> { unit, tex: {unit:target:obj}, buf: {target:obj}, rb }
+  // Owner context of every object: a lost / destroyed context (forceContextLoss) frees all of its objects at once,
+  // so they must stop counting as live.
+  const owner = new WeakMap();
+  const purge = (gl) => {
+    for (const m of [tex, buf, rb]) for (const o of [...m.keys()]) if (owner.get(o) === gl) m.delete(o);
+  };
   const S = (gl) => {
     let s = state.get(gl);
-    if (!s) state.set(gl, (s = { unit: 0, tex: {}, buf: {}, rb: null }));
+    if (!s) {
+      state.set(gl, (s = { unit: 0, tex: {}, buf: {}, rb: null }));
+      gl.canvas?.addEventListener?.('webglcontextlost', () => purge(gl));
+    }
     return s;
   };
   const P = WebGL2RenderingContext.prototype;
@@ -41,6 +50,7 @@ export function glMemInit() {
   wrap('bindTexture', (gl, [t, o]) => (S(gl).tex[`${S(gl).unit}:${t}`] = o));
   wrap('bindBuffer', (gl, [t, o]) => (S(gl).buf[t] = o));
   wrap('bindRenderbuffer', (gl, [, o]) => (S(gl).rb = o));
+  for (const n of ['createTexture', 'createBuffer', 'createRenderbuffer']) wrap(n, (gl, a, o) => (S(gl), o && owner.set(o, gl)));
   const setLevel = (o, key, bytes) => {
     if (!o) return;
     let m = tex.get(o);

@@ -139,6 +139,11 @@ export interface Translations {
   reliefTrue: string;
   reliefAria: string;
   reliefHint: string;
+  qualityLabel: string;
+  qualityAria: string;
+  qualityHint: string;
+  qualityNames: Record<'auto' | 'high' | 'medium' | 'low', string>;
+  qualityAutoNow: (tier: string) => string;
 
   satGroups: Record<string, string>;
   eventCategories: Record<string, string>;
@@ -410,6 +415,11 @@ const EN: Translations = {
   reliefTrue: 'true scale',
   reliefAria: 'Terrain relief exaggeration',
   reliefHint: 'Vertical exaggeration of mountains (NOAA ETOPO 2022 elevation). Right-drag or Q / E turns the view.',
+  qualityLabel: 'Graphics',
+  qualityAria: 'Graphics quality',
+  qualityHint: 'High: 8K maps, finest relief, full frame rate. Medium and Low keep every layer and feature but use lighter meshes, 4K maps and 30 fps while nothing moves, for laptops, tablets and phones. Changing it reloads the page.',
+  qualityNames: { auto: 'Auto', high: 'High', medium: 'Medium', low: 'Low' },
+  qualityAutoNow: (tier) => `Auto (${tier})`,
 
   satGroups: {
     station: 'Crewed stations',
@@ -739,6 +749,11 @@ const AZ: Translations = {
   reliefTrue: 'real miqyas',
   reliefAria: 'Relyefin şaquli şişirdilməsi',
   reliefHint: 'Dağların şaquli şişirdilməsi (NOAA ETOPO 2022 hündürlük məlumatı). Sağ düymə ilə sürüşdürmə və ya Q / E görünüşü döndərir.',
+  qualityLabel: 'Qrafika',
+  qualityAria: 'Qrafika keyfiyyəti',
+  qualityHint: 'Yüksək: 8K xəritələr, ən incə relyef, tam kadr tezliyi. Orta və Aşağı bütün qatları və funksiyaları saxlayır, lakin noutbuk, planşet və telefonlar üçün daha yüngül şəbəkə, 4K xəritələr və hərəkət olmayanda 30 kadr/s istifadə edir. Dəyişiklik səhifəni yenidən yükləyir.',
+  qualityNames: { auto: 'Avto', high: 'Yüksək', medium: 'Orta', low: 'Aşağı' },
+  qualityAutoNow: (tier) => `Avto (${tier})`,
 
   satGroups: {
     station: 'Ekipajlı stansiyalar',

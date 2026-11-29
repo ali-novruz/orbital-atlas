@@ -5,6 +5,7 @@
  * when it doesn't), so the overview never holds 25 maps it can't show. Sources & licences: NOTICE.md.
  */
 import { ClampToEdgeWrapping, DataTexture, LinearFilter, LinearMipmapLinearFilter, RGBAFormat, SRGBColorSpace, Texture, type WebGLRenderer } from 'three';
+import { quality } from '../core/device';
 import { URANUS_RINGS } from './look';
 import type { BodyId } from './types';
 
@@ -50,7 +51,8 @@ export const TEX: Record<BodyId, TexEntry> = {
 
 export const EARTH_CLOUDS = `${P}earth_clouds.jpg`;
 export const SATURN_RING = `${P}saturn_ring.png`;
-export const SKY_MAP = '/assets/sky_4k.jpg';
+/** Medium / low tiers decode the star map to 2048 px anyway: fetch the 2K file. */
+export const SKY_MAP = quality.solar.texMax <= 2048 ? '/assets/sky_2k.jpg' : '/assets/sky_4k.jpg';
 
 /** Live texture bookkeeping, read by the QA suite through window.__solar. */
 export const texStats = { requested: 0, loaded: 0, failed: 0, disposed: 0 };

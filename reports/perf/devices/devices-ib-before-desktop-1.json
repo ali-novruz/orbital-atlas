@@ -1,0 +1,244 @@
+{
+ "label": "ib-before-desktop-1",
+ "cycles": 3,
+ "profiles": {
+  "desktop": {
+   "cpu": 1,
+   "viewport": {
+    "width": 1600,
+    "height": 900
+   },
+   "dpr": 1,
+   "modes": {
+    "space": {
+     "switchMs": 0,
+     "switchMB": 0,
+     "longTasks": 0,
+     "blockingMs": 0,
+     "worstMs": 0,
+     "frames": {
+      "p50": 6.1,
+      "p95": 6.2,
+      "max": 12.2,
+      "over50": 0,
+      "frames": 741
+     },
+     "idleDrawsPerSec": 4804,
+     "heapMB": 13.7,
+     "gl": {
+      "textures": 29,
+      "textureMB": 659.1,
+      "buffers": 60,
+      "bufferMB": 27.1,
+      "renderbuffers": 2,
+      "renderbufferMB": 11,
+      "totalMB": 697.2,
+      "unknownFormats": []
+     }
+    },
+    "geo": {
+     "switchMs": 677,
+     "switchMB": 0.4,
+     "longTasks": 1,
+     "blockingMs": 17,
+     "worstMs": 67,
+     "frames": {
+      "p50": 6.1,
+      "p95": 6.2,
+      "max": 12.1,
+      "over50": 0,
+      "frames": 742
+     },
+     "idleDrawsPerSec": 4970,
+     "heapMB": 19.1,
+     "gl": {
+      "textures": 31,
+      "textureMB": 667.1,
+      "buffers": 97,
+      "bufferMB": 37.4,
+      "renderbuffers": 2,
+      "renderbufferMB": 11,
+      "totalMB": 715.5,
+      "unknownFormats": []
+     }
+    },
+    "solar": {
+     "switchMs": 1395,
+     "switchMB": 2.6,
+     "longTasks": 2,
+     "blockingMs": 1008,
+     "worstMs": 1035,
+     "frames": {
+      "p50": 6.1,
+      "p95": 6.2,
+      "max": 6.5,
+      "over50": 0,
+      "frames": 743
+     },
+     "idleDrawsPerSec": 20997,
+     "heapMB": 21.7,
+     "gl": {
+      "textures": 46,
+      "textureMB": 764.2,
+      "buffers": 365,
+      "bufferMB": 38.9,
+      "renderbuffers": 2,
+      "renderbufferMB": 11,
+      "totalMB": 814,
+      "unknownFormats": []
+     }
+    },
+    "studio": {
+     "switchMs": 266,
+     "switchMB": 0.1,
+     "longTasks": 0,
+     "blockingMs": 0,
+     "worstMs": 0,
+     "frames": {
+      "p50": 6.1,
+      "p95": 6.2,
+      "max": 6.4,
+      "over50": 0,
+      "frames": 743
+     },
+     "idleDrawsPerSec": 3968,
+     "heapMB": 22.3,
+     "gl": {
+      "textures": 31,
+      "textureMB": 667.1,
+      "buffers": 85,
+      "bufferMB": 37.4,
+      "renderbuffers": 2,
+      "renderbufferMB": 11,
+      "totalMB": 715.5,
+      "unknownFormats": []
+     }
+    }
+   },
+   "cycles": [
+    {
+     "tag": "start",
+     "heapMB": 21.6,
+     "glMB": 715.5,
+     "glTextures": 31,
+     "glBuffers": 97,
+     "dom": 833
+    },
+    {
+     "tag": "c1",
+     "heapMB": 22.5,
+     "glMB": 715.5,
+     "glTextures": 31,
+     "glBuffers": 97,
+     "dom": 833
+    },
+    {
+     "tag": "c2",
+     "heapMB": 22.6,
+     "glMB": 715.5,
+     "glTextures": 31,
+     "glBuffers": 97,
+     "dom": 833
+    },
+    {
+     "tag": "c3",
+     "heapMB": 22.8,
+     "glMB": 715.5,
+     "glTextures": 31,
+     "glBuffers": 97,
+     "dom": 833
+    }
+   ],
+   "boot": {
+    "readyMs": 4566,
+    "readyMB": 26.5,
+    "settledMB": 26.5,
+    "longTasks": 9,
+    "blockingMs": 1126,
+    "worstMs": 357,
+    "pixelRatio": 1,
+    "top": [
+     "/assets/sky_8k.jpg 7.86",
+     "/api/clouds 4.64",
+     "/assets/earth_day_8k.jpg 2.78",
+     "/api/clouds-day 2.63",
+     "/assets/moon_4k.jpg 1.83",
+     "/assets/sky_4k.jpg 1.56",
+     "/assets/earth_day_4k.jpg 1.02",
+     "/api/tle 0.79",
+     "/assets/earth_lights_8k.jpg 0.57",
+     "/assets/earth_ocean_8k.png 0.45",
+     "/assets/earth_ocean_4k.png 0.39",
+     "/api/img 0.32"
+    ],
+    "longTaskList": [
+     [
+      472,
+      206
+     ],
+     [
+      992,
+      275
+     ],
+     [
+      1580,
+      136
+     ],
+     [
+      2048,
+      70
+     ],
+     [
+      2506,
+      357
+     ],
+     [
+      3333,
+      186
+     ],
+     [
+      3640,
+      133
+     ],
+     [
+      3894,
+      130
+     ],
+     [
+      4058,
+      83
+     ]
+    ],
+    "glBoot": {
+     "textures": 29,
+     "textureMB": 659.1,
+     "buffers": 60,
+     "bufferMB": 27.1,
+     "renderbuffers": 2,
+     "renderbufferMB": 11,
+     "totalMB": 697.2,
+     "unknownFormats": [],
+     "top": [
+      170.7,
+      170.7,
+      65.9,
+      42.7,
+      42.7,
+      42.7,
+      42.7,
+      23.1,
+      21.3,
+      11
+     ]
+    }
+   },
+   "leak": {
+    "heapMB": 0.3,
+    "glMB": 0,
+    "glTextures": 0,
+    "dom": 0
+   },
+   "errors": []
+  }
+ }
+}

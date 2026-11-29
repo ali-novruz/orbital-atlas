@@ -17,6 +17,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { tierPixelRatio } from './device';
 
 /** Final grade in display space: vignette, very light grain, slight chromatic fringe at the edges. */
 const GradeShader = {
@@ -65,14 +66,16 @@ export class Renderer {
   maxTexture: number;
 
   constructor(canvas: HTMLCanvasElement) {
+    // No MSAA on the canvas: every frame reaches it through the composer as one full-screen quad, so a multisampled
+    // default framebuffer would only cost memory (4 samples × the canvas size).
     this.renderer = new WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: false,
       powerPreference: 'high-performance',
       alpha: false,
       stencil: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(tierPixelRatio());
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.outputColorSpace = SRGBColorSpace;
     this.renderer.toneMapping = ACESFilmicToneMapping;
@@ -111,6 +114,13 @@ export class Renderer {
     this.composer.setSize(w, h);
     const pr = this.renderer.getPixelRatio();
     this.grade.uniforms.resolution.value.set(w * pr, h * pr);
+  }
+
+  /** Dynamic resolution: change the canvas / composer pixel ratio at runtime. */
+  setPixelRatio(pr: number) {
+    if (Math.abs(pr - this.renderer.getPixelRatio()) < 0.01) return;
+    this.renderer.setPixelRatio(pr);
+    this.resize();
   }
 
   /**

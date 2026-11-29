@@ -41,9 +41,16 @@ export class Timeline {
   private lastSig = '';
   private lastQuakes: Quake[] | null = null;
   private lastLaunches: Launch[] | null = null;
+  /** Canvas CSS size, kept by a ResizeObserver: reading clientWidth in draw() forced a layout every frame. */
+  private cw = 0;
+  private ch = 0;
 
   constructor() {
     this.canvas = h('canvas') as HTMLCanvasElement;
+    new ResizeObserver(() => {
+      this.cw = this.canvas.clientWidth;
+      this.ch = this.canvas.clientHeight;
+    }).observe(this.canvas);
     this.lbl = h('span.lbl.num');
     this.liveBtn = h('button.tl-live', { onclick: () => clock.goLive() }) as HTMLButtonElement;
     this.warpEl = h('div.warp', { role: 'group' });
@@ -156,8 +163,8 @@ export class Timeline {
   draw() {
     const c = this.canvas;
     const dpr = Math.min(devicePixelRatio, 2);
-    const w = c.clientWidth;
-    const hh = c.clientHeight;
+    const w = this.cw;
+    const hh = this.ch;
     if (!w || !hh) return;
     const now = Date.now();
     const sim = clock.now();

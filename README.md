@@ -41,6 +41,27 @@ already in `.cache/era5/` still open, and new ones say so in plain language (AZ 
   `ssh root@89.116.236.208 'cd /docker/orbital-atlas && git pull && docker compose -f docker-compose.vps.yml up -d --build'`
 - **Check the live site:** `QA_BASE=https://orbital-atlas-live.vercel.app node scripts/qa_e2e.mjs shots/live`
 
+## Graphics quality
+
+Three tiers, picked from the hardware at boot and changeable in the Layers rail (**Graphics**: Auto / High / Medium /
+Low, stored per browser; the page reloads). URL override: `?quality=high|medium|low` (`?full` = high, `?lite` = low).
+
+| | High (desktops) | Medium (≤ 4 cores / ≤ 4 GB, tablets) | Low (phones, ≤ 2 GB, Data Saver) |
+|---|---|---|---|
+| Pixel ratio | ≤ 2 | ≤ 1.5, dynamic down to 1 | ≤ 1.5, dynamic down to 1 |
+| Earth maps / relief | 8K, 3′ + 1′ patches | 4K, 6′ | 4K, 6′; 2K sky + Moon |
+| Live clouds | 8192 px | 4096 px | 2048 px |
+| Globe mesh | 480 × 960 | 360 × 720 | 240 × 480 |
+| Solar System maps | 4K close-ups | 2K | 2K |
+| At rest | display rate | 30 fps | 30 fps |
+
+Every tier keeps every layer, mode and language. Large maps upload in time-budgeted strips, shaders link in parallel
+before a mode's first frame, and background tabs neither render nor poll. Measure with
+`npm run perf:devices -- <label>` (desktop, CPU-throttled laptop, Android and iPhone emulation on slow 4G);
+`node scripts/perf/devices-table.mjs before1.json,before2.json after1.json,after2.json` prints the median comparison.
+Measured before / after: `reports/perf/devices-table.md` (runs interleaved on one machine; raw runs in
+`reports/perf/devices/`).
+
 ## Release QA
 
 ```bash

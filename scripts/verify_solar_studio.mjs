@@ -31,8 +31,8 @@ function check(name, ok, detail = '') {
 }
 
 const PORT = 5278;
-const srv = await startServer(PORT);
-const BASE = `http://localhost:${PORT}`;
+const srv = process.env.SOLAR_BASE ? { stop() {} } : await startServer(PORT);
+const BASE = process.env.SOLAR_BASE || `http://localhost:${PORT}`;
 const browser = await launch();
 
 async function openPage(qs, { lang = 'az', width = 1440, height = 900, hasTouch = false } = {}) {

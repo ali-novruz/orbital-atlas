@@ -16,6 +16,30 @@ export interface FeedStatus {
 
 type Listener<T> = (data: T, status: FeedStatus) => void;
 
+/**
+ * Background tabs don't poll: a scheduled refresh that comes due while the page is hidden waits, and every waiting
+ * feed refreshes once when the page is shown again (no network or battery spent on a view nobody sees).
+ */
+const waitingForVisible = new Set<{ refresh(): unknown }>();
+if (typeof document !== 'undefined')
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    const due = [...waitingForVisible];
+    waitingForVisible.clear();
+    for (const f of due) void f.refresh();
+  });
+const wrappers = new WeakMap<() => unknown, { refresh(): unknown }>();
+/** Wrap a periodic job (e.g. a setInterval body) so it runs now if visible, else once when the page is shown. */
+export function whenVisible(fn: () => unknown): () => void {
+  let w = wrappers.get(fn);
+  if (!w) wrappers.set(fn, (w = { refresh: fn }));
+  const job = w;
+  return () => {
+    if (document.hidden) waitingForVisible.add(job);
+    else void fn();
+  };
+}
+
 export class Feed<T> {
   data: T | null = null;
   status: FeedStatus;
@@ -48,6 +72,7 @@ export class Feed<T> {
   stop() {
     this.enabled = false;
     clearTimeout(this.timer);
+    waitingForVisible.delete(this);
   }
 
   get isEnabled() {
@@ -99,8 +124,15 @@ export class Feed<T> {
       // While the server is down, retry every 10 s so everything recovers as soon as it is back.
       const wait = offline ? 10_000 : this.status.error && !this.data ? Math.min(this.intervalMs, 60_000) : this.intervalMs;
       clearTimeout(this.timer);
-      if (this.enabled) this.timer = window.setTimeout(() => this.refresh(), wait);
+      if (this.enabled) this.timer = window.setTimeout(() => this.scheduled(), wait);
     }
+  }
+
+  /** A timed refresh: deferred to the next time the page is visible if it is hidden now. */
+  private scheduled() {
+    if (!this.enabled) return;
+    if (document.hidden) waitingForVisible.add(this);
+    else void this.refresh();
   }
 }
 

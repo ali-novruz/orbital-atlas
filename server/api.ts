@@ -24,6 +24,23 @@ import { fetchDeepCraft, fetchFlybys } from './deepspace';
 import { fetchSolarComets, fetchSolarProbes } from './solar';
 import { checkRateLimit } from './ratelimit';
 import { applySecurityHeaders } from './security';
+import sharp from 'sharp';
+
+/**
+ * Smaller copies of the cloud maps for lower quality tiers (?w=2048 / 4096): a phone neither needs nor can cheaply
+ * decode and hold the 8192 px IR mosaic. Made once per upstream refresh and kept in memory (keyed by fetch time).
+ */
+const CLOUD_WIDTHS = new Set([2048, 4096]);
+const scaled = new Map<string, { fetchedAt: number; body: Promise<Buffer> }>();
+function scaledCloud(name: string, entry: Entry, width: number): Promise<Buffer> {
+  const key = `${name}@${width}`;
+  const hit = scaled.get(key);
+  if (hit && hit.fetchedAt === entry.fetchedAt) return hit.body;
+  const body = sharp(entry.body).resize({ width, withoutEnlargement: true, kernel: 'lanczos3' }).jpeg({ quality: 88, mozjpeg: true }).toBuffer();
+  scaled.set(key, { fetchedAt: entry.fetchedAt, body });
+  body.catch(() => scaled.get(key)?.body === body && scaled.delete(key));
+  return body;
+}
 
 const STARTED_AT = Date.now();
 const EXPENSIVE_ROUTES = new Set(['climate', 'geocode', 'reverse', 'sitewx', 'cable', 'flag', 'img']);
@@ -536,6 +553,15 @@ export async function handleApi(req: IncomingMessage, res: ServerResponse): Prom
     res.setHeader('X-Stale', stale ? '1' : '0');
     if (error) res.setHeader('X-Upstream-Error', encodeURIComponent(error));
     res.setHeader('Access-Control-Expose-Headers', 'X-Fetched-At, X-Stale, X-Upstream-Error');
+    const w = Number(url.searchParams.get('w'));
+    if ((name === 'clouds' || name === 'clouds-day') && url.searchParams.has('w')) {
+      if (!CLOUD_WIDTHS.has(w)) {
+        send(res, 400, 'application/json', Buffer.from(JSON.stringify({ error: `w must be one of ${[...CLOUD_WIDTHS].join(', ')}` })));
+        return true;
+      }
+      send(res, 200, entry.contentType, await scaledCloud(name, entry, w));
+      return true;
+    }
     send(res, 200, entry.contentType, entry.body);
   } catch (err: any) {
     send(res, 502, 'application/json', Buffer.from(JSON.stringify({ error: String(err?.message ?? err) })));

@@ -37,6 +37,7 @@ import {
 import { SCATTER_GLSL, TERRAIN_STENCIL } from './atmosphere';
 import { CUT_GLSL, cutUniforms } from './interior';
 import { LIFT_MAX_M, RELIEF_GLSL, relief, type HeightPatches } from './relief';
+import { quality } from '../core/device';
 
 /** Cloud deck radius (the IR cloud map has no heights; ~41 km keeps it clear of everything at 1×). */
 export const CLOUD_R = 1.0065;
@@ -75,8 +76,9 @@ const CLOUD_ALPHA = /* glsl */ `
   }
 `;
 
-const RINGS = 480;
-const SEGS = 960;
+// Grid density follows the quality tier (480 × 960 on high: ~0.9 M triangles; 240 × 480 on phones).
+const RINGS = quality.earthGrid.rings;
+const SEGS = quality.earthGrid.segs;
 
 /**
  * Terrain vertex shader. The mesh is a log-polar grid centred on the camera nadir (body frame): ring u ∈ [0,1]
@@ -509,14 +511,20 @@ function buildGrid() {
   }
   const idx = new Uint32Array(RINGS * SEGS * 6);
   let k = 0;
+  // Plain indexed writes: a temporary array per cell (idx.set([...])) was ~0.5 M allocations on the boot path.
   for (let r = 0; r < RINGS; r++) {
     for (let a = 0; a < SEGS; a++) {
-      const a1 = (a + 1) % SEGS;
+      const a1 = a + 1 === SEGS ? 0 : a + 1;
       const i00 = r * SEGS + a;
       const i01 = r * SEGS + a1;
-      const i10 = (r + 1) * SEGS + a;
-      const i11 = (r + 1) * SEGS + a1;
-      idx.set([i00, i10, i11, i00, i11, i01], k);
+      const i10 = i00 + SEGS;
+      const i11 = i01 + SEGS;
+      idx[k] = i00;
+      idx[k + 1] = i10;
+      idx[k + 2] = i11;
+      idx[k + 3] = i00;
+      idx[k + 4] = i11;
+      idx[k + 5] = i01;
       k += 6;
     }
   }
@@ -659,11 +667,16 @@ export class Earth {
     if (prev !== p.tex) prev.dispose();
   }
 
-  setClouds(tex: Texture, renderer: WebGLRenderer) {
+  /** Sampler state of a cloud map (applied at upload: call before uploading it). */
+  static cloudSampler(tex: Texture, renderer: WebGLRenderer) {
     tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
     tex.minFilter = LinearMipmapLinearFilter;
     tex.wrapS = RepeatWrapping;
     tex.wrapT = ClampToEdgeWrapping;
+  }
+
+  setClouds(tex: Texture, renderer: WebGLRenderer) {
+    Earth.cloudSampler(tex, renderer);
     const prev = this.material.uniforms.cloudMap.value as Texture | null;
     this.material.uniforms.cloudMap.value = tex;
     this.cloudMaterial.uniforms.cloudMap.value = tex;
@@ -672,10 +685,7 @@ export class Earth {
   }
 
   setDayClouds(tex: Texture, renderer: WebGLRenderer) {
-    tex.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    tex.minFilter = LinearMipmapLinearFilter;
-    tex.wrapS = RepeatWrapping;
-    tex.wrapT = ClampToEdgeWrapping;
+    Earth.cloudSampler(tex, renderer);
     const prev = this.material.uniforms.cloudDayMap.value as Texture | null;
     this.material.uniforms.cloudDayMap.value = tex;
     this.cloudMaterial.uniforms.cloudDayMap.value = tex;

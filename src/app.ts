@@ -7,11 +7,11 @@ import { sound } from './audio/sound';
 import { clock } from './core/clock';
 import { Renderer } from './core/renderer';
 import { CameraRig, type View } from './core/rig';
-import { feeds, server, statusBus, type EonetEvent, type FeedName, type Quake } from './data/feeds';
+import { feeds, server, statusBus, whenVisible, type EonetEvent, type FeedName, type Quake } from './data/feeds';
 import { Atmosphere } from './globe/atmosphere';
 import { Earth } from './globe/earth';
 import { emptyHeightPatches, loadHeightPatches, loadHeightTexture, relief, RELIEF_MAX, RELIEF_MIN } from './globe/relief';
-import { loadBitmapTexture, nextFrame, restoreBitmapsOnContextLoss, uploadAndRelease } from './core/textures';
+import { BOOT_STRIPS, loadBitmapTexture, nextFrame, restoreBitmapsOnContextLoss, uploadInStrips } from './core/textures';
 import { AircraftLayer } from './layers/aircraft';
 import { AuroraLayer } from './layers/aurora';
 import { EventLayer } from './layers/events';
@@ -44,7 +44,7 @@ import { ClimateDock, climateDossier, type ClimateDockTab } from './ui/climate-p
 import { type CompareItem, HumanAtlas, itemPoint, placeName } from './layers/human/atlas';
 import type { Cable, Chokepoint, City, Corridor, Country } from './layers/human/data';
 import { haversineKm } from './layers/human/data';
-import { lite, whenIdle } from './core/device';
+import { autoTier, FrameGovernor, lite, quality, storeChoice, storedChoice, type QualityChoice, whenIdle } from './core/device';
 import { prefersReducedMotion } from './core/motion';
 import { trh } from './ui/i18n-human';
 import { cableDossier, cityDossier, compareDossier, countryDist, countryDossier, fmtBig, tradeDossier, worldTab, type HumanUiHooks } from './ui/human-panel';
@@ -169,7 +169,7 @@ export class App {
   private ui = document.getElementById('ui')!;
   private labelsEl = h('div.labels');
   /** Measured screen size of each label (by key and text) for decluttering. */
-  private labelSize = new Map<string, { text: string; w: number; h: number }>();
+  private labelSize = new Map<string, { text: string; cls: string; w: number; h: number }>();
   private tooltip = h('div.tooltip.glass');
   private toasts = h('div.toasts', { 'aria-live': 'polite' });
   private clockT = h('span.num');
@@ -251,7 +251,7 @@ export class App {
     // Progressive boot: the opening shot only needs 4K maps and the 6' elevation grid (~11 MB, decoded off the
     // main thread). 8K maps, the 3' grid and the 1' mountain patches stream in after the first frame.
     // Lite profile (phones, low-end hardware): stay on the 4K maps and the 6′ grid; see core/device.ts.
-    this.hiRes = !lite && this.R.maxTexture >= 8192;
+    this.hiRes = quality.hiRes && this.R.maxTexture >= 8192;
     let done = 0;
     const total = 11;
     const step = <T>(p: Promise<T>) =>
@@ -268,8 +268,9 @@ export class App {
       step(loadTex(new TextureLoader(), '/assets/earth_lift.png')),
       step(loadBitmapTexture('/assets/earth_ocean_4k.png', { channels: 'r' })),
       step(loadBitmapTexture('/assets/earth_landsoft.png', { channels: 'r' })),
-      step(loadBitmapTexture('/assets/sky_4k.jpg', { srgb: true })),
-      step(loadBitmapTexture('/assets/moon_4k.jpg', { srgb: true })),
+      // Low tier: 2K star / Moon maps (a quarter of the download and of the GPU memory).
+      step(loadBitmapTexture(quality.skyMaxWidth <= 2048 ? '/assets/sky_2k.jpg' : '/assets/sky_4k.jpg', { srgb: true, maxWidth: quality.skyMaxWidth })),
+      step(loadBitmapTexture(quality.skyMaxWidth <= 2048 ? '/assets/moon_2k.jpg' : '/assets/moon_4k.jpg', { srgb: true, maxWidth: quality.skyMaxWidth })),
       step(loadJson<StarCatalog>('/assets/stars.json')),
       step(loadJson<Constellation[]>('/assets/constellations.json')),
       step(loadJson<TectonicData>('/assets/tectonics.json')),
@@ -356,12 +357,9 @@ export class App {
     this.buildUI();
     this.bindInput();
     performance.mark('atlas:ui');
-    // Upload the boot textures one per frame and link the visible shaders in parallel (KHR_parallel_shader_compile)
-    // so the first rendered frame doesn't stall on decode / upload / link.
-    for (const t of [day, lights, ocean, landSoft, skyTex, moonTex]) {
-      uploadAndRelease(this.R.renderer, t);
-      await nextFrame();
-    }
+    // Upload the boot textures in time-budgeted strips and link the visible shaders in parallel
+    // (KHR_parallel_shader_compile) so neither the boot screen nor the first rendered frame stalls on upload / link.
+    for (const t of [day, lights, ocean, landSoft, skyTex, moonTex]) await uploadInStrips(this.R.renderer, t, BOOT_STRIPS);
     this.R.renderer.initTexture(height); // DataTexture: keeps its data, nothing to release
     await nextFrame();
     await this.R.compileAsync();
@@ -625,24 +623,23 @@ export class App {
       const heightP = loadHeightTexture('/assets/earth_height_hi.bin');
       const maps = [
         loadBitmapTexture('/assets/earth_day_8k.jpg', { srgb: true }).then(async (t) => {
-          await nextFrame();
+          t.anisotropy = R.capabilities.getMaxAnisotropy();
+          await uploadInStrips(R, t);
           this.earth.setSurfaceMaps({ day: t }, R);
-          uploadAndRelease(R, t);
         }).catch(fail('8K day map')),
         loadBitmapTexture('/assets/earth_lights_8k.jpg', { channels: 'r' }).then(async (t) => {
-          await nextFrame();
+          t.anisotropy = R.capabilities.getMaxAnisotropy();
+          await uploadInStrips(R, t);
           this.earth.setSurfaceMaps({ lights: t }, R);
-          uploadAndRelease(R, t);
         }).catch(fail('8K city lights')),
         loadBitmapTexture('/assets/earth_ocean_8k.png', { channels: 'r' }).then(async (t) => {
-          await nextFrame();
+          t.anisotropy = R.capabilities.getMaxAnisotropy();
+          await uploadInStrips(R, t);
           this.earth.setSurfaceMaps({ ocean: t }, R);
-          uploadAndRelease(R, t);
         }).catch(fail('8K ocean mask')),
         loadBitmapTexture('/assets/sky_8k.jpg', { srgb: true }).then(async (t) => {
-          await nextFrame();
+          await uploadInStrips(R, t);
           this.sky.setMap(t);
-          uploadAndRelease(R, t);
         }).catch(fail('8K star map')),
       ];
       try {
@@ -803,26 +800,25 @@ export class App {
     // Clouds: live 3-hourly IR composite (night/fallback) + NASA GIBS VIIRS daily visible COT (day side).
     // Decoded off the main thread and uploaded on their own frame (4096×2048 maps would otherwise stall a frame).
     const loadClouds = () =>
-      loadBitmapTexture(`/api/clouds?ts=${Date.now()}`, { channels: 'r' }).then(
+      loadBitmapTexture(`/api/clouds?ts=${Date.now()}${quality.cloudWidth ? `&w=${quality.cloudWidth}` : ''}`, { channels: 'r' }).then(
         async (t) => {
-          await nextFrame();
+          // Sampler first (wrap / anisotropy are baked in at upload), pixels in strips, then onto the globe.
+          Earth.cloudSampler(t, this.R.renderer);
+          await uploadInStrips(this.R.renderer, t);
           const wasOff = this.cloudsUserOff;
           this.earth.setClouds(t, this.R.renderer);
-          // Upload now that the sampler is configured (wrap / anisotropy are baked in at upload time).
-          uploadAndRelease(this.R.renderer, t);
           if (wasOff || this.skyMode) this.earth.setCloudsVisible(false);
           this.refreshRail();
         },
         (e) => console.warn('[clouds] live IR cloud map unavailable', e),
       );
     const loadDayClouds = () =>
-      loadBitmapTexture(`/api/clouds-day?ts=${Date.now()}`, { channels: 'rg' }).then(
+      loadBitmapTexture(`/api/clouds-day?ts=${Date.now()}${quality.cloudWidth && quality.cloudWidth < 4096 ? `&w=${quality.cloudWidth}` : ''}`, { channels: 'rg' }).then(
         async (t) => {
-          await nextFrame();
+          Earth.cloudSampler(t, this.R.renderer);
+          await uploadInStrips(this.R.renderer, t);
           const wasOff = this.cloudsUserOff;
           this.earth.setDayClouds(t, this.R.renderer);
-          // Upload now that the sampler is configured (wrap / anisotropy are baked in at upload time).
-          uploadAndRelease(this.R.renderer, t);
           if (wasOff || this.skyMode) this.earth.setCloudsVisible(false);
           this.refreshRail();
         },
@@ -830,8 +826,8 @@ export class App {
       );
     loadClouds();
     loadDayClouds();
-    setInterval(loadClouds, 60 * 60_000);
-    setInterval(loadDayClouds, 6 * 60 * 60_000);
+    setInterval(whenVisible(loadClouds), 60 * 60_000);
+    setInterval(whenVisible(loadDayClouds), 6 * 60 * 60_000);
     // If the data server was down, pick up clouds again as soon as it answers.
     server.on((up) => {
       if (!up) return;
@@ -1587,7 +1583,7 @@ export class App {
     if (this.urlSyncSuspended) return;
     const cur = new URLSearchParams(location.search);
     const p = new URLSearchParams();
-    for (const k of ['nointro', 'lite', 'full', 'relief', 't']) {
+    for (const k of ['nointro', 'lite', 'full', 'quality', 'relief', 't']) {
       if (cur.has(k)) p.set(k, cur.get(k) ?? '');
     }
     if (cur.has('lang')) p.set('lang', getLang());
@@ -2121,7 +2117,7 @@ export class App {
       rows.push(h('div.rail-group', { 'data-group': 'earth-live' }, ...dynamicChildren));
     }
 
-    rows.push(this.reliefRow());
+    rows.push(this.reliefRow(), this.qualityRow());
     this.rail.replaceChildren(...rows);
     this.R.renderer.domElement.classList.toggle('measuring', this.measure.visible);
     this.R.renderer.domElement.classList.toggle('probing', this.climate.probeMode);
@@ -2855,6 +2851,29 @@ export class App {
       input.setAttribute('aria-valuetext', val.textContent);
     };
     return h('div.relief', { title: s.reliefHint }, h('div.rl', {}, h('span.name', {}, s.layerRelief), val), input);
+  }
+
+  /** Graphics quality (core/device.ts): Auto / High / Medium / Low; a change is stored and the page reloads. */
+  private qualityRow() {
+    const s = tr();
+    const choice = storedChoice();
+    const forced = /[?&](quality=|lite|full)/.test(location.search);
+    const select = h(
+      'select.quality-select',
+      { 'aria-label': s.qualityAria },
+      ...(['auto', 'high', 'medium', 'low'] as const).map((c) =>
+        h('option', { value: c }, c === 'auto' ? s.qualityAutoNow(s.qualityNames[autoTier()]) : s.qualityNames[c]),
+      ),
+    ) as HTMLSelectElement;
+    select.value = forced ? quality.tier : choice;
+    select.onchange = () => {
+      storeChoice(select.value as QualityChoice);
+      // The URL override would win over the stored choice: drop it, keep the rest of the view state.
+      const u = new URL(location.href);
+      for (const k of ['quality', 'lite', 'full']) u.searchParams.delete(k);
+      location.replace(u.toString());
+    };
+    return h('div.relief.quality', { title: s.qualityHint }, h('div.rl', {}, h('span.name', {}, s.qualityLabel), h('span.meta', {}, s.qualityNames[quality.tier])), select);
   }
 
   private refreshSources() {
@@ -4159,6 +4178,8 @@ export class App {
   }
 
   // ---------------------------------------------------------------- labels ----
+  /** Last transform written to each pooled label. */
+  private labelTf = new WeakMap<HTMLElement, string>();
   private label(key: string, cls: string, html: () => (HTMLElement | string)[]) {
     let el = this.labelPool.get(key);
     if (!el) {
@@ -4180,10 +4201,24 @@ export class App {
     // cities, chokepoints, grid, lessons…) that each declutter only among themselves: `declutter` drops one that
     // would land on a label already placed, and any that would sit under the UI chrome (translucent panels).
     type Box = { x0: number; y0: number; x1: number; y1: number };
-    const boxes: Box[] = [];
     const overlaps = (a: Box, b: Box) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+    // Placed boxes bucketed in a 96-px screen grid: a declutter test looks at its own cells only (it scanned every
+    // placed box, O(n²) per frame with hundreds of city / country / landform labels).
+    const grid = new Map<number, Box[]>();
+    const cells = (b: Box, fn: (k: number) => boolean | void) => {
+      for (let cx = Math.floor(b.x0 / 96); cx <= Math.floor(b.x1 / 96); cx++)
+        for (let cy = Math.floor(b.y0 / 96); cy <= Math.floor(b.y1 / 96); cy++) if (fn((cx + 4096) * 8192 + cy + 4096)) return true;
+      return false;
+    };
+    const hits = (b: Box) => cells(b, (k) => grid.get(k)?.some((q) => overlaps(q, b)));
+    const reserve = (b: Box) =>
+      void cells(b, (k) => {
+        const l = grid.get(k);
+        if (l) l.push(b);
+        else grid.set(k, [b]);
+      });
     /** Placed labels in priority order (a box guessed from the text until the label has been measured). */
-    const placed: { key: string; el: HTMLElement; box: Box; sx: number; sy: number; declutter: boolean; fresh: boolean }[] = [];
+    const placed: { key: string; cls: string; el: HTMLElement; box: Box; sx: number; sy: number; declutter: boolean; fresh: boolean }[] = [];
     const place = (key: string, cls: string, world: Vector3, content: () => (HTMLElement | string)[], text?: string, declutter = false) => {
       const s = toScreen(world, this.ctx);
       if (!s) return;
@@ -4193,14 +4228,22 @@ export class App {
       const ht = known ? sz.h : 32; // one line + the default pin gap, until measured
       const box = { x0: s.x - w / 2, y0: s.y - ht, x1: s.x + w / 2, y1: s.y };
       if (this.uiBlockers.some((r) => box.x0 < r.right && box.x1 > r.left && box.y0 < r.bottom && box.y1 > r.top)) return;
-      if (declutter && boxes.some((q) => overlaps(q, box))) return;
-      boxes.push(box);
+      if (declutter && hits(box)) return;
+      reserve(box);
       // A label re-created after being pruned may carry another class (e.g. `.sel`, larger type): measure it again.
       const isNew = !this.labelPool.has(key);
       const el = this.label(key, cls, content);
-      el.style.transform = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, -100%)`;
+      // Only write a transform that changed: unchanged labels (camera at rest) cost no style recalculation.
+      const tf = `translate(${s.x.toFixed(1)}px, ${s.y.toFixed(1)}px) translate(-50%, -100%)`;
+      if (this.labelTf.get(el) !== tf) {
+        el.style.transform = tf;
+        this.labelTf.set(el, tf);
+      }
       used.add(key);
-      placed.push({ key, el, box, sx: s.x, sy: s.y, declutter, fresh: !known || isNew });
+      // A label re-created after being pruned (it left the screen during a drag) keeps its measured size when its class
+      // and text are unchanged: re-measuring every returning label forced a layout per frame while dragging.
+      const remeasure = !known || (isNew && (sz.cls !== cls || sz.text !== el.textContent));
+      placed.push({ key, cls, el, box, sx: s.x, sy: s.y, declutter, fresh: remeasure });
     };
     const finish = () => {
       // Measure new / re-texted labels once, after all writes (one layout read).
@@ -4209,7 +4252,7 @@ export class App {
           if (!p.fresh) continue;
           const w = p.el.offsetWidth;
           const ht = p.el.offsetHeight;
-          this.labelSize.set(p.key, { text: p.el.textContent ?? '', w, h: ht });
+          this.labelSize.set(p.key, { text: p.el.textContent ?? '', cls: p.cls, w, h: ht });
           p.box = { x0: p.sx - w / 2, y0: p.sy - ht, x1: p.sx + w / 2, y1: p.sy };
         }
         // A guessed size may have let a label through: re-check this frame with the real sizes, in priority order.
@@ -4808,6 +4851,22 @@ export class App {
   // ------------------------------------------------------------------ loop ----
   /** Rendering stops while the tab is in the background and resumes on the next visible frame. */
   private loopParked = false;
+  /** Idle frame cap + dynamic resolution (core/device.ts). */
+  private governor = new FrameGovernor((pr) => {
+    this.R.setPixelRatio(pr);
+    this.setShaderPixelRatio(pr);
+  });
+  /** Anything on screen moving because of the user or an animation: render at the full display rate. */
+  private sceneActive(): boolean {
+    return (
+      !this.firstFrame ||
+      this.rig.idleSeconds < 2 ||
+      this.rig.moving ||
+      !!this.broadcast?.active ||
+      this.touring ||
+      Math.abs(clock.rate) > 1
+    );
+  }
   private loop = () => {
     // Hidden tab, or the Solar System has the screen (its own renderer runs): no Earth frames at all.
     if (document.hidden || this.solar) {
@@ -4815,6 +4874,7 @@ export class App {
       return;
     }
     requestAnimationFrame(this.loop);
+    if (!this.governor.shouldRender(performance.now(), this.sceneActive())) return;
     this.timer.update();
     const dt = Math.min(this.timer.getDelta(), 0.1);
     const ctx = this.ctx;

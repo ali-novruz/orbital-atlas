@@ -126,6 +126,24 @@ export class CameraRig {
     return this.transition !== null;
   }
 
+  /**
+   * Camera motion the frame governor renders at the full display rate: a flight, a held pointer, inertia or zoom
+   * easing, a followed (moving) target, a cinematic drift. The slow idle auto-rotation does not count.
+   */
+  get moving(): boolean {
+    const v = this.view;
+    return (
+      this.transition !== null ||
+      this.cinematicDrift !== null ||
+      this.pointers.size > 0 ||
+      v.kind === 'target' ||
+      v.kind === 'free' ||
+      Math.abs(this.vel.x) > 0.01 ||
+      Math.abs(this.vel.y) > 0.01 ||
+      Math.abs(this.distTarget - v.dist) > 1e-4 * Math.max(1e-3, v.dist)
+    );
+  }
+
   get idleSeconds() {
     return (performance.now() - this.lastInput) / 1000;
   }

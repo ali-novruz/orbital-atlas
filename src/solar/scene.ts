@@ -50,6 +50,7 @@ import { CompareView, type CompareSource } from './compare';
 import { aimCutaway, cutUniforms, disposeInteriorShared, facePoint, makeCutawayFaces, type CutawayFaces } from './interior';
 import { LAB, type InteriorLayer } from './lab-data';
 import { BODIES } from './catalog';
+import { FrameGovernor, quality, tierPixelRatio } from '../core/device';
 import {
   BASELINE_COMETS,
   cometOrbitPath,
@@ -363,15 +364,15 @@ export class SolarScene {
     }
     solarStats.contexts++;
     solarStats.live++;
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, opts.lite ? 1.5 : 2));
+    this.renderer.setPixelRatio(tierPixelRatio());
     this.renderer.outputColorSpace = SRGBColorSpace;
     this.renderer.toneMapping = ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.setClearColor(0x000000, 1);
     this.camera = new PerspectiveCamera(40, 1, 0.01, 1e9);
-    this.loader = new TexLoader(this.renderer, opts.lite ? 2048 : 4096);
-    this.hiMax = opts.lite ? 0 : 2;
-    this.belts = new SolarBelts(opts.lite, undefined, (msg) => this.fail('belts', new Error(msg)));
+    this.loader = new TexLoader(this.renderer, quality.solar.texMax);
+    this.hiMax = quality.solar.hiMax;
+    this.belts = new SolarBelts(quality.solar.beltStride > 1, undefined, (msg) => this.fail('belts', new Error(msg)));
     this.heliosphere = new HeliosphereLayer();
     this.habitableZone = new HabitableZoneOverlay();
     this.axialAxis = new AxialAxisOverlay();
@@ -978,6 +979,7 @@ export class SolarScene {
     this.helioLabelEl.textContent = hl.heliopause;
     this.shockLabelEl.textContent = hl.shock;
     this.hzLabelEl.textContent = hl.habitableZone;
+    this.hzLabelW = 0;
   }
 
   private fail(what: string, e: unknown) {
@@ -992,7 +994,7 @@ export class SolarScene {
 
   // ------------------------------------------------------------ textures ----
   private wantTextures() {
-    const minPx = Math.min(innerWidth, innerHeight);
+    const minPx = Math.min(this.vw, this.vh);
     const now = performance.now();
     for (const n of this.nodes.values()) {
       const id = n.def.id;
@@ -1106,8 +1108,8 @@ export class SolarScene {
   }
 
   frameDist(id: FocusId): number {
-    const w = innerWidth;
-    const h = innerHeight;
+    const w = this.vw;
+    const h = this.vh;
     const t = Math.tan((this.camera.fov * DEG) / 2);
     const visH = Math.max(140, h - this.insets.top - this.insets.bottom);
     const visW = Math.max(140, w - this.insets.left - this.insets.right);
@@ -1321,16 +1323,42 @@ export class SolarScene {
     for (const k of ['top', 'bottom', 'left', 'right'] as const) this.ins[k] += (this.insets[k] - this.ins[k]) * (dt > 0 ? ke : 1);
     this.shiftX = (this.ins.left - this.ins.right) / 2;
     this.shiftY = (this.ins.top - this.ins.bottom) / 2;
-    cam.setViewOffset(innerWidth, innerHeight, -this.shiftX, -this.shiftY, innerWidth, innerHeight);
+    cam.setViewOffset(this.vw, this.vh, -this.shiftX, -this.shiftY, this.vw, this.vh);
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
   }
 
   // ------------------------------------------------------------- update ----
+  /** Idle frame cap + dynamic resolution, same rules as the Earth loop (core/device.ts). */
+  private governor = new FrameGovernor((pr) => {
+    this.renderer.setPixelRatio(pr);
+    this.resize();
+    this.scene.traverse((o) => {
+      const u = (o as Mesh).material && ((o as Mesh).material as ShaderMaterial).uniforms;
+      if (u?.pixelRatio) u.pixelRatio.value = pr;
+    });
+  });
+  /** Last pointer / wheel / key input on the canvas (performance.now()). */
+  private lastInput = 0;
+  private startedAt = performance.now();
+  /** Something moves on screen because of the user or an animation: render at the display rate. */
+  private active(now: number): boolean {
+    return (
+      now - this.lastInput < 2000 ||
+      !!this.flight ||
+      this.sT < 1 ||
+      this.rate !== this.rateTarget ||
+      Math.abs(this.rate) > 86_400 || // faster than a day per second: orbits visibly move
+      !!this.compare ||
+      now - this.startedAt < 3000
+    );
+  }
+
   private frame = () => {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.frame);
     const now = performance.now();
+    if (!this.governor.shouldRender(now, this.active(now))) return;
     const rawDt = Math.max(0.001, (now - this.last) / 1000);
     this.fps = this.fps * 0.9 + Math.min(240, 1 / rawDt) * 0.1;
     const dt = Math.min(0.1, rawDt);
@@ -1355,7 +1383,7 @@ export class SolarScene {
     this.updateUniforms(d);
     if (this.compare) {
       const cmp = this.compare;
-      cmp.update(dt, this.az - this.cmpAz0, this.el - this.cmpEl0, { w: innerWidth, h: innerHeight, ...this.ins });
+      cmp.update(dt, this.az - this.cmpAz0, this.el - this.cmpEl0, { w: this.vw, h: this.vh, ...this.ins });
       this.wantTextures();
       const sky = cmp.scene.getObjectByName('cmp-sky');
       if (sky) sky.position.copy(cmp.camera.position);
@@ -1465,8 +1493,8 @@ export class SolarScene {
     f.mat.uniforms.time.value = this.elapsedSec;
     // One label per layer at its mid radius; hidden when the layer is under 9 px thick or would overlap the previous.
     const layers = f.layers;
-    const W = innerWidth;
-    const H = innerHeight;
+    const W = this.vw;
+    const H = this.vh;
     const R = n.def.phys.radiusKm;
     const dist = this.camera.position.distanceTo(n.world);
     const fy = H / 2 / Math.tan((this.camera.fov * DEG) / 2);
@@ -1537,7 +1565,17 @@ export class SolarScene {
     this.updateComets();
     this.updateCamera(0);
     this.updateUniforms(d);
-    this.frame();
+    // Link every program (compile() collects hidden objects' materials too) in parallel before the first frame:
+    // compiling them on first use stalled the main thread for 0.4–1.3 s when the mode opened.
+    const go = () => {
+      if (this.disposed) return;
+      this.last = performance.now(); // the wait for the driver is not simulated time
+      this.frame();
+    };
+    this.renderer.compileAsync(this.scene, this.camera).then(go, (e) => {
+      this.fail('shaders', e);
+      go();
+    });
   }
 
   private updateBodies(): number {
@@ -1667,6 +1705,9 @@ export class SolarScene {
     const list = [...this.nodes.values()].filter((n) => n.orbit);
     const sMoved = this.s !== this.lastOrbitS;
     this.lastOrbitS = this.s;
+    // New orbit lines are built inside a per-frame time slice (each is a few hundred ephemeris samples): opening the
+    // mode built all ~25 in its first frame, a 0.4–0.7 s stall on a phone. Unbuilt lines stay empty until their turn.
+    const t0 = performance.now();
     for (let k = 0; k < list.length; k++) {
       const n = list[(this.orbitCursor + k) % list.length];
       const P = (n.def.phys.orbitalPeriodD ?? 1) * 86400e3;
@@ -1676,7 +1717,7 @@ export class SolarScene {
       n.orbitKm = orbitPath(n.def, date, d, n.orbit!.geometry.getAttribute('position').count - 1);
       n.orbitBuiltMs = this.simMs;
       n.orbitBuiltS = -1;
-      if (!fresh) {
+      if (!fresh || performance.now() - t0 > 6) {
         this.orbitCursor = (this.orbitCursor + k + 1) % list.length;
         break;
       }
@@ -1797,8 +1838,8 @@ export class SolarScene {
 
   // ------------------------------------------------------------- labels ----
   private updateLabels() {
-    const w = innerWidth;
-    const h = innerHeight;
+    const w = this.vw;
+    const h = this.vh;
     const cam = this.camera;
     const fy = h / 2 / Math.tan((cam.fov * DEG) / 2);
 
@@ -1976,7 +2017,9 @@ export class SolarScene {
       const depth = -v.z;
       const rawSx = depth > 0 ? w / 2 + (v.x / depth) * fy + this.shiftX : -999;
       const sy = depth > 0 ? h / 2 - (v.y / depth) * fy + this.shiftY : -999;
-      const halfW = Math.max(96, (this.hzLabelEl.offsetWidth || 210) * 0.5 + 10);
+      // Measured once per text / resize (an offsetWidth read every frame forced a layout).
+      if (!this.hzLabelW && !this.hzLabelEl.hidden) this.hzLabelW = this.hzLabelEl.offsetWidth;
+      const halfW = Math.max(96, (this.hzLabelW || 210) * 0.5 + 10);
       const sx = Math.max(halfW, Math.min(w - halfW, rawSx));
       const blocked = this.blockers.some((r) => sx + halfW > r.left && sx - halfW < r.right && sy + 16 > r.top && sy - 16 < r.bottom);
       if (depth > 0 && sy > 54 && sy < h - 54 && !blocked) {
@@ -2012,7 +2055,7 @@ export class SolarScene {
       return;
     }
     const isBelt = (id: SolarPickId | null | undefined) => id === 'mainBelt' || id === 'trojans' || id === 'kuiper';
-    const maxR = Math.min(innerWidth, innerHeight) * 0.36;
+    const maxR = Math.min(this.vw, this.vh) * 0.36;
     const place = (el: HTMLDivElement, id: SolarPickId | null | undefined, minR: number) => {
       if (!id || isBelt(id)) {
         el.hidden = true;
@@ -2037,8 +2080,8 @@ export class SolarScene {
 
   /** Project a body, probe, comet, or belt representative point to viewport CSS pixels. */
   getScreenPoint(id: SolarPickId): { x: number; y: number; visible: boolean; rpx?: number } | null {
-    const w = innerWidth;
-    const h = innerHeight;
+    const w = this.vw;
+    const h = this.vh;
     const fy = h / 2 / Math.tan((this.camera.fov * DEG) / 2);
     const projectWorld = (world: Vector3, rpx = 18) => {
       const v = vTmp.copy(world).applyMatrix4(this.camera.matrixWorldInverse);
@@ -2086,6 +2129,11 @@ export class SolarScene {
       el.addEventListener(type, fn as EventListener, o);
       this.offs.push(() => el.removeEventListener(type, fn as EventListener, o));
     };
+    const touch = () => (this.lastInput = performance.now());
+    on(c, 'pointerdown', touch);
+    on(c, 'pointermove', touch);
+    on(c, 'wheel', touch, { passive: true });
+    on(window, 'keydown', touch);
     on(c, 'pointerdown', (e) => {
       c.setPointerCapture(e.pointerId);
       ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -2224,8 +2272,8 @@ export class SolarScene {
   }
 
   private pickBeltAt(x: number, y: number): BeltKind | null {
-    const w = innerWidth;
-    const h = innerHeight;
+    const w = this.vw;
+    const h = this.vh;
     if (w <= 0 || h <= 0) return null;
     const ndcX = (x / w) * 2 - 1;
     const ndcY = -(y / h) * 2 + 1;
@@ -2266,9 +2314,16 @@ export class SolarScene {
     this.canvas.classList.toggle('pointing', !this.compare && (!!this.pickInterceptor || !!this.pickAt(x, y)));
   }
 
+  /** Viewport size, read once per resize: per-frame this.vw reads after the label writes forced a layout. */
+  private hzLabelW = 0;
+  private vw = innerWidth;
+  private vh = innerHeight;
   resize() {
-    const w = innerWidth;
-    const h = innerHeight;
+    this.vw = innerWidth;
+    this.vh = innerHeight;
+    this.hzLabelW = 0;
+    const w = this.vw;
+    const h = this.vh;
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();

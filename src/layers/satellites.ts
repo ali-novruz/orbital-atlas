@@ -270,7 +270,11 @@ export class SatelliteLayer implements Layer {
 
   /** Current world position of satellite i (extrapolated like the shader). */
   worldOf(i: number, out = new Vector3()) {
-    const dt = (this.nowFn() - this.stateTime) / 1000;
+    return this.worldAt(i, (this.nowFn() - this.stateTime) / 1000, out);
+  }
+
+  /** worldOf with the extrapolation time already known (loops over every satellite read the clock once). */
+  private worldAt(i: number, dt: number, out: Vector3) {
     const k = i * 3;
     out.set(this.pos[k], this.pos[k + 1], this.pos[k + 2]);
     const r = out.length();
@@ -319,9 +323,10 @@ export class SatelliteLayer implements Layer {
     let bestI = -1;
     let bestD2 = maxDist * maxDist;
     const w = this.tmp;
+    const dt = (this.nowFn() - this.stateTime) / 1000;
     for (let i = 0; i < this.metas.length; i++) {
       if (!this.groupVisible[groupOf[this.metas[i].cat]]) continue;
-      this.worldOf(i, w);
+      this.worldAt(i, dt, w);
       if (w.lengthSq() < 0.25) continue;
       const d2 = w.distanceToSquared(camPos);
       if (d2 < bestD2) {
@@ -463,9 +468,10 @@ export class SatelliteLayer implements Layer {
     let bestI = -1;
     let bestD = maxPx;
     const s = { x: 0, y: 0 };
+    const dt = (this.nowFn() - this.stateTime) / 1000;
     for (let i = 0; i < this.metas.length; i++) {
       if (!this.groupVisible[groupOf[this.metas[i].cat]]) continue;
-      const w = this.worldOf(i, this.tmp);
+      const w = this.worldAt(i, dt, this.tmp);
       if (w.lengthSq() < 0.25) continue;
       if (!toScreen(w, ctx, s)) continue;
       const d = Math.hypot(s.x - x, s.y - y) - (this.metas[i].cat === 'station' ? 6 : 0);

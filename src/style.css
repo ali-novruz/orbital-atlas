@@ -3281,3 +3281,17 @@ body[data-mode='studio'] .light-btn { display: grid; }
     min-height: 44px;
   }
 }
+
+/* Graphics quality (Layers rail, under Terrain relief) */
+.relief.quality .quality-select {
+  width: 100%;
+  margin-top: 6px;
+  padding: 5px 8px;
+  font: 500 12px/1.2 var(--sans);
+  color: var(--ink, #e6eef8);
+  background: rgba(10, 16, 28, 0.6);
+  border: 1px solid rgba(159, 178, 203, 0.28);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.relief.quality .quality-select:focus-visible { outline: 2px solid #7fb4ff; outline-offset: 1px; }
